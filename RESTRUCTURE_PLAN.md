@@ -51,10 +51,10 @@ client/      events, commands, ui, config
 | Bake | `bake/` + `client/bake/` | 🟡 | шаг 8 |
 | Визуал блоков | `lod/Block*`, `bake/BlockPalette`, `client/bake/*` | 🔴 | шаг 8 |
 | LOD данные | `lod/` | 🟡 | шаг 10 |
-| Рендер без шейдеров | `render/LodRenderer` | 🔴 | шаги 6, 9 |
+| Рендер без шейдеров | `render/vanilla/LodRenderer` (внутри ещё Hi-Z, cull, вызовы Iris/DH) | 🟡 | шаг 9 |
 | Рендер с шейдерами (Iris) | `render/IrisLodRenderer` | 🔴 | шаги 3, 9 |
-| Общие GPU-части | `render/Lod{GpuArena,GpuProfiler,GreedyMesher,MeshWorker,ShaderProgram}` | 🟡 | шаг 6 |
-| Тени | `render/TerrainSunShadowClipmap` + вызовы в 5 файлах | 🔴 | шаг 9 |
+| Общие GPU-части | `render/common/` | ✅ | — |
+| Тени | `render/shadow/TerrainSunShadowClipmap` + вызовы в 5 файлах | 🟡 | шаг 9 |
 | UI / команды / события | `client/SeedgenLodClient`, `Config`, `ServerConfig` | 🔴 | шаг 11 |
 | Тесты | `SeedVerificationTest` (209 КБ) | 🔴 | шаг 12 |
 | Документация | `ARCHITECTURE_REFERENCE.md` устарел | 🟡 | шаг 13 |
@@ -67,7 +67,7 @@ client/      events, commands, ui, config
 - [x] **3. Iris в `compat/iris/`** (выполнено; конфиги миксинов разделены на `seedgenlod.{iris,dh}.mixins.json`; эти же файлы использовать для шага 7): `IrisCompat`, `IrisSodiumShadowPatcher`, `IrisLodRenderer`, 9 `Iris*Mixin` (→ `compat/iris/mixin`). Обновить `seedgenlod.mixins.json` (`package` и список) или `SeedgenMixinPlugin`. DH-миксины (`IrisDHCompat*`) → `compat/dh/mixin`.
 - [x] **4. Слить `seedgen/` и `worldgen/`** в `worldgen/`: `terrain`, `trees`, `structures`, `decoration`, `scheduling` (`SeedgenManager`, `SeedStorage`, `SpiralChunkQueue`), `context` (`RegionWorldGenLevel`, `VoxelRegionContext`, `ZeroLockPrng`); `AutonomousWorldGenEngine` пока в корне `worldgen/` (разрежется на шаге 10).
 - [x] **5. Остальные compat по подпапкам** — `compat/{create,railways,reterraforged,streamsreflowing,common}`. `ServerLevelBlockUpdateMixin` → `compat/railways/mixin` (+ `seedgenlod.railways.mixins.json`). Остаток (отдельным шагом 5b): `ClientLevelBlockUpdateMixin` смешанный (vanilla-очередь + railway), `FogRendererMixin`, `GameRendererDepthMixin`, `JigsawPlacementPlacerMixin` ещё в `mixin/`; разнести по `render/mixin`, `worldgen/mixin`. `CompatFlags` и `DirtyChunkRefreshQueue` в `compat/common` до шага 13 (там флаги разъедутся по модам).
-- [ ] **6. Рендер на `render/common`, `render/vanilla`, `render/shadow`**: `LodGpuArena`, `LodGpuProfiler`, `LodGreedyMesher`, `LodMeshWorker`, `LodShaderProgram` → `common`; `LodRenderer` → `vanilla`; `TerrainSunShadowClipmap` → `shadow`. Убрать зависимость `compat.dh → render.LodRenderer` (вынести `extendProjectionDepth` в `render/common`).
+- [x] **6. Рендер на `render/common`, `render/vanilla`, `render/shadow`** — выполнено. Из `LodRenderer` вынесен `ProjectionMath.extendProjectionDepth` в `render/common` (DH-мост больше не зависит от `LodRenderer`). `IrisLodRenderer` и DH-мост тоже больше не импортируют `LodRenderer`. Остаётся `IrisShadowRendererMixin → LodRenderer.getActiveInstance` (уйдёт в шаге 9 с интерфейсами пайплайнов); также `compat.iris` ещё использует `TerrainSunShadowClipmap`.
 - [ ] **7. Миксины-конфиги**: при необходимости разделить `seedgenlod.mixins.json` по подсистемам.
 - [ ] **8. Пакет `visual/`**: `BlockVisualResolver`, `BlockColorResolver`, `BakedQuadTemplate`, `BlockPalette`, `BiomeColorMap`, `BlockShapeKind`, `BakedModelQuadCache`, `ClientVisualBake`. В `bake/` остаётся только то, что относится к запеканию мира/шума.
 
@@ -88,6 +88,9 @@ client/      events, commands, ui, config
 - `StreamsReflowingRunner` — **используется**: создаётся в `SeedgenManager`, участвует в оценке уровня воды рек в `AutonomousWorldGenEngine`. Не мусор.
 - `DirtyChunkRefreshQueue` — **используется** клиентом (`SeedgenLodClient`: drain каждый тик, два экземпляра INSTANCE=railways и VANILLA_INSTANCE=любые блок-апдейты), `RailwayCompat` и `ClientLevelBlockUpdateMixin`. Это очередь перезагрузки изменённых чанков, а не регенерация дыр в лодах. Кандидат на удаление только после проверки, что VANILLA_INSTANCE больше не нужна при octree.
 - `CompatFlags` — флаги railwaysuntold / infiniterailways / streamsreflowing; используются в `SeedgenLodMod`, `SeedgenLodClient`, миксинах, `RailwayCompat`.
+
+## Файл для владельца
+`NOTES_FOR_OWNER.md` — заметки для человека (что проверить в игре, что возможно мусор, что решить). Агенты дописывают туда находки, ничего не удаляя.
 
 ## Правила, чтобы не путаться
 - Новая логика кладётся **сразу** в целевой пакет из схемы выше, даже если соседние файлы ещё не перенесены.

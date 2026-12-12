@@ -1,5 +1,7 @@
 package dev.seedgenlod;
 
+import dev.seedgenlod.render.common.ProjectionMath;
+
 import dev.seedgenlod.bake.BakedCacheStorage;
 import dev.seedgenlod.bake.BakedFingerprint;
 import dev.seedgenlod.bake.BakedTemplate;
@@ -941,7 +943,7 @@ final class SeedVerificationTest {
         Matrix4f expectedExt = new Matrix4f().setPerspective(fov, aspect, 1.0f, 12288.0f).mul(bob);
 
         Matrix4f actualExt = new Matrix4f();
-        LodRenderer.extendProjectionDepth(vanillaProj, 1.0f, 12288.0f, actualExt);
+        ProjectionMath.extendProjectionDepth(vanillaProj, 1.0f, 12288.0f, actualExt);
 
         float[] expArr = new float[16];
         float[] actArr = new float[16];

@@ -1,8 +1,9 @@
 package dev.seedgenlod.compat.iris;
 
+import dev.seedgenlod.render.common.ProjectionMath;
+
 import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
-import dev.seedgenlod.render.vanilla.LodRenderer;
 import dev.seedgenlod.render.common.LodShaderProgram;
 import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
@@ -409,7 +410,7 @@ public final class IrisLodRenderer {
             return false;
         }
 
-        LodRenderer.extendProjectionDepth(vanillaProj, lodNear, lodFar, frameExtProj);
+        ProjectionMath.extendProjectionDepth(vanillaProj, lodNear, lodFar, frameExtProj);
         frameLodNear = lodNear;
         frameLodFar = lodFar;
         frameLodHorizon = lodHorizon;

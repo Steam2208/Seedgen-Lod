@@ -1,6 +1,7 @@
 package dev.seedgenlod.compat.dh;
 
-import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.render.common.ProjectionMath;
+
 import dev.seedgenlod.render.common.LodShaderProgram;
 
 import dev.seedgenlod.Config;
@@ -206,7 +207,7 @@ public final class SeedgenDhCompatBridge {
                 Matrix4fc baseProj = (Matrix4fc) getCapturedGbufferProjMethod.invoke(capturedRenderingStateInstance);
                 if (baseProj != null) {
                     Matrix4f out = new Matrix4f();
-                    LodRenderer.extendProjectionDepth(new Matrix4f(baseProj), dhNearPlane, dhFarPlane, out);
+                    ProjectionMath.extendProjectionDepth(new Matrix4f(baseProj), dhNearPlane, dhFarPlane, out);
                     return out;
                 }
             }
@@ -453,7 +454,7 @@ public final class SeedgenDhCompatBridge {
         dhNearPlane = near;
         dhFarPlane = far;
         dhClipNearDist = undergroundCam ? 0.5f : Math.max(2.0f, near * 0.5f);
-        LodRenderer.extendProjectionDepth(vanillaProj, near, far, dhProjection);
+        ProjectionMath.extendProjectionDepth(vanillaProj, near, far, dhProjection);
         hasProjection = true;
     }
 
