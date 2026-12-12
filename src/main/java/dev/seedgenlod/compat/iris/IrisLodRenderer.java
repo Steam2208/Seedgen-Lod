@@ -1,5 +1,7 @@
 package dev.seedgenlod.compat.iris;
 
+import dev.seedgenlod.render.common.DepthRangeMath;
+
 import dev.seedgenlod.render.common.ProjectionMath;
 
 import dev.seedgenlod.render.common.LodGpuArena;
@@ -111,8 +113,6 @@ public final class IrisLodRenderer {
     private final Matrix4f projInvScratch = new Matrix4f();
     private final FloatBuffer projUniformScratch = MemoryUtil.memAllocFloat(16);
     private Vec3 frameCamPos = Vec3.ZERO;
-    private static final float SKY_SAFE_MAX_DEPTH_MARGIN = 3.0e-6f;
-    private static final float MAX_SHADER_DEPTH_FAR = 12288.0f;
 
     private float frameLodNear = 1.0f;
     private float frameLodFar = 4096.0f;
@@ -213,24 +213,7 @@ public final class IrisLodRenderer {
      */
     public static float computeExtendedShaderDepthFar(float vanillaDepthFar) {
         int lodDistBlocks = Config.SPEC.isLoaded() ? Config.LOD_DISTANCE_CHUNKS.get() * 16 : 0;
-        return computeExtendedShaderDepthFar(vanillaDepthFar, lodDistBlocks, shouldExtendShaderProjection());
-    }
-
-    public static float computeExtendedShaderDepthFar(float vanillaDepthFar, int lodDistBlocks, boolean enabled) {
-        if (!enabled || lodDistBlocks <= 0) {
-            return vanillaDepthFar;
-        }
-        return Math.max(vanillaDepthFar, Math.min(lodDistBlocks * 2.0f, MAX_SHADER_DEPTH_FAR));
-    }
-
-    public static float computeCompressedMaxDist(float vanNear, float vanFar) {
-        float vanSpan = Math.max(vanFar - vanNear, 1.0f);
-        float safeSkyMaxDist = (vanFar * vanNear) / (vanNear + vanSpan * SKY_SAFE_MAX_DEPTH_MARGIN);
-        return Math.min(vanFar * 0.97f, safeSkyMaxDist * 0.95f);
-    }
-
-    public static float computeCompressedStartDist(float vanFar, float cMax) {
-        return Math.min(cMax * 0.85f, Math.max(vanFar * 0.25f, cMax * 0.75f));
+        return DepthRangeMath.computeExtendedShaderDepthFar(vanillaDepthFar, lodDistBlocks, shouldExtendShaderProjection());
     }
 
     /**
@@ -247,70 +230,7 @@ public final class IrisLodRenderer {
                 && Config.SEEDGEN_ENABLED.get()
                 && Config.PUSH_VANILLA_FOG.get();
         int lodDistBlocks = Config.SPEC.isLoaded() ? Config.LOD_DISTANCE_CHUNKS.get() * 16 : vanillaBlocks;
-        return computeEffectiveIrisFarBlocks(vanillaBlocks, lodDistBlocks, enabled);
-    }
-
-    public static int computeEffectiveIrisFarBlocks(int vanillaBlocks, int lodDistBlocks, boolean enabled) {
-        if (!enabled || lodDistBlocks <= vanillaBlocks) {
-            return vanillaBlocks;
-        }
-        float vanFar = computeExtendedShaderDepthFar(vanillaBlocks * 4.0f, lodDistBlocks, true);
-        float cMax = computeCompressedMaxDist(0.05f, vanFar);
-        return Math.max(vanillaBlocks, Math.min(lodDistBlocks, Math.round(cMax * 0.98f)));
-    }
-
-    public static int computeNextBufferCapacity(int currentCap, long neededQuads, int maxLimit) {
-        if (neededQuads <= currentCap || currentCap >= maxLimit) {
-            return currentCap;
-        }
-        int cap = Math.max(1, currentCap);
-        while (cap < neededQuads && cap < maxLimit) {
-            int next = cap << 1;
-            if (next <= cap || next > maxLimit) {
-                return maxLimit;
-            }
-            cap = next;
-        }
-        return Math.min(cap, maxLimit);
-    }
-
-    /**
-     * Re-projects high-precision LOD depth [lodNear..lodFar] to Vanilla [vanNear..vanFar] depth,
-     * preserving 1:1 perspective near the vanilla border and compressing monotonically below 1.0 sky.
-     */
-    public static float reprojectLodDepthToVanilla(
-            float lodDepth, float lodNear, float lodFar, float vanNear, float vanFar
-    ) {
-        return reprojectLodDepthToVanilla(lodDepth, lodNear, lodFar, vanNear, vanFar, lodFar);
-    }
-
-    /**
-     * Re-projects high-precision LOD depth [lodNear..lodFar] to Vanilla [vanNear..vanFar] depth,
-     * preserving 1:1 perspective across vanilla render distance and compressing monotonically to 0.965 * vanFar at lodHorizon.
-     */
-    public static float reprojectLodDepthToVanilla(
-            float lodDepth, float lodNear, float lodFar, float vanNear, float vanFar, float lodHorizon
-    ) {
-        if (lodDepth <= 0.000001f || lodDepth >= 0.999999f) {
-            return lodDepth;
-        }
-        float denom = Math.max(1e-6f, lodFar - lodDepth * (lodFar - lodNear));
-        float linDist = (lodNear * lodFar) / denom;
-
-        float cMax = computeCompressedMaxDist(vanNear, vanFar);
-        float cStart = computeCompressedStartDist(vanFar, cMax);
-        float mappedDist = linDist;
-        if (lodHorizon > cStart && linDist > cStart && cMax > cStart + 1.0f) {
-            float t = linDist - cStart;
-            float tMax = Math.max(1.0f, lodHorizon - cStart);
-            float k = 0.35f * tMax;
-            float norm = (t / (t + k)) / (tMax / (tMax + k));
-            mappedDist = cStart + (cMax - cStart) * Math.min(1.0f, norm);
-        }
-        mappedDist = Math.max(vanNear * 1.01f, Math.min(cMax, mappedDist));
-
-        float vanDepth = 1.0f - (vanNear * (vanFar - mappedDist)) / (mappedDist * (vanFar - vanNear));
-        return Math.max(0.0f, Math.min(0.999998f, vanDepth));
+        return DepthRangeMath.computeEffectiveIrisFarBlocks(vanillaBlocks, lodDistBlocks, enabled);
     }
 
     public interface DepthConsumer {
@@ -421,7 +341,7 @@ public final class IrisLodRenderer {
         Minecraft mc = Minecraft.getInstance();
         int vanillaBlocks = mc.gameRenderer != null ? Math.max(16, Math.round(mc.gameRenderer.getRenderDistance())) : 192;
         boolean extendFog = Config.SPEC.isLoaded() && Config.SEEDGEN_ENABLED.get() && Config.PUSH_VANILLA_FOG.get();
-        frameEffectiveFar = computeEffectiveIrisFarBlocks(vanillaBlocks, Math.round(lodHorizon), extendFog);
+        frameEffectiveFar = DepthRangeMath.computeEffectiveIrisFarBlocks(vanillaBlocks, Math.round(lodHorizon), extendFog);
 
         GlStateSnapshot saved = GlStateSnapshot.capture();
         try {
@@ -932,8 +852,8 @@ public final class IrisLodRenderer {
             }
         }
 
-        int newOpaqueCap = computeNextBufferCapacity(opaqueQuadCapacity, maxOpaqueNeeded, MAX_OPAQUE_QUADS_LIMIT);
-        int newWaterCap = computeNextBufferCapacity(waterQuadCapacity, maxWaterNeeded, MAX_WATER_QUADS_LIMIT);
+        int newOpaqueCap = DepthRangeMath.computeNextBufferCapacity(opaqueQuadCapacity, maxOpaqueNeeded, MAX_OPAQUE_QUADS_LIMIT);
+        int newWaterCap = DepthRangeMath.computeNextBufferCapacity(waterQuadCapacity, maxWaterNeeded, MAX_WATER_QUADS_LIMIT);
         if (newOpaqueCap == opaqueQuadCapacity && newWaterCap == waterQuadCapacity) {
             return;
         }

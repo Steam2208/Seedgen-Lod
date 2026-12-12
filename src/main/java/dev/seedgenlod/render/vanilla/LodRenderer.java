@@ -1,5 +1,7 @@
 package dev.seedgenlod.render.vanilla;
 
+import dev.seedgenlod.render.common.LodViewMath;
+
 import dev.seedgenlod.render.common.ProjectionMath;
 
 import dev.seedgenlod.render.common.LodGpuArena;
@@ -53,7 +55,6 @@ import java.nio.FloatBuffer;
 public final class LodRenderer {
     private static final int MAX_UPLOADS_PER_FRAME = 512;
     private static final long UPLOAD_CPU_BUDGET_NS = 4_000_000L; // 4.0 ms frame budget (min 32 meshes/frame)
-    private static final float BASE_TAN_HALF_FOV_M11 = 1.428148f; // 1 / tan(35 deg) -> 70 deg reference FOV
 
     private final LodMeshWorker meshWorker;
     private LodGpuArena arena;
@@ -69,7 +70,7 @@ public final class LodRenderer {
     private final Matrix4f prevViewProj = new Matrix4f();
     private final Matrix4f shadowViewProjScratch = new Matrix4f();
     private Vec3 prevCamPos = Vec3.ZERO;
-    private float prevProjM11 = BASE_TAN_HALF_FOV_M11;
+    private float prevProjM11 = LodViewMath.BASE_TAN_HALF_FOV_M11;
     private final Vector4f[] frustumPlanes = new Vector4f[6];
     private final Vector4f[] shadowFrustumPlanes = new Vector4f[6];
     private final FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
@@ -291,7 +292,7 @@ public final class LodRenderer {
             hiZValid = false;
         }
         prevProjM11 = vanillaProj.m11();
-        float nearPlane = undergroundCam ? 1.0f : computeAdaptiveLodNearPlane(vanillaCutoffBlocks, maxLodDistBlocks);
+        float nearPlane = undergroundCam ? 1.0f : LodViewMath.computeAdaptiveLodNearPlane(vanillaCutoffBlocks, maxLodDistBlocks);
         float farPlane = Math.max(4096.0f, maxLodDistBlocks * 1.6f);
         ProjectionMath.extendProjectionDepth(vanillaProj, nearPlane, farPlane, extProj);
 
@@ -446,7 +447,7 @@ public final class LodRenderer {
         GL20C.glUniform1f(renderShader.getUniformLocation("u_TransitionWidth"), transitionWidth);
         int zoomLoc = renderShader.getUniformLocation("u_ZoomScale");
         if (zoomLoc >= 0) {
-            float zScale = Math.max(1.0f, Math.min(12.0f, vanillaProj.m11() / BASE_TAN_HALF_FOV_M11));
+            float zScale = Math.max(1.0f, Math.min(12.0f, vanillaProj.m11() / LodViewMath.BASE_TAN_HALF_FOV_M11));
             GL20C.glUniform1f(zoomLoc, zScale);
         }
         boolean hasSunShadows = shaderActive
@@ -734,87 +735,6 @@ public final class LodRenderer {
 
     public LodGpuProfiler getGpuProfiler() {
         return gpuProfiler;
-    }
-
-    public static float computeAdaptiveLodNearPlane(float vanillaCutoffBlocks, float maxLodDistBlocks) {
-        if (vanillaCutoffBlocks < 48.0f) {
-            return 1.0f;
-        }
-        float cap = maxLodDistBlocks >= 8192.0f ? 12.0f : 8.0f;
-        return Math.max(1.0f, Math.min(cap, (vanillaCutoffBlocks - 16.0f) * 0.30f));
-    }
-
-    public static float computeFovRingScale(float projM11) {
-        if (!Float.isFinite(projM11) || projM11 <= 0.1f) {
-            return 1.0f;
-        }
-        float ratio = projM11 / BASE_TAN_HALF_FOV_M11;
-        return Math.max(0.85f, Math.min(2.50f, ratio));
-    }
-
-    public static int[] computeRingHalfExtents(int vanillaDistChunks) {
-        return computeRingHalfExtents(vanillaDistChunks, 1.0f);
-    }
-
-    public static int[] computeRingHalfExtents(int vanillaDistChunks, float fovScale) {
-        // Keep each ring ~4-6 sections deep in its own scale (1x..64x), scaled conservatively by camera zoom/FOV.
-        int[] baseExtents = {160, 384, 768, 1280, 2560, 5120, 10240};
-        float clampedScale = Math.max(0.85f, Math.min(2.50f, fovScale));
-        int ring0 = Math.max(160, Math.min(288, (((vanillaDistChunks + 3) * 16 + 31) & ~31)));
-        int[] result = new int[7];
-        result[0] = ring0;
-        for (int k = 1; k < 7; k++) {
-            int step = 16 << (k + 1);
-            int scaled = Math.round(baseExtents[k] * clampedScale);
-            int snapped = ((scaled + step / 2) / step) * step;
-            int minMonotonic = ((result[k - 1] + step) / step) * step;
-            result[k] = Math.max(minMonotonic, snapped);
-        }
-        return result;
-    }
-
-    /**
-     * Pure CPU mirror of the conservative Hi-Z 8-corner AABB occlusion check used for unit verification.
-     */
-    public static boolean isBoxOccludedByHiZSample(
-            float minX, float minY, float minZ,
-            float maxX, float maxY, float maxZ,
-            Matrix4f prevVp,
-            Vec3 prevCam,
-            float hiZMaxDepth
-    ) {
-        float px0 = (float) (minX - prevCam.x) - 0.5f;
-        float py0 = (float) (minY - prevCam.y) - 0.5f;
-        float pz0 = (float) (minZ - prevCam.z) - 0.5f;
-        float px1 = (float) (maxX - prevCam.x) + 0.5f;
-        float py1 = (float) (maxY - prevCam.y) + 0.5f;
-        float pz1 = (float) (maxZ - prevCam.z) + 0.5f;
-
-        float minNdcX = Float.POSITIVE_INFINITY, maxNdcX = Float.NEGATIVE_INFINITY;
-        float minNdcY = Float.POSITIVE_INFINITY, maxNdcY = Float.NEGATIVE_INFINITY;
-        float minNdcZ = Float.POSITIVE_INFINITY;
-        Vector4f v = new Vector4f();
-        for (int c = 0; c < 8; c++) {
-            v.set((c & 1) != 0 ? px1 : px0, (c & 2) != 0 ? py1 : py0, (c & 4) != 0 ? pz1 : pz0, 1.0f);
-            prevVp.transform(v);
-            if (v.w <= 0.001f) {
-                return false;
-            }
-            float invW = 1.0f / v.w;
-            float nx = v.x * invW;
-            float ny = v.y * invW;
-            float nz = v.z * invW;
-            if (nx < minNdcX) minNdcX = nx;
-            if (nx > maxNdcX) maxNdcX = nx;
-            if (ny < minNdcY) minNdcY = ny;
-            if (ny > maxNdcY) maxNdcY = ny;
-            if (nz < minNdcZ) minNdcZ = nz;
-        }
-        if (minNdcX < -0.99f || maxNdcX > 0.99f || minNdcY < -0.99f || maxNdcY > 0.99f || minNdcZ <= -1.0f) {
-            return false;
-        }
-        float boxMinZ = minNdcZ * 0.5f + 0.5f;
-        return boxMinZ > hiZMaxDepth + 0.0004f;
     }
 
     private void runFrustumCullCompute(

@@ -1,5 +1,9 @@
 package dev.seedgenlod;
 
+import dev.seedgenlod.render.common.LodViewMath;
+
+import dev.seedgenlod.render.common.DepthRangeMath;
+
 import dev.seedgenlod.render.common.ProjectionMath;
 
 import dev.seedgenlod.bake.BakedCacheStorage;
@@ -367,7 +371,7 @@ final class SeedVerificationTest {
 
     @Test
     void snappedRingBoxesPartitionSpaceWithoutGapsOrOverlaps() {
-        int[] halfExtents = LodRenderer.computeRingHalfExtents(12);
+        int[] halfExtents = LodViewMath.computeRingHalfExtents(12);
         assertEquals(7, halfExtents.length);
         int[] camPositions = {0, 7, -13, 19, -251, 513};
         for (int camX : camPositions) {
@@ -967,16 +971,16 @@ final class SeedVerificationTest {
         float lodFar = 13107.2f;
         float lodHorizon = 8192.0f;
         float vanNear = 0.05f;
-        float vanFar = IrisLodRenderer.computeExtendedShaderDepthFar(448.0f, (int) lodHorizon, true);
+        float vanFar = DepthRangeMath.computeExtendedShaderDepthFar(448.0f, (int) lodHorizon, true);
 
-        assertEquals(0.0f, IrisLodRenderer.reprojectLodDepthToVanilla(0.0f, lodNear, lodFar, vanNear, vanFar, lodHorizon), 1e-6f);
-        assertEquals(1.0f, IrisLodRenderer.reprojectLodDepthToVanilla(1.0f, lodNear, lodFar, vanNear, vanFar, lodHorizon), 1e-6f);
+        assertEquals(0.0f, DepthRangeMath.reprojectLodDepthToVanilla(0.0f, lodNear, lodFar, vanNear, vanFar, lodHorizon), 1e-6f);
+        assertEquals(1.0f, DepthRangeMath.reprojectLodDepthToVanilla(1.0f, lodNear, lodFar, vanNear, vanFar, lodHorizon), 1e-6f);
 
         float[] distances = {64.0f, 112.0f, 350.0f, 640.0f, 1408.0f, 3072.0f, 6656.0f, 8192.0f};
         float prevReprojected = -1.0f;
         for (float d : distances) {
             float lodDepth = (lodFar * (d - lodNear)) / (d * (lodFar - lodNear));
-            float reprojected = IrisLodRenderer.reprojectLodDepthToVanilla(lodDepth, lodNear, lodFar, vanNear, vanFar, lodHorizon);
+            float reprojected = DepthRangeMath.reprojectLodDepthToVanilla(lodDepth, lodNear, lodFar, vanNear, vanFar, lodHorizon);
             assertEquals(true, reprojected > prevReprojected, "Non-monotonic at dist=" + d);
             assertEquals(true, reprojected > 0.0f && reprojected <= 0.999998f, "Sky collision at dist=" + d);
             if (d <= 3072.0f) {
@@ -991,10 +995,10 @@ final class SeedVerificationTest {
         }
 
         // At typical 2048m LOD horizon (vanFar = 4096m), 100% of [0..2048m] stays 1:1 uncompressed.
-        float vanFar2k = IrisLodRenderer.computeExtendedShaderDepthFar(448.0f, 2048, true);
+        float vanFar2k = DepthRangeMath.computeExtendedShaderDepthFar(448.0f, 2048, true);
         float d2k = 2048.0f;
         float lodDepth2k = (4096.0f * (d2k - lodNear)) / (d2k * (4096.0f - lodNear));
-        float repr2k = IrisLodRenderer.reprojectLodDepthToVanilla(lodDepth2k, lodNear, 4096.0f, vanNear, vanFar2k, 2048.0f);
+        float repr2k = DepthRangeMath.reprojectLodDepthToVanilla(lodDepth2k, lodNear, 4096.0f, vanNear, vanFar2k, 2048.0f);
         float recon2k = (vanNear * vanFar2k) / (vanFar2k - repr2k * (vanFar2k - vanNear));
         assertEquals(d2k, recon2k, 5.0f);
     }
@@ -1082,27 +1086,27 @@ final class SeedVerificationTest {
 
     @Test
     void irisEffectiveFarExtendsBorderFogToCompressedHorizon() {
-        assertEquals(192, IrisLodRenderer.computeEffectiveIrisFarBlocks(192, 8192, false));
-        assertEquals(2048, IrisLodRenderer.computeEffectiveIrisFarBlocks(192, 2048, true));
-        assertEquals(6585, IrisLodRenderer.computeEffectiveIrisFarBlocks(192, 8192, true));
-        assertEquals(512, IrisLodRenderer.computeEffectiveIrisFarBlocks(192, 512, true));
+        assertEquals(192, DepthRangeMath.computeEffectiveIrisFarBlocks(192, 8192, false));
+        assertEquals(2048, DepthRangeMath.computeEffectiveIrisFarBlocks(192, 2048, true));
+        assertEquals(6585, DepthRangeMath.computeEffectiveIrisFarBlocks(192, 8192, true));
+        assertEquals(512, DepthRangeMath.computeEffectiveIrisFarBlocks(192, 512, true));
     }
 
     @Test
     void irisExtendedShaderDepthFarKeepsLinearMetersBeforeSkyCap() {
-        assertEquals(448.0f, IrisLodRenderer.computeExtendedShaderDepthFar(448.0f, 2048, false));
-        assertEquals(4096.0f, IrisLodRenderer.computeExtendedShaderDepthFar(448.0f, 2048, true));
-        assertEquals(12288.0f, IrisLodRenderer.computeExtendedShaderDepthFar(448.0f, 8192, true));
+        assertEquals(448.0f, DepthRangeMath.computeExtendedShaderDepthFar(448.0f, 2048, false));
+        assertEquals(4096.0f, DepthRangeMath.computeExtendedShaderDepthFar(448.0f, 2048, true));
+        assertEquals(12288.0f, DepthRangeMath.computeExtendedShaderDepthFar(448.0f, 8192, true));
     }
 
     @Test
     void irisBufferCapacityDoublesOnOverflowAndRespectsMaxCap() {
         int initial = IrisLodRenderer.INITIAL_OPAQUE_QUADS;
         int limit = IrisLodRenderer.MAX_OPAQUE_QUADS_LIMIT;
-        assertEquals(initial, IrisLodRenderer.computeNextBufferCapacity(initial, initial - 1, limit));
-        assertEquals(initial, IrisLodRenderer.computeNextBufferCapacity(initial, initial, limit));
-        assertEquals(initial * 2, IrisLodRenderer.computeNextBufferCapacity(initial, initial + 1L, limit));
-        assertEquals(limit, IrisLodRenderer.computeNextBufferCapacity(initial, limit * 2L, limit));
+        assertEquals(initial, DepthRangeMath.computeNextBufferCapacity(initial, initial - 1, limit));
+        assertEquals(initial, DepthRangeMath.computeNextBufferCapacity(initial, initial, limit));
+        assertEquals(initial * 2, DepthRangeMath.computeNextBufferCapacity(initial, initial + 1L, limit));
+        assertEquals(limit, DepthRangeMath.computeNextBufferCapacity(initial, limit * 2L, limit));
     }
 
     @Test
@@ -1149,12 +1153,12 @@ final class SeedVerificationTest {
 
     @Test
     void fovRingScalingPreservesMonotonicAlignmentAndZoomsDetail() {
-        assertEquals(1.0f, LodRenderer.computeFovRingScale(1.428148f), 1e-4f);
-        float zoomScale = LodRenderer.computeFovRingScale(4.0f);
+        assertEquals(1.0f, LodViewMath.computeFovRingScale(1.428148f), 1e-4f);
+        float zoomScale = LodViewMath.computeFovRingScale(4.0f);
         assertEquals(true, zoomScale > 2.0f && zoomScale <= 2.5f);
 
-        int[] zoomed = LodRenderer.computeRingHalfExtents(12, zoomScale);
-        int[] wide = LodRenderer.computeRingHalfExtents(12, 0.85f);
+        int[] zoomed = LodViewMath.computeRingHalfExtents(12, zoomScale);
+        int[] wide = LodViewMath.computeRingHalfExtents(12, 0.85f);
         for (int k = 0; k < 7; k++) {
             int step = 16 << (k + 1);
             assertEquals(0, zoomed[k] % step, "Zoomed ring " + k + " must align to step " + step);
@@ -1179,23 +1183,23 @@ final class SeedVerificationTest {
         float hiZAt100m = (4096.0f * (dOcc - 1.0f)) / (dOcc * (4096.0f - 1.0f));
 
         // Centered box far behind the 100m mountain ([300..316]m deep) -> must be occluded
-        assertEquals(true, LodRenderer.isBoxOccludedByHiZSample(
+        assertEquals(true, LodViewMath.isBoxOccludedByHiZSample(
                 -8.0f, -8.0f, -316.0f, 8.0f, 8.0f, -300.0f, vp, cam, hiZAt100m));
 
         // Box in front of the 100m mountain ([40..56]m deep) -> must stay visible
-        assertFalse(LodRenderer.isBoxOccludedByHiZSample(
+        assertFalse(LodViewMath.isBoxOccludedByHiZSample(
                 -8.0f, -8.0f, -56.0f, 8.0f, 8.0f, -40.0f, vp, cam, hiZAt100m));
 
         // Box past the left screen edge (half-width at 300m in 16:9 70deg FOV is ~373m) -> conservative visible
-        assertFalse(LodRenderer.isBoxOccludedByHiZSample(
+        assertFalse(LodViewMath.isBoxOccludedByHiZSample(
                 -420.0f, -8.0f, -316.0f, -400.0f, 8.0f, -300.0f, vp, cam, hiZAt100m));
     }
 
     @Test
     void ringQueueBoundsFullyCoverRenderRingHalfExtents() {
-        int[] render7 = LodRenderer.computeRingHalfExtents(7);
+        int[] render7 = LodViewMath.computeRingHalfExtents(7);
         assertEquals(160, render7[0]);
-        int[] renderExtents = LodRenderer.computeRingHalfExtents(12);
+        int[] renderExtents = LodViewMath.computeRingHalfExtents(12);
         assertEquals(256, renderExtents[0]);
         assertEquals(384, renderExtents[1]);
         assertEquals(768, renderExtents[2]);
@@ -1353,7 +1357,7 @@ final class SeedVerificationTest {
     @Test
     void snappedRenderRingsAreAlwaysCoveredBySpiralQueueBounds() {
         for (int vanillaDist : new int[]{6, 10, 12, 16, 24, 32}) {
-            int[] ext = LodRenderer.computeRingHalfExtents(vanillaDist);
+            int[] ext = LodViewMath.computeRingHalfExtents(vanillaDist);
             // Worst-case snapped camera grid (-parentStep+1 .. 0) plus moveDist < 4 chunk drift
             for (int camChunk = -130; camChunk <= 0; camChunk += 17) {
                 int camBlock = camChunk * 16 + 15;
@@ -1762,9 +1766,9 @@ final class SeedVerificationTest {
 
     @Test
     void adaptiveLodNearPlaneImprovesDepthPrecisionWithoutNearClipping() {
-        assertEquals(1.0f, LodRenderer.computeAdaptiveLodNearPlane(0.0f, 8192.0f), 1e-6f);
-        assertEquals(1.0f, LodRenderer.computeAdaptiveLodNearPlane(32.0f, 8192.0f), 1e-6f);
-        float horizonNear = LodRenderer.computeAdaptiveLodNearPlane(96.0f, 16384.0f);
+        assertEquals(1.0f, LodViewMath.computeAdaptiveLodNearPlane(0.0f, 8192.0f), 1e-6f);
+        assertEquals(1.0f, LodViewMath.computeAdaptiveLodNearPlane(32.0f, 8192.0f), 1e-6f);
+        float horizonNear = LodViewMath.computeAdaptiveLodNearPlane(96.0f, 16384.0f);
         assertEquals(12.0f, horizonNear, 1e-6f, "Cutoff >= 96m on 16km horizon should boost nearPlane 12x safely");
         assertEquals(true, horizonNear < (96.0f - 16.0f) * 0.5f, "Adaptive nearPlane must never clip inner LOD0 vertices");
     }
