@@ -1,6 +1,8 @@
-package dev.seedgenlod.lod;
+package dev.seedgenlod.visual;
 
-import dev.seedgenlod.bake.BlockPalette;
+import dev.seedgenlod.lod.LodSection;
+
+import dev.seedgenlod.visual.BlockPalette;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;

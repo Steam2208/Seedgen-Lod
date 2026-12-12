@@ -1,6 +1,8 @@
 package dev.seedgenlod.lod;
 
-import dev.seedgenlod.bake.BlockPalette;
+import dev.seedgenlod.visual.BlockVisualResolver;
+
+import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.bake.WorldBakeManager;
 import dev.seedgenlod.compat.create.CreateTrackCompat;
 import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;

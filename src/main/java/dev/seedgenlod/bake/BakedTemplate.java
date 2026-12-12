@@ -1,5 +1,7 @@
 package dev.seedgenlod.bake;
 
+import dev.seedgenlod.visual.BlockPalette;
+
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.shorts.ShortArrayList;
 import net.minecraft.nbt.CompoundTag;

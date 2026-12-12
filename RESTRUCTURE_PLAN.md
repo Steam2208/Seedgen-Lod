@@ -48,8 +48,8 @@ client/      events, commands, ui, config
 | Compat: общие | `CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` | 🟡 | шаг 5 |
 | Mixin-ы | по подсистемам, плагин на мод | ✅ (остался `mixin/ClientLevelBlockUpdateMixin`) | — |
 | Построение мира | `worldgen/{terrain,trees,structures,decoration,scheduling,context}`; god-класс `AutonomousWorldGenEngine` | 🟡 | шаг 10 |
-| Bake | `bake/` + `client/bake/` | 🟡 | шаг 8 |
-| Визуал блоков | `lod/Block*`, `bake/BlockPalette`, `client/bake/*` | 🔴 | шаг 8 |
+| Bake | `bake/` | 🟡 (`NoiseGraphCompiler` 68 КБ) | шаг 10 |
+| Визуал блоков | `visual/`, `visual/client/` | ✅ | — |
 | LOD данные | `lod/` | 🟡 | шаг 10 |
 | Рендер без шейдеров | `render/vanilla/LodRenderer` (внутри ещё Hi-Z, cull, вызовы Iris/DH) | 🟡 | шаг 9 |
 | Рендер с шейдерами (Iris) | `render/IrisLodRenderer` | 🔴 | шаги 3, 9 |
@@ -69,7 +69,7 @@ client/      events, commands, ui, config
 - [x] **5. Остальные compat по подпапкам** — `compat/{create,railways,reterraforged,streamsreflowing,common}`. `ServerLevelBlockUpdateMixin` → `compat/railways/mixin` (+ `seedgenlod.railways.mixins.json`). Остаток (отдельным шагом 5b): `ClientLevelBlockUpdateMixin` смешанный (vanilla-очередь + railway), `FogRendererMixin`, `GameRendererDepthMixin`, `JigsawPlacementPlacerMixin` ещё в `mixin/`; разнести по `render/mixin`, `worldgen/mixin`. `CompatFlags` и `DirtyChunkRefreshQueue` в `compat/common` до шага 13 (там флаги разъедутся по модам).
 - [x] **6. Рендер на `render/common`, `render/vanilla`, `render/shadow`** — выполнено. Из `LodRenderer` вынесен `ProjectionMath.extendProjectionDepth` в `render/common` (DH-мост больше не зависит от `LodRenderer`). `IrisLodRenderer` и DH-мост тоже больше не импортируют `LodRenderer`. Остаётся `IrisShadowRendererMixin → LodRenderer.getActiveInstance` (уйдёт в шаге 9 с интерфейсами пайплайнов); также `compat.iris` ещё использует `TerrainSunShadowClipmap`.
 - [x] **7. Миксин-конфиги и плагины по подсистемам** (включая 5b) — конфиги `seedgenlod.{iris,dh,railways,render,worldgen}.mixins.json` + общий `seedgenlod.mixins.json` (остался только `ClientLevelBlockUpdateMixin`, см. `NOTES_FOR_OWNER.md`). Общий `SeedgenMixinPlugin` удалён: `compat/common/ConditionalMixinPlugin` (база) + `IrisMixinPlugin` (iris) + `DhMixinPlugin` (dh). `IrisStandardMacrosMixin` и `IrisShadowRendererMixin` перенесены в `compat/dh/mixin` (они работают только когда настоящего DH нет и используют DH-мост). Новый мод-миксин: свой пакет `compat/<mod>/mixin`, свой `*.mixins.json`, строка в `neoforge.mods.toml`.
-- [ ] **8. Пакет `visual/`**: `BlockVisualResolver`, `BlockColorResolver`, `BakedQuadTemplate`, `BlockPalette`, `BiomeColorMap`, `BlockShapeKind`, `BakedModelQuadCache`, `ClientVisualBake`. В `bake/` остаётся только то, что относится к запеканию мира/шума.
+- [x] **8. Пакет `visual/`** — `visual/` (`BlockVisualResolver`, `BlockColorResolver`, `BakedQuadTemplate`, `BlockPalette`, `BiomeColorMap`, `BlockShapeKind`) и `visual/client` (клиентские `BakedModelQuadCache`, `ClientVisualBake`). В `bake/` остались `BakedCacheStorage`, `BakedFingerprint`, `BakedTemplate`, `FeatureSandboxBaker`, `NoiseGraphCompiler`, `WorldBakeManager`.
 
 ### Фаза B. Разрезание крупных файлов и контракты
 - [ ] **9. Рендер-пайплайны**: ввести `FrameContext` (иммутабельный) и `LodRenderPipeline` (`VanillaPipeline`, `IrisGbufferPipeline`, `DhCompatPipeline`) + `PipelineSelector`. Тени — `ShadowPipeline` с выходом `ShadowResources`. Убрать статические флаги кадра (`setUniversalGbufferActiveThisFrame`, `updateFrameState`). Резать `IrisLodRenderer` (78 КБ) и `LodRenderer` (54 КБ), выделить Hi-Z/cull в `render/common`.

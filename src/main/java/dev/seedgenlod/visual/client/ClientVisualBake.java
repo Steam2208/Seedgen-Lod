@@ -1,14 +1,14 @@
-package dev.seedgenlod.client.bake;
+package dev.seedgenlod.visual.client;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.BakedCacheStorage;
 import dev.seedgenlod.bake.BakedFingerprint;
-import dev.seedgenlod.bake.BiomeColorMap;
-import dev.seedgenlod.bake.BlockPalette;
-import dev.seedgenlod.bake.BlockShapeKind;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BlockShapeKind;
 import dev.seedgenlod.bake.WorldBakeManager;
-import dev.seedgenlod.lod.BakedQuadTemplate;
-import dev.seedgenlod.lod.BlockVisualResolver;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
 import net.minecraft.client.Minecraft;

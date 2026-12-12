@@ -1,4 +1,4 @@
-package dev.seedgenlod.bake;
+package dev.seedgenlod.visual;
 
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import net.minecraft.core.Registry;

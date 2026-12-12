@@ -1,5 +1,7 @@
 package dev.seedgenlod.bake;
 
+import dev.seedgenlod.visual.BiomeColorMap;
+
 import dev.seedgenlod.SeedgenLodMod;
 
 import javax.annotation.Nullable;

@@ -1,8 +1,8 @@
-package dev.seedgenlod.client.bake;
+package dev.seedgenlod.visual.client;
 
-import dev.seedgenlod.bake.BlockPalette;
-import dev.seedgenlod.lod.BakedQuadTemplate;
-import dev.seedgenlod.lod.BlockVisualResolver;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockModelShaper;

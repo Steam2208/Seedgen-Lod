@@ -77,8 +77,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.bake.BiomeColorMap;
-import dev.seedgenlod.bake.BlockPalette;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
 import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;

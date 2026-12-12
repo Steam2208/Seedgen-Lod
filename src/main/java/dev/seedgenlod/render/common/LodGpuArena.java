@@ -1,6 +1,6 @@
 package dev.seedgenlod.render.common;
 
-import dev.seedgenlod.lod.BakedQuadTemplate;
+import dev.seedgenlod.visual.BakedQuadTemplate;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;

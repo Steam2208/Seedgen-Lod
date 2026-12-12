@@ -816,7 +816,7 @@ public final class IrisLodRenderer {
         int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, atlasTexId);
-        long solidUvPacked = dev.seedgenlod.lod.BlockVisualResolver.resolveAtlasUv(
+        long solidUvPacked = dev.seedgenlod.visual.BlockVisualResolver.resolveAtlasUv(
                 net.minecraft.world.level.block.Blocks.SNOW_BLOCK.defaultBlockState());
         float solidU = 0.0f;
         float solidV = 0.0f;

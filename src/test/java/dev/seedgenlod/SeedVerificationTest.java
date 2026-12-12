@@ -5,9 +5,9 @@ import dev.seedgenlod.render.common.ProjectionMath;
 import dev.seedgenlod.bake.BakedCacheStorage;
 import dev.seedgenlod.bake.BakedFingerprint;
 import dev.seedgenlod.bake.BakedTemplate;
-import dev.seedgenlod.bake.BiomeColorMap;
-import dev.seedgenlod.bake.BlockPalette;
-import dev.seedgenlod.bake.BlockShapeKind;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BlockShapeKind;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.compat.common.CompatFlags;
 import dev.seedgenlod.compat.create.CreateTrackCompat;
@@ -15,8 +15,8 @@ import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
 import dev.seedgenlod.compat.railways.RailwayCompat;
-import dev.seedgenlod.lod.BakedQuadTemplate;
-import dev.seedgenlod.lod.BlockVisualResolver;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
@@ -2777,9 +2777,9 @@ final class SeedVerificationTest {
         byte[] shapes = {0, 1, 1};
         float[] bounds6 = new float[size * 6];
         byte[] tintModes = {
-                dev.seedgenlod.client.bake.ClientVisualBake.TINT_NONE,
-                dev.seedgenlod.client.bake.ClientVisualBake.TINT_NONE,
-                dev.seedgenlod.client.bake.ClientVisualBake.TINT_FIXED
+                dev.seedgenlod.visual.client.ClientVisualBake.TINT_NONE,
+                dev.seedgenlod.visual.client.ClientVisualBake.TINT_NONE,
+                dev.seedgenlod.visual.client.ClientVisualBake.TINT_FIXED
         };
         int[] fixedTints = {0, 0, 0xFFE68A2E};
 
@@ -2787,8 +2787,8 @@ final class SeedVerificationTest {
                 "vis_fp_1", "pal_hash_1", size, avgRgba, primaryUv, tintIndex, shapes, bounds6, tintModes, fixedTints));
         BakedCacheStorage.BakedVisualData loaded = storage.loadVisualBake("vis_fp_1", "pal_hash_1", size);
         assertNotNull(loaded);
-        assertEquals(dev.seedgenlod.client.bake.ClientVisualBake.TINT_NONE, loaded.tintModes()[1]);
-        assertEquals(dev.seedgenlod.client.bake.ClientVisualBake.TINT_FIXED, loaded.tintModes()[2]);
+        assertEquals(dev.seedgenlod.visual.client.ClientVisualBake.TINT_NONE, loaded.tintModes()[1]);
+        assertEquals(dev.seedgenlod.visual.client.ClientVisualBake.TINT_FIXED, loaded.tintModes()[2]);
         assertEquals(0xFFE68A2E, loaded.fixedTintRgb()[2]);
     }
 

@@ -1,5 +1,7 @@
 package dev.seedgenlod.bake;
 
+import dev.seedgenlod.visual.BlockPalette;
+
 import dev.seedgenlod.SeedgenLodMod;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;

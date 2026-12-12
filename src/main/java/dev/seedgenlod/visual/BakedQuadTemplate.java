@@ -1,4 +1,4 @@
-package dev.seedgenlod.lod;
+package dev.seedgenlod.visual;
 
 /**
  * Immutable thread-safe template of unpacked BakedQuads in [0..1]-relative block space.

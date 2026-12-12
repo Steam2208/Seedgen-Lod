@@ -1,7 +1,7 @@
 package dev.seedgenlod.worldgen.context;
 
-import dev.seedgenlod.bake.BiomeColorMap;
-import dev.seedgenlod.bake.BlockPalette;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;

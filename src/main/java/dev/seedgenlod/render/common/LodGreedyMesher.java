@@ -1,6 +1,6 @@
 package dev.seedgenlod.render.common;
 
-import dev.seedgenlod.lod.BakedQuadTemplate;
+import dev.seedgenlod.visual.BakedQuadTemplate;
 import dev.seedgenlod.lod.LodSection;
 
 import javax.annotation.Nullable;

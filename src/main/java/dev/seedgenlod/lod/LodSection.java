@@ -1,5 +1,7 @@
 package dev.seedgenlod.lod;
 
+import dev.seedgenlod.visual.BakedQuadTemplate;
+
 import dev.seedgenlod.memory.OffHeapSlabArena;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import org.lwjgl.system.MemoryUtil;

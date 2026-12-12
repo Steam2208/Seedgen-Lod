@@ -1,9 +1,9 @@
 package dev.seedgenlod.compat.create;
 
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.bake.BlockPalette;
-import dev.seedgenlod.lod.BakedQuadTemplate;
-import dev.seedgenlod.lod.BlockVisualResolver;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import net.minecraft.core.BlockPos;

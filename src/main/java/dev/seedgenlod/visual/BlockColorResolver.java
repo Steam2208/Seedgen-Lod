@@ -1,4 +1,4 @@
-package dev.seedgenlod.lod;
+package dev.seedgenlod.visual;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;

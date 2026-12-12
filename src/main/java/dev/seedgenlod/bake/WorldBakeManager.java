@@ -1,5 +1,8 @@
 package dev.seedgenlod.bake;
 
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+
 import dev.seedgenlod.SeedgenLodMod;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;

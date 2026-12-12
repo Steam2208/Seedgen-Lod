@@ -1,4 +1,4 @@
-package dev.seedgenlod.bake;
+package dev.seedgenlod.visual;
 
 /**
  * Geometric classification of a block state for ring-1 (N=1) LOD meshing.

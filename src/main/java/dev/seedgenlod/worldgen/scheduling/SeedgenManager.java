@@ -4,8 +4,8 @@ import dev.seedgenlod.worldgen.terrain.SeedTerrainGenerator;
 
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.bake.BiomeColorMap;
-import dev.seedgenlod.bake.BlockPalette;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.bake.WorldBakeManager;
 import dev.seedgenlod.compat.common.CompatFlags;
