@@ -1,8 +1,8 @@
 package dev.seedgenlod;
 
 import com.mojang.logging.LogUtils;
-import dev.seedgenlod.compat.CompatFlags;
-import dev.seedgenlod.compat.RailwayCompat;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.railways.RailwayCompat;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;

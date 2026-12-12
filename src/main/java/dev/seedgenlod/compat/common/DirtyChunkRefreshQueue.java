@@ -1,4 +1,4 @@
-package dev.seedgenlod.compat;
+package dev.seedgenlod.compat.common;
 
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;

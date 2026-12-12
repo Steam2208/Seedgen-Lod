@@ -1,4 +1,4 @@
-package dev.seedgenlod.compat;
+package dev.seedgenlod.compat.create;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.BlockPalette;

@@ -1,4 +1,6 @@
-package dev.seedgenlod.compat;
+package dev.seedgenlod.compat.streamsreflowing;
+
+import dev.seedgenlod.compat.common.CompatFlags;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.NoiseGraphCompiler;

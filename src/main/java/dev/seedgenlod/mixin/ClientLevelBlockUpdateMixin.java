@@ -1,7 +1,7 @@
 package dev.seedgenlod.mixin;
 
-import dev.seedgenlod.compat.CompatFlags;
-import dev.seedgenlod.compat.DirtyChunkRefreshQueue;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;

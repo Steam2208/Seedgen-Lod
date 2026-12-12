@@ -1,4 +1,4 @@
-package dev.seedgenlod.compat;
+package dev.seedgenlod.compat.common;
 
 import net.neoforged.fml.ModList;
 

@@ -1,7 +1,7 @@
-package dev.seedgenlod.mixin;
+package dev.seedgenlod.compat.railways.mixin;
 
-import dev.seedgenlod.compat.CompatFlags;
-import dev.seedgenlod.compat.RailwayCompat;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.railways.RailwayCompat;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;

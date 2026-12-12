@@ -11,7 +11,7 @@ import dev.seedgenlod.bake.BakedTemplate;
 import dev.seedgenlod.bake.BiomeColorMap;
 import dev.seedgenlod.bake.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.compat.StreamsReflowingRunner;
+import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;

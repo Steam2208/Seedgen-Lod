@@ -1,4 +1,7 @@
-package dev.seedgenlod.compat;
+package dev.seedgenlod.compat.railways;
+
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 
 import dev.seedgenlod.lod.LodWorldPyramid;
 import net.minecraft.server.MinecraftServer;

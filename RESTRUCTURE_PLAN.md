@@ -66,7 +66,7 @@ client/      events, commands, ui, config
 - [x] **2. DH в `compat/dh/`** — `b9d2780`
 - [x] **3. Iris в `compat/iris/`** (выполнено; конфиги миксинов разделены на `seedgenlod.{iris,dh}.mixins.json`; эти же файлы использовать для шага 7): `IrisCompat`, `IrisSodiumShadowPatcher`, `IrisLodRenderer`, 9 `Iris*Mixin` (→ `compat/iris/mixin`). Обновить `seedgenlod.mixins.json` (`package` и список) или `SeedgenMixinPlugin`. DH-миксины (`IrisDHCompat*`) → `compat/dh/mixin`.
 - [x] **4. Слить `seedgen/` и `worldgen/`** в `worldgen/`: `terrain`, `trees`, `structures`, `decoration`, `scheduling` (`SeedgenManager`, `SeedStorage`, `SpiralChunkQueue`), `context` (`RegionWorldGenLevel`, `VoxelRegionContext`, `ZeroLockPrng`); `AutonomousWorldGenEngine` пока в корне `worldgen/` (разрежется на шаге 10).
-- [ ] **5. Остальные compat по подпапкам**: `compat/create`, `compat/railways`, `compat/reterraforged`, `compat/common` (`CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` — сначала выяснить, чьи они). Миксины `Jigsaw*`, `*BlockUpdate*` → `worldgen/mixin` и `lod/mixin`; `FogRendererMixin`, `GameRendererDepthMixin` → `render/mixin`.
+- [x] **5. Остальные compat по подпапкам** — `compat/{create,railways,reterraforged,streamsreflowing,common}`. `ServerLevelBlockUpdateMixin` → `compat/railways/mixin` (+ `seedgenlod.railways.mixins.json`). Остаток (отдельным шагом 5b): `ClientLevelBlockUpdateMixin` смешанный (vanilla-очередь + railway), `FogRendererMixin`, `GameRendererDepthMixin`, `JigsawPlacementPlacerMixin` ещё в `mixin/`; разнести по `render/mixin`, `worldgen/mixin`. `CompatFlags` и `DirtyChunkRefreshQueue` в `compat/common` до шага 13 (там флаги разъедутся по модам).
 - [ ] **6. Рендер на `render/common`, `render/vanilla`, `render/shadow`**: `LodGpuArena`, `LodGpuProfiler`, `LodGreedyMesher`, `LodMeshWorker`, `LodShaderProgram` → `common`; `LodRenderer` → `vanilla`; `TerrainSunShadowClipmap` → `shadow`. Убрать зависимость `compat.dh → render.LodRenderer` (вынести `extendProjectionDepth` в `render/common`).
 - [ ] **7. Миксины-конфиги**: при необходимости разделить `seedgenlod.mixins.json` по подсистемам.
 - [ ] **8. Пакет `visual/`**: `BlockVisualResolver`, `BlockColorResolver`, `BakedQuadTemplate`, `BlockPalette`, `BiomeColorMap`, `BlockShapeKind`, `BakedModelQuadCache`, `ClientVisualBake`. В `bake/` остаётся только то, что относится к запеканию мира/шума.
@@ -83,6 +83,11 @@ client/      events, commands, ui, config
 - `SeedVerificationTest` читает исходники по путям вида `src/main/java/dev/seedgenlod/.../X.java` (поиск: `Files.readString(Path.of(`). После переноса файла обновляй эти пути, иначе упадут тесты.
 - Ресурсы/конфиги (`*.mixins.json`, `neoforge.mods.toml`) ссылаются на пакеты текстом: проверяй их `grep` по старому имени пакета.
 - Перед коммитом всегда: `./gradlew compileJava compileTestJava test --offline`.
+
+## Выяснено про compat-классы (не удалять без проверки)
+- `StreamsReflowingRunner` — **используется**: создаётся в `SeedgenManager`, участвует в оценке уровня воды рек в `AutonomousWorldGenEngine`. Не мусор.
+- `DirtyChunkRefreshQueue` — **используется** клиентом (`SeedgenLodClient`: drain каждый тик, два экземпляра INSTANCE=railways и VANILLA_INSTANCE=любые блок-апдейты), `RailwayCompat` и `ClientLevelBlockUpdateMixin`. Это очередь перезагрузки изменённых чанков, а не регенерация дыр в лодах. Кандидат на удаление только после проверки, что VANILLA_INSTANCE больше не нужна при octree.
+- `CompatFlags` — флаги railwaysuntold / infiniterailways / streamsreflowing; используются в `SeedgenLodMod`, `SeedgenLodClient`, миксинах, `RailwayCompat`.
 
 ## Правила, чтобы не путаться
 - Новая логика кладётся **сразу** в целевой пакет из схемы выше, даже если соседние файлы ещё не перенесены.

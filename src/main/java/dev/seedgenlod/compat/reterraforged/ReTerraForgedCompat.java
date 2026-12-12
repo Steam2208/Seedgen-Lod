@@ -1,4 +1,4 @@
-package dev.seedgenlod.compat;
+package dev.seedgenlod.compat.reterraforged;
 
 import dev.seedgenlod.SeedgenLodMod;
 import net.minecraft.core.BlockPos;

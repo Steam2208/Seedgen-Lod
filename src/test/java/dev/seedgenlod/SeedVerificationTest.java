@@ -7,12 +7,12 @@ import dev.seedgenlod.bake.BiomeColorMap;
 import dev.seedgenlod.bake.BlockPalette;
 import dev.seedgenlod.bake.BlockShapeKind;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.compat.CompatFlags;
-import dev.seedgenlod.compat.CreateTrackCompat;
-import dev.seedgenlod.compat.DirtyChunkRefreshQueue;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.create.CreateTrackCompat;
+import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.iris.IrisCompat;
-import dev.seedgenlod.compat.ReTerraForgedCompat;
-import dev.seedgenlod.compat.RailwayCompat;
+import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
+import dev.seedgenlod.compat.railways.RailwayCompat;
 import dev.seedgenlod.lod.BakedQuadTemplate;
 import dev.seedgenlod.lod.BlockVisualResolver;
 import dev.seedgenlod.lod.LodRegionStorage;
@@ -2105,23 +2105,23 @@ final class SeedVerificationTest {
     @Test
     void stage7MacroRiversAndStructuresProjectCleanly() {
         // River biome at high elevation stays watery/continuous across hills
-        int uplandRiverY = dev.seedgenlod.compat.StreamsReflowingRunner.estimateMacroRiverWaterTopY(
+        int uplandRiverY = dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner.estimateMacroRiverWaterTopY(
                 false, 78, "minecraft:river", 63, 77, 84);
         assertEquals(true, uplandRiverY >= 78, "Mountain river channel must remain filled above seaLevel");
 
         // Streams mod preserves gentle high-altitude river/stream channels above seaLevel
-        int streamValleyY = dev.seedgenlod.compat.StreamsReflowingRunner.estimateMacroRiverWaterTopY(
+        int streamValleyY = dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner.estimateMacroRiverWaterTopY(
                 true, 85, "minecraft:frozen_river", 63, 84, 86);
         assertEquals(true, streamValleyY >= 85, "Streams mod river valley above seaLevel must stay filled at LOD2..5");
 
         // Dry non-river mountain meadow must remain dry even when streams mod is active
         assertEquals(Integer.MIN_VALUE,
-                dev.seedgenlod.compat.StreamsReflowingRunner.estimateMacroRiverWaterTopY(
+                dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner.estimateMacroRiverWaterTopY(
                         true, 85, "minecraft:meadow", 63, 84, 86));
 
         // Dry flat meadow without streams must return dry sentinel
         assertEquals(Integer.MIN_VALUE,
-                dev.seedgenlod.compat.StreamsReflowingRunner.estimateMacroRiverWaterTopY(
+                dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner.estimateMacroRiverWaterTopY(
                         false, 72, "minecraft:plains", 63, 72, 72));
 
         // Structure footprint XZ intersection test
