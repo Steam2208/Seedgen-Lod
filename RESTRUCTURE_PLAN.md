@@ -79,7 +79,13 @@ client/      events, commands, ui, config
 - [ ] **13. Compat-слой**: интерфейс `ModCompat`, общий reflection-слой (`MethodHandle`, единое логирование), разрезать `IrisCompat` (reflection / texture access / shadow bridge / TAA) и DH-мост (макросы / шейдеры / тени).
 - [ ] **14. Документация**: заменить `ARCHITECTURE_REFERENCE.md` схемой текущих пайплайнов; обновить таблицу выше.
 
-## Ловушки при переносах`n- `SeedVerificationTest` читает исходники по путям вида `src/main/java/dev/seedgenlod/.../X.java` (поиск: `Files.readString(Path.of(`). После переноса файла обновляй эти пути, иначе упадут тесты.`n- Ресурсы/конфиги (`*.mixins.json`, `neoforge.mods.toml`) ссылаются на пакеты текстом: проверяй их `grep` по старому имени пакета.`n- Перед коммитом всегда: `./gradlew compileJava compileTestJava test --offline`.`n`n## Правила, чтобы не путаться
+## Ловушки при переносах
+- `SeedVerificationTest` читает исходники по путям вида `src/main/java/dev/seedgenlod/.../X.java` (поиск: `Files.readString(Path.of(`). После переноса файла обновляй эти пути, иначе упадут тесты.
+- Ресурсы/конфиги (`*.mixins.json`, 
+eoforge.mods.toml`) ссылаются на пакеты текстом: проверяй их `grep` по старому имени пакета.
+- Перед коммитом всегда: `./gradlew compileJava compileTestJava test --offline`.
+
+## Правила, чтобы не путаться
 - Новая логика кладётся **сразу** в целевой пакет из схемы выше, даже если соседние файлы ещё не перенесены.
 - Не создавай зависимости: `compat/<mod>` → `render/common` разрешено; `render/common` → `compat/*` запрещено; `lod` и `worldgen` не знают про `render` и `compat`.
 - Не клади в один файл код двух мод-совместимостей или двух стадий рендера.
