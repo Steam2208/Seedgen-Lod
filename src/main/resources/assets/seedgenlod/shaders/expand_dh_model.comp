@@ -1,0 +1,181 @@
+#version 430 core
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct SectionMeta {
+    ivec4 originAndScale;
+    uvec4 drawInfo;
+    uvec4 modelDrawInfo;
+};
+
+struct DrawArraysIndirectCommand {
+    uint count;
+    uint instanceCount;
+    uint first;
+    uint baseInstance;
+};
+
+struct ModelQuad {
+    vec4 p0u0;
+    vec4 p1u1;
+    vec4 p2u2;
+    vec4 p3u3;
+    vec4 v0123;
+    uvec4 meta;
+};
+
+layout(std430, binding = 0) readonly buffer SectionMetaBuffer {
+    SectionMeta sections[];
+};
+
+layout(std430, binding = 1) readonly buffer ModelIndirectCommandBuffer {
+    DrawArraysIndirectCommand modelCommands[];
+};
+
+layout(std430, binding = 2) readonly buffer ModelDrawCounterBuffer {
+    uint modelDrawCount;
+    uint modelDispatchX;
+    uint modelDispatchY;
+    uint modelDispatchZ;
+};
+
+layout(std430, binding = 3) readonly buffer ModelQuadBuffer {
+    ModelQuad modelQuads[];
+};
+
+layout(std430, binding = 4) writeonly buffer OpaqueVertexBuffer {
+    uint opaqueVerts[];
+};
+
+layout(std430, binding = 5) buffer IrisDrawBuffer {
+    uint opaqueQuads;
+    uint waterQuads;
+    uint pad0;
+    uint pad1;
+};
+
+uniform ivec3 u_DhRenderOrigin;
+uniform uint u_MaxOpaqueQuads;
+uniform int u_SunShadowEnabled;
+uniform sampler2D u_SunShadowNear;
+uniform sampler2D u_SunShadowFar;
+uniform vec2 u_ShadowNearOrigin;
+uniform vec2 u_ShadowFarOrigin;
+uniform float u_ShadowNearSpan;
+uniform float u_ShadowFarSpan;
+
+float sampleSunVisibility(vec3 worldPos) {
+    if (u_SunShadowEnabled == 0) {
+        return 1.0;
+    }
+    vec2 nearUv = (worldPos.xz - u_ShadowNearOrigin) / u_ShadowNearSpan;
+    vec2 sh = vec2(1.0, -2000.0);
+    if (nearUv.x >= 0.01 && nearUv.x <= 0.99 && nearUv.y >= 0.01 && nearUv.y <= 0.99) {
+        sh = texture(u_SunShadowNear, nearUv).rg;
+    } else {
+        vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
+        if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
+            sh = texture(u_SunShadowFar, farUv).rg;
+        } else {
+            return 1.0;
+        }
+    }
+    if (sh.g <= -1500.0) {
+        return 1.0;
+    }
+    float sunOcc = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
+    float inShadowCone = 1.0 - smoothstep(sh.g - 1.5, sh.g + 5.0, worldPos.y);
+    return mix(1.0, sunOcc, inShadowCone);
+}
+
+uint dhLightMeta(uint blockLight, uint baseAtten, float sunVis) {
+    uint atten = min(14u, baseAtten + uint(round((1.0 - sunVis) * 7.0)));
+    uint skyLight = 15u - atten;
+    return ((blockLight & 0xFu) << 4u) | (skyLight & 0xFu);
+}
+
+uint dominantAxisNormIdx(vec3 n) {
+    vec3 a = abs(n);
+    if (a.y >= a.x && a.y >= a.z) {
+        return (n.y >= 0.0) ? 1u : 0u;
+    }
+    if (a.z >= a.x) {
+        return (n.z >= 0.0) ? 3u : 2u;
+    }
+    return (n.x >= 0.0) ? 5u : 4u;
+}
+
+void main() {
+    uint cmdIdx = gl_WorkGroupID.x;
+    if (cmdIdx >= modelDrawCount) {
+        return;
+    }
+
+    DrawArraysIndirectCommand cmd = modelCommands[cmdIdx];
+    uint quadCount = cmd.count / 6u;
+    uint firstQuad = cmd.first / 6u;
+
+    for (uint q = gl_LocalInvocationID.x; q < quadCount; q += 64u) {
+        uint outQuad = atomicAdd(opaqueQuads, 1u);
+        if (outQuad >= u_MaxOpaqueQuads) {
+            continue;
+        }
+
+        ModelQuad mq = modelQuads[firstQuad + q];
+        SectionMeta sec = sections[mq.meta.y];
+        vec3 secOrigin = vec3(sec.originAndScale.xyz);
+
+        vec3 e1 = mq.p1u1.xyz - mq.p0u0.xyz;
+        vec3 e2 = mq.p2u2.xyz - mq.p0u0.xyz;
+        vec3 rawN = cross(e1, e2);
+        float nLen = length(rawN);
+        vec3 n = (nLen > 1e-5) ? (rawN / nLen) : vec3(0.0, 1.0, 0.0);
+        uint normIdx = dominantAxisNormIdx(n);
+
+        bool isEmissive = ((mq.meta.z & 0x1000u) != 0u);
+        uint blockLight = isEmissive ? 15u : (mq.meta.z & 0xFu);
+        vec3 n2 = n * n;
+        float shade = isEmissive ? 1.0 : (0.90 + 0.10 * (n2.x * 0.60 + (n.y >= 0.0 ? n2.y * 1.00 : n2.y * 0.50) + n2.z * 0.80));
+        uint skyAtten = min((mq.meta.z >> 8u) & 0xFu, 14u);
+        uint skyLight = max(1u, (skyAtten >= 14u) ? 1u : (15u - skyAtten)) & 0xFu;
+        uint baseMeta = ((blockLight & 0xFu) << 4u) | skyLight;
+        uint c = mq.meta.x;
+        float baseR = clamp((float((c >> 16u) & 0xFFu) / 255.0) * shade, 0.0, 1.0);
+        float baseG = clamp((float((c >> 8u)  & 0xFFu) / 255.0) * shade, 0.0, 1.0);
+        float baseB = clamp((float(c          & 0xFFu) / 255.0) * shade, 0.0, 1.0);
+        if (!isEmissive && skyAtten >= 10u) {
+            float caveDark = smoothstep(9.0, 14.0, float(skyAtten));
+            vec3 darkTint = mix(vec3(1.0), vec3(0.88, 0.90, 0.96), caveDark);
+            baseR *= darkTint.r;
+            baseG *= darkTint.g;
+            baseB *= darkTint.b;
+        }
+
+        uint dhMatId = isEmissive ? 15u : ((baseG > baseR * 1.05 && baseG > baseB * 1.1) ? 1u : 2u);
+        vec3 positions[4] = vec3[4](mq.p0u0.xyz, mq.p1u1.xyz, mq.p2u2.xyz, mq.p3u3.xyz);
+
+        for (int vtx = 0; vtx < 4; vtx++) {
+            vec3 worldPos = secOrigin + positions[vtx];
+            float sunVis = (!isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
+            vec3 tint = (sunVis < 0.995) ? mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis) : vec3(1.0);
+            float r = clamp(baseR * tint.r, 0.0, 1.0);
+            float g = clamp(baseG * tint.g, 0.0, 1.0);
+            float b = clamp(baseB * tint.b, 0.0, 1.0);
+            uint vColor = uint(round(r * 255.0))
+                        | (uint(round(g * 255.0)) << 8u)
+                        | (uint(round(b * 255.0)) << 16u)
+                        | (255u << 24u);
+            uint vMeta = (sunVis < 0.995) ? dhLightMeta(blockLight, skyAtten, sunVis) : baseMeta;
+            uvec3 vp = uvec3(max(ivec3(0), ivec3(round(worldPos)) - u_DhRenderOrigin));
+            uint base = (outQuad * 4u + uint(vtx)) * 7u;
+            opaqueVerts[base + 0u] = vp.x;
+            opaqueVerts[base + 1u] = vp.y;
+            opaqueVerts[base + 2u] = vp.z;
+            opaqueVerts[base + 3u] = vMeta;
+            opaqueVerts[base + 4u] = vColor;
+            opaqueVerts[base + 5u] = dhMatId;
+            opaqueVerts[base + 6u] = normIdx;
+        }
+    }
+}
+

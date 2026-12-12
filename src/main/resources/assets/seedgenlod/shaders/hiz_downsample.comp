@@ -1,0 +1,49 @@
+#version 430 core
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(r32f, binding = 0) writeonly uniform image2D u_DstImage;
+uniform sampler2D u_DepthSrc;
+uniform int u_Pass;     // 0 = mip0 from full-res opaque depth, 1 = downsample mip from prevMip
+uniform int u_SrcMip;
+uniform ivec2 u_SrcSize;
+uniform ivec2 u_DstSize;
+
+float sanitizeOpaqueDepth(float d) {
+    // Vanilla mask regions in iris_depth_mask (0.0) may include foliage/grass edges, so treat <= 1e-6 as non-occluding.
+    return (d <= 0.000001) ? 1.0 : d;
+}
+
+void main() {
+    ivec2 dstCoord = ivec2(gl_GlobalInvocationID.xy);
+    if (dstCoord.x >= u_DstSize.x || dstCoord.y >= u_DstSize.y) {
+        return;
+    }
+
+    if (u_Pass == 0) {
+        int sx0 = (dstCoord.x * u_SrcSize.x) / u_DstSize.x;
+        int sx1 = min(u_SrcSize.x - 1, ((dstCoord.x + 1) * u_SrcSize.x + u_DstSize.x - 1) / u_DstSize.x);
+        int sy0 = (dstCoord.y * u_SrcSize.y) / u_DstSize.y;
+        int sy1 = min(u_SrcSize.y - 1, ((dstCoord.y + 1) * u_SrcSize.y + u_DstSize.y - 1) / u_DstSize.y);
+
+        float maxD = 0.0;
+        for (int y = sy0; y <= sy1; y++) {
+            for (int x = sx0; x <= sx1; x++) {
+                float d = sanitizeOpaqueDepth(texelFetch(u_DepthSrc, ivec2(x, y), 0).r);
+                maxD = max(maxD, d);
+            }
+        }
+        imageStore(u_DstImage, dstCoord, vec4(maxD, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    ivec2 base = dstCoord * 2;
+    int maxX = u_SrcSize.x - 1;
+    int maxY = u_SrcSize.y - 1;
+    float d00 = texelFetch(u_DepthSrc, ivec2(min(base.x, maxX), min(base.y, maxY)), u_SrcMip).r;
+    float d10 = texelFetch(u_DepthSrc, ivec2(min(base.x + 1, maxX), min(base.y, maxY)), u_SrcMip).r;
+    float d01 = texelFetch(u_DepthSrc, ivec2(min(base.x, maxX), min(base.y + 1, maxY)), u_SrcMip).r;
+    float d11 = texelFetch(u_DepthSrc, ivec2(min(base.x + 1, maxX), min(base.y + 1, maxY)), u_SrcMip).r;
+    float maxD = max(max(d00, d10), max(d01, d11));
+    imageStore(u_DstImage, dstCoord, vec4(maxD, 0.0, 0.0, 0.0));
+}

@@ -1,0 +1,94 @@
+#version 430 core
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(rg16f, binding = 0) writeonly uniform image2D u_DstVis; // r = sunVis [0.24..1.0], g = 3D shadowCeilingY
+
+uniform sampler2D u_HeightNear;
+uniform sampler2D u_HeightFar;
+uniform int u_Cascade;          // 0 = near (4m/cell, 2048m span), 1 = far (16m/cell, 8192m span)
+uniform int u_GridSize;         // 512
+uniform vec2 u_NearOrigin;
+uniform vec2 u_FarOrigin;
+uniform float u_NearSpan;
+uniform float u_FarSpan;
+uniform vec3 u_SunDir;          // Normalized vector pointing from ground TOWARD sun
+
+const float EMPTY_SENTINEL = -1500.0;
+
+float sampleCascadeHeight(vec2 worldXZ) {
+    vec2 nearUv = (worldXZ - u_NearOrigin) / u_NearSpan;
+    if (nearUv.x >= 0.004 && nearUv.x <= 0.996 && nearUv.y >= 0.004 && nearUv.y <= 0.996) {
+        float nh = textureLod(u_HeightNear, nearUv, 0.0).r;
+        if (nh > EMPTY_SENTINEL) {
+            return nh;
+        }
+    }
+    vec2 farUv = (worldXZ - u_FarOrigin) / u_FarSpan;
+    if (farUv.x >= 0.004 && farUv.x <= 0.996 && farUv.y >= 0.004 && farUv.y <= 0.996) {
+        return textureLod(u_HeightFar, farUv, 0.0).r;
+    }
+    return -2048.0;
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= u_GridSize || coord.y >= u_GridSize) {
+        return;
+    }
+
+    float span = (u_Cascade == 0) ? u_NearSpan : u_FarSpan;
+    vec2 origin = (u_Cascade == 0) ? u_NearOrigin : u_FarOrigin;
+    float cellSize = span / float(u_GridSize);
+    vec2 localUv = (vec2(coord) + 0.5) / float(u_GridSize);
+    vec2 worldXZ = origin + localUv * span;
+
+    float h0 = (u_Cascade == 0)
+        ? texelFetch(u_HeightNear, coord, 0).r
+        : texelFetch(u_HeightFar, coord, 0).r;
+    if (h0 <= EMPTY_SENTINEL) {
+        imageStore(u_DstVis, coord, vec4(1.0, -2048.0, 0.0, 0.0));
+        return;
+    }
+
+    float horizLen = length(u_SunDir.xz);
+    float slopeY = u_SunDir.y / max(0.03, horizLen);
+    if (slopeY <= 0.01) {
+        imageStore(u_DstVis, coord, vec4(0.35, h0 + 64.0, 0.0, 0.0));
+        return;
+    }
+    if (slopeY >= 3.5) {
+        imageStore(u_DstVis, coord, vec4(1.0, -2048.0, 0.0, 0.0));
+        return;
+    }
+
+    vec2 dirXZ = (horizLen > 1e-4) ? (u_SunDir.xz / horizLen) : vec2(1.0, 0.0);
+    // Step past voxel stair-step quantization so gentle mountain slopes never self-shadow into blotches
+    float selfBias = (u_Cascade == 0) ? 5.0 : 12.0;
+    float dist = (u_Cascade == 0) ? 10.0 : 32.0;
+    float maxStep = (u_Cascade == 0) ? 32.0 : 96.0;
+    float minVis = 1.0;
+    float shadowCeilingY = -2048.0;
+
+    for (int s = 0; s < 64; s++) {
+        vec2 samplePosXZ = worldXZ + dirXZ * dist;
+        float occH = sampleCascadeHeight(samplePosXZ);
+        if (occH > EMPTY_SENTINEL) {
+            float shadowTopAtSample = occH - dist * slopeY;
+            shadowCeilingY = max(shadowCeilingY, shadowTopAtSample);
+            float rayY = h0 + dist * slopeY;
+            float clearance = rayY - (occH - selfBias);
+            if (clearance <= 0.0) {
+                minVis = 0.0;
+            } else {
+                float penumbra = clearance / max(8.0, dist * 0.042);
+                minVis = min(minVis, clamp(penumbra, 0.0, 1.0));
+            }
+        }
+        float stepDist = clamp(dist * 0.085, cellSize, maxStep);
+        dist += stepDist;
+    }
+
+    float sunVis = mix(0.24, 1.0, smoothstep(0.0, 1.0, minVis));
+    imageStore(u_DstVis, coord, vec4(sunVis, shadowCeilingY, 0.0, 0.0));
+}

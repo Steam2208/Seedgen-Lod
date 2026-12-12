@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.seedgenlod.mixin",
+  "plugin": "dev.seedgenlod.mixin.SeedgenMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "JigsawPlacementPlacerMixin",
+    "ServerLevelBlockUpdateMixin"
+  ],
+  "client": [
+    "FogRendererMixin",
+    "ClientLevelBlockUpdateMixin",
+    "GameRendererDepthMixin",
+    "IrisCameraUniformsMixin",
+    "IrisSodiumProgramsMixin",
+    "IrisCommonUniformsMixin",
+    "IrisSamplersPipelineMixin",
+    "IrisCompositeRendererMixin",
+    "IrisSamplersMixin",
+    "IrisDHCompatMixin",
+    "IrisDHCompatInternalMixin",
+    "IrisStandardMacrosMixin",
+    "IrisShadowRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
+

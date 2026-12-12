@@ -1,0 +1,747 @@
+package dev.seedgenlod.render;
+
+import dev.seedgenlod.SeedgenLodMod;
+import org.joml.Vector2f;
+import org.joml.Vector3f;
+
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Patches Iris's Sodium terrain shaders (solid/cutout) and deferred/composite surface-lighting
+ * passes so real loaded chunks both inside and beyond {@code shadowDistance} receive accurate
+ * long-range mountain shadows from {@link TerrainSunShadowClipmap} before specular/SSS/TAAU passes.
+ */
+public final class IrisSodiumShadowPatcher {
+    private static final Pattern MAIN_PATTERN = Pattern.compile("(?m)^\\s*void\\s+main\\s*\\(");
+    private static final Pattern SHADOW_SAMPLER_NAME_PATTERN =
+            Pattern.compile("\\bsampler2DShadow\\s+([A-Za-z_]\\w*)");
+    private static final Pattern SHADOW_2D_ALIAS_PATTERN =
+            Pattern.compile("\\buniform\\s+sampler2D\\s+(shadow)\\b");
+    private static final Pattern DEPTH_TEX1_PATTERN =
+            Pattern.compile("\\buniform\\s+sampler2D\\s+depthtex1\\b");
+    private static final Pattern DEPTH_TEX0_PATTERN =
+            Pattern.compile("\\buniform\\s+sampler2D\\s+depthtex0\\b");
+    private static final Pattern SHADOW_CALL_PATTERN = Pattern.compile(
+            "\\b(texture2DLod|textureLod|textureProj|textureOffset|textureGrad|texture2D|texture|shadow2DLod|shadow2D|texelFetchOffset|texelFetch2D|texelFetch)\\s*\\("
+    );
+
+    private static final String VERT_INIT_CALL = "_vert_init();";
+    private static final String SENTINEL = "seedgen_applySunShadow";
+    private static final String FRAG_SENTINEL = "seedgen_applyShadowSample";
+
+    private static final String CLIPMAP_SAMPLING_HELPERS = """
+            uniform int u_SeedgenShadowEnabled;
+            uniform int u_SeedgenSubtleVertexTint;
+            uniform sampler2D u_SeedgenShadowNear;
+            uniform sampler2D u_SeedgenShadowFar;
+            uniform vec3 u_SeedgenCamPos;
+            uniform vec2 u_SeedgenNearOrigin;
+            uniform vec2 u_SeedgenFarOrigin;
+            uniform float u_SeedgenNearSpan;
+            uniform float u_SeedgenFarSpan;
+
+            float seedgen_sampleSunVisibility(vec3 worldPos) {
+                if (u_SeedgenShadowEnabled == 0) {
+                    return 1.0;
+                }
+                vec2 sh = vec2(1.0, -2048.0);
+                vec2 nearUv = (worldPos.xz - u_SeedgenNearOrigin) / max(1.0, u_SeedgenNearSpan);
+                if (nearUv.x >= 0.02 && nearUv.x <= 0.98 && nearUv.y >= 0.02 && nearUv.y <= 0.98) {
+                    vec2 sNear = textureLod(u_SeedgenShadowNear, nearUv, 0.0).rg;
+                    vec2 farUv = (worldPos.xz - u_SeedgenFarOrigin) / max(1.0, u_SeedgenFarSpan);
+                    if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
+                        float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
+                        float blend = smoothstep(0.02, 0.08, edge);
+                        vec2 sFar = textureLod(u_SeedgenShadowFar, farUv, 0.0).rg;
+                        sh = mix(sFar, sNear, blend);
+                    } else {
+                        sh = sNear;
+                    }
+                } else {
+                    vec2 farUv = (worldPos.xz - u_SeedgenFarOrigin) / max(1.0, u_SeedgenFarSpan);
+                    if (farUv.x >= 0.005 && farUv.x <= 0.995 && farUv.y >= 0.005 && farUv.y <= 0.995) {
+                        sh = textureLod(u_SeedgenShadowFar, farUv, 0.0).rg;
+                    }
+                }
+                if (sh.g <= -1500.0) {
+                    return 1.0;
+                }
+                float inShadowCone = 1.0 - smoothstep(sh.g - 1.5, sh.g + 3.5, worldPos.y);
+                // Clipmap encodes sh.r in [0.24..1.0]; remap to [0..1] so shadowtex0 gating blocks 100% of leaked sunlight/SSS
+                float sunOcc = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
+                return mix(1.0, sunOcc, inShadowCone);
+            }
+            """;
+
+    private static final String VERTEX_SHADOW_HELPERS = CLIPMAP_SAMPLING_HELPERS + """
+            uniform float u_SeedgenCaveFactor;
+            out float v_SeedgenSunVis;
+
+            void seedgen_applySunShadow() {
+                v_SeedgenSunVis = 1.0;
+                float caveBlock = 1.0 - u_SeedgenCaveFactor * (1.0 - smoothstep(48.0, 192.0, _vert_tex_light_coord.y));
+                if (u_SeedgenShadowEnabled == 0) {
+                    v_SeedgenSunVis = caveBlock;
+                    return;
+                }
+                vec3 seedgenWorldPos = (_vert_position + u_RegionOffset + _get_draw_translation(_draw_id)) + u_SeedgenCamPos;
+                float sunVis = seedgen_sampleSunVisibility(seedgenWorldPos);
+                v_SeedgenSunVis = sunVis * caveBlock;
+                if (sunVis >= 0.995 || _vert_tex_light_coord.y <= 88.0) {
+                    return;
+                }
+                float skyFade = smoothstep(88.0, 144.0, _vert_tex_light_coord.y);
+                vec3 tintMin = (u_SeedgenSubtleVertexTint != 0)
+                        ? vec3(0.70, 0.76, 0.88)
+                        : vec3(0.42, 0.49, 0.63);
+                float lmDrop = (u_SeedgenSubtleVertexTint != 0) ? 104.0 : 112.0;
+                _vert_color.rgb *= mix(tintMin, vec3(1.0), sunVis);
+                _vert_tex_light_coord.y = max(88.0, _vert_tex_light_coord.y - (1.0 - sunVis) * lmDrop * skyFade);
+            }
+            """;
+
+    private static final String SODIUM_FRAGMENT_HELPERS = """
+            uniform int u_SeedgenShadowEnabled;
+            uniform float u_SeedgenCaveFactor;
+            in float v_SeedgenSunVis;
+
+            float seedgen_fragSunVis() {
+                if (u_SeedgenShadowEnabled == 0 && u_SeedgenCaveFactor <= 0.001) {
+                    return 1.0;
+                }
+                return clamp(v_SeedgenSunVis, 0.0, 1.0);
+            }
+
+            float seedgen_applyShadowSample(float s, float gate) {
+                return s * gate;
+            }
+
+            vec4 seedgen_applyShadowSample(vec4 s, float gate) {
+                return s * gate;
+            }
+
+            vec4 seedgen_applyShadowFetch(vec4 s, float gate) {
+                return mix(vec4(0.01), s, gate);
+            }
+            """;
+
+    private static final String COMPOSITE_TOP_HELPERS = """
+            uniform float u_SeedgenTaaScale;
+            uniform float u_SeedgenCaveFactor;
+            float seedgen_cachedSunVis = -1.0;
+            float seedgen_sampleCompositeSunVisibility();
+
+            float seedgen_applyShadowSample(float s, float gate) {
+                return s * gate;
+            }
+
+            vec4 seedgen_applyShadowSample(vec4 s, float gate) {
+                return s * gate;
+            }
+
+            vec4 seedgen_applyShadowFetch(vec4 s, float gate) {
+                return mix(vec4(0.01), s, gate);
+            }
+            """;
+
+    private static final String VOLUMETRIC_TOP_HELPERS = """
+            uniform float u_SeedgenCaveFactor;
+
+            float seedgen_sampleVolumetricCaveGate() {
+                return clamp(1.0 - u_SeedgenCaveFactor, 0.0, 1.0);
+            }
+
+            float seedgen_applyShadowSample(float s, float gate) {
+                return s * gate;
+            }
+
+            vec4 seedgen_applyShadowSample(vec4 s, float gate) {
+                return s * gate;
+            }
+
+            vec4 seedgen_applyShadowFetch(vec4 s, float gate) {
+                return mix(vec4(0.01), s, gate);
+            }
+            """;
+
+    private static volatile boolean sodiumHookActive = false;
+    private static volatile boolean sodiumShadowFragActive = false;
+    private static volatile boolean compositeShadowHookActive = false;
+    private static volatile boolean shadowEnabled = false;
+    private static volatile int visNearTexId = 0;
+    private static volatile int visFarTexId = 0;
+    private static final Vector3f camPos = new Vector3f();
+    private static final Vector2f nearOrigin = new Vector2f();
+    private static final Vector2f farOrigin = new Vector2f();
+    private static volatile float nearSpan = TerrainSunShadowClipmap.NEAR_SPAN;
+    private static volatile float farSpan = TerrainSunShadowClipmap.FAR_SPAN;
+    private static volatile float taaRenderScale = 1.0f;
+    private static volatile float caveFactor = 0.0f;
+
+    private IrisSodiumShadowPatcher() {
+    }
+
+    public static void markSodiumHookInstalled() {
+        sodiumHookActive = true;
+    }
+
+    public static boolean isSodiumHookActive() {
+        return sodiumHookActive;
+    }
+
+    public static void resetPipelineHooks() {
+        sodiumShadowFragActive = false;
+        compositeShadowHookActive = false;
+    }
+
+    public static int getSubtleVertexTintInt() {
+        return (sodiumShadowFragActive || compositeShadowHookActive) ? 1 : 0;
+    }
+
+    public static boolean shouldPatchPassName(String passName) {
+        return "terrain".equals(passName) || "terrain_cutout".equals(passName);
+    }
+
+    public static String patchVertexShader(String src) {
+        if (src == null || src.isEmpty() || src.contains(SENTINEL)) {
+            return src;
+        }
+        if (!src.contains(VERT_INIT_CALL)
+                || !src.contains("u_RegionOffset")
+                || !src.contains("_vert_position")
+                || !src.contains("_vert_tex_light_coord")
+                || !src.contains("_vert_color")) {
+            return src;
+        }
+        Matcher mainMatcher = MAIN_PATTERN.matcher(src);
+        if (!mainMatcher.find()) {
+            return src;
+        }
+
+        int mainPos = mainMatcher.start();
+        String patched = src.substring(0, mainPos)
+                + "\n" + VERTEX_SHADOW_HELPERS + "\n"
+                + src.substring(mainPos);
+
+        int callPos = patched.indexOf(VERT_INIT_CALL, mainPos);
+        if (callPos < 0) {
+            return src;
+        }
+        return patched.substring(0, callPos)
+                + VERT_INIT_CALL + " " + SENTINEL + "();"
+                + patched.substring(callPos + VERT_INIT_CALL.length());
+    }
+
+    public static String patchSodiumFragmentShader(String fragSrc) {
+        if (fragSrc == null || fragSrc.isEmpty() || fragSrc.contains(FRAG_SENTINEL)) {
+            return fragSrc;
+        }
+        if (!fragSrc.contains("shadowtex0") && !fragSrc.contains("shadowtex1")) {
+            return fragSrc;
+        }
+        Set<String> shadowSamplers = collectShadowSamplerNames(fragSrc);
+        String rewritten = rewriteShadowSamplerCalls(fragSrc, shadowSamplers, "seedgen_fragSunVis()");
+        if (rewritten.equals(fragSrc)) {
+            return fragSrc;
+        }
+        int insertPos = findTopPreambleEnd(rewritten);
+        if (insertPos < 0) {
+            return fragSrc;
+        }
+        String injected = rewritten.substring(0, insertPos)
+                + "\n" + SODIUM_FRAGMENT_HELPERS + "\n"
+                + rewritten.substring(insertPos);
+        sodiumShadowFragActive = true;
+        SeedgenLodMod.LOGGER.info("Patched Iris Sodium fragment shader shadowmap lookups");
+        return injected;
+    }
+
+    public static String patchCompositeFragmentShader(String passName, String fragSrc) {
+        if (passName == null || fragSrc == null || fragSrc.isEmpty() || fragSrc.contains(FRAG_SENTINEL)) {
+            return fragSrc;
+        }
+        boolean surfacePass = isSurfaceCompositePass(passName, fragSrc);
+        boolean volumetricCavePass = !surfacePass && isVolumetricCavePass(passName, fragSrc);
+        if (!surfacePass && !volumetricCavePass) {
+            return fragSrc;
+        }
+        if (!fragSrc.contains("shadowtex0") && !fragSrc.contains("shadowtex1")) {
+            return fragSrc;
+        }
+        String depthSampler = surfacePass ? findSceneDepthSamplerName(fragSrc) : "";
+        if (surfacePass && depthSampler == null) {
+            return fragSrc;
+        }
+        Matcher mainMatcher = MAIN_PATTERN.matcher(fragSrc);
+        if (!mainMatcher.find()) {
+            return fragSrc;
+        }
+        Set<String> shadowSamplers = collectShadowSamplerNames(fragSrc);
+        String gateFn = surfacePass ? "seedgen_sampleCompositeSunVisibility()" : "seedgen_sampleVolumetricCaveGate()";
+        String rewritten = rewriteShadowSamplerCalls(fragSrc, shadowSamplers, gateFn);
+        if (rewritten.equals(fragSrc)) {
+            return fragSrc;
+        }
+
+        Matcher mainAfterRewrite = MAIN_PATTERN.matcher(rewritten);
+        if (!mainAfterRewrite.find()) {
+            return fragSrc;
+        }
+        int topInsert = findTopPreambleEnd(rewritten);
+        if (topInsert < 0) {
+            return fragSrc;
+        }
+        int mainPos = mainAfterRewrite.start();
+        String topHelpers = surfacePass ? COMPOSITE_TOP_HELPERS : VOLUMETRIC_TOP_HELPERS;
+        String compositeImpl = surfacePass
+                ? buildCompositeMainHelper(rewritten, depthSampler)
+                : "";
+
+        StringBuilder sb = new StringBuilder(rewritten.length() + topHelpers.length() + compositeImpl.length() + 16);
+        sb.append(rewritten, 0, topInsert);
+        sb.append('\n').append(topHelpers).append('\n');
+        sb.append(rewritten, topInsert, mainPos);
+        if (!compositeImpl.isEmpty()) {
+            sb.append('\n').append(compositeImpl).append('\n');
+        }
+        sb.append(rewritten, mainPos, rewritten.length());
+
+        if (surfacePass) {
+            compositeShadowHookActive = true;
+            SeedgenLodMod.LOGGER.info("Patched Iris composite fragment shader '{}' shadowmap lookups (depth={})", passName, depthSampler);
+        } else {
+            SeedgenLodMod.LOGGER.info("Patched Iris volumetric/deferred pass '{}' cave godray gate", passName);
+        }
+        return sb.toString();
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static Map<?, String> patchShaderSourceMap(String passName, Map<?, String> sources) {
+        if (sources == null || !shouldPatchPassName(passName)) {
+            return sources;
+        }
+        Object vertexKey = null;
+        String vertexSrc = null;
+        Object fragmentKey = null;
+        String fragmentSrc = null;
+        for (Map.Entry<?, String> entry : sources.entrySet()) {
+            Object key = entry.getKey();
+            if (key == null) {
+                continue;
+            }
+            String keyStr = key.toString();
+            if ("VERTEX".equals(keyStr)) {
+                vertexKey = key;
+                vertexSrc = entry.getValue();
+            } else if ("FRAGMENT".equals(keyStr)) {
+                fragmentKey = key;
+                fragmentSrc = entry.getValue();
+            }
+        }
+        if (vertexKey == null || vertexSrc == null) {
+            return sources;
+        }
+        String patchedVertex = patchVertexShader(vertexSrc);
+        if (patchedVertex.equals(vertexSrc)) {
+            return sources;
+        }
+        markSodiumHookInstalled();
+        // Copy so we never mutate TransformPatcher's shared cache entry across shadow/gbuffer passes
+        Map copy = new HashMap<>(sources);
+        copy.put(vertexKey, patchedVertex);
+        if (fragmentKey != null && fragmentSrc != null) {
+            String patchedFrag = patchSodiumFragmentShader(fragmentSrc);
+            if (!patchedFrag.equals(fragmentSrc)) {
+                copy.put(fragmentKey, patchedFrag);
+            }
+        }
+        return copy;
+    }
+
+    private static boolean isSurfaceCompositePass(String passName, String fragSrc) {
+        if (passName.startsWith("shadow") || passName.startsWith("final")) {
+            return false;
+        }
+        // Skip 3D volumetric godrays/fog and TAAU passes so air godrays & depth upscaling are untouched
+        if (fragSrc.contains("rayStart")
+                || fragSrc.contains("shadow_texel")
+                || fragSrc.contains("volumetricLight")
+                || fragSrc.contains("water_fog_vl")) {
+            return false;
+        }
+        if (passName.startsWith("deferred")) {
+            return true;
+        }
+        if (passName.startsWith("composite")) {
+            if ("composite3".equals(passName) || fragSrc.contains("TAAU")) {
+                return false;
+            }
+            // Forward-lit packs (Complementary, Sildur's) already handle surface shadowtex in Sodium fragment
+            return !sodiumShadowFragActive
+                    && ("composite".equals(passName) || "composite1".equals(passName) || "composite2".equals(passName));
+        }
+        return false;
+    }
+
+    private static boolean isVolumetricCavePass(String passName, String fragSrc) {
+        if (passName.startsWith("shadow") || passName.startsWith("final")) {
+            return false;
+        }
+        if (!passName.startsWith("deferred") && !passName.startsWith("composite")) {
+            return false;
+        }
+        return fragSrc.contains("rayStart")
+                || fragSrc.contains("shadow_texel")
+                || fragSrc.contains("volumetricLight")
+                || fragSrc.contains("water_fog_vl");
+    }
+
+    private static String findSceneDepthSamplerName(String fragSrc) {
+        // Photon declares sampler3D depthtex0 (atmosphere LUT) + sampler2D depthtex1 (scene depth)
+        if (DEPTH_TEX1_PATTERN.matcher(fragSrc).find()) {
+            return "depthtex1";
+        }
+        if (DEPTH_TEX0_PATTERN.matcher(fragSrc).find()) {
+            return "depthtex0";
+        }
+        return null;
+    }
+
+    private static String buildCompositeMainHelper(String src, String depthSampler) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(CLIPMAP_SAMPLING_HELPERS);
+        if (!src.contains("gbufferProjectionInverse")) {
+            sb.append("uniform mat4 gbufferProjectionInverse;\n");
+        }
+        if (!src.contains("gbufferModelViewInverse")) {
+            sb.append("uniform mat4 gbufferModelViewInverse;\n");
+        }
+        sb.append("""
+
+                float seedgen_sampleCompositeSunVisibility() {
+                    if (seedgen_cachedSunVis >= 0.0) {
+                        return seedgen_cachedSunVis;
+                    }
+                    if (u_SeedgenShadowEnabled == 0 && u_SeedgenCaveFactor <= 0.001) {
+                        seedgen_cachedSunVis = 1.0;
+                        return 1.0;
+                    }
+                    ivec2 seedgenTexSize = textureSize(%DEPTH%, 0);
+                    ivec2 seedgenTexel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), max(ivec2(0), seedgenTexSize - ivec2(1)));
+                    float seedgenDepth = texelFetch(%DEPTH%, seedgenTexel, 0).x;
+                    if (seedgenDepth >= 0.99999 || seedgenDepth < 0.50) {
+                        seedgen_cachedSunVis = 1.0;
+                        return 1.0;
+                    }
+                    float seedgenCaveGate = clamp(1.0 - u_SeedgenCaveFactor, 0.0, 1.0);
+                    if (u_SeedgenShadowEnabled == 0) {
+                        seedgen_cachedSunVis = seedgenCaveGate;
+                        return seedgen_cachedSunVis;
+                    }
+                    vec2 seedgenUv = clamp(
+                            gl_FragCoord.xy / max(vec2(1.0), vec2(seedgenTexSize) * max(0.25, u_SeedgenTaaScale)),
+                            vec2(0.0),
+                            vec2(1.0)
+                    );
+                    vec4 seedgenClip = vec4(seedgenUv * 2.0 - 1.0, seedgenDepth * 2.0 - 1.0, 1.0);
+                    vec4 seedgenViewH = gbufferProjectionInverse * seedgenClip;
+                    vec3 seedgenView = seedgenViewH.xyz / seedgenViewH.w;
+                    vec3 seedgenScene = (gbufferModelViewInverse * vec4(seedgenView, 1.0)).xyz;
+                    vec3 seedgenWorldPos = seedgenScene + u_SeedgenCamPos;
+                    seedgen_cachedSunVis = seedgen_sampleSunVisibility(seedgenWorldPos) * seedgenCaveGate;
+                    return seedgen_cachedSunVis;
+                }
+                """.replace("%DEPTH%", depthSampler));
+        return sb.toString();
+    }
+
+    private static Set<String> collectShadowSamplerNames(String fragSrc) {
+        Set<String> names = new LinkedHashSet<>();
+        names.add("shadowtex0");
+        names.add("shadowtex1");
+        Matcher shadowSamplerMatcher = SHADOW_SAMPLER_NAME_PATTERN.matcher(fragSrc);
+        while (shadowSamplerMatcher.find()) {
+            names.add(shadowSamplerMatcher.group(1));
+        }
+        Matcher aliasMatcher = SHADOW_2D_ALIAS_PATTERN.matcher(fragSrc);
+        while (aliasMatcher.find()) {
+            names.add(aliasMatcher.group(1));
+        }
+        return names;
+    }
+
+    private static String rewriteShadowSamplerCalls(String src, Set<String> shadowSamplers, String gateExpr) {
+        boolean[] commentMask = buildCommentMask(src);
+        Matcher matcher = SHADOW_CALL_PATTERN.matcher(src);
+        StringBuilder out = null;
+        int lastCopyEnd = 0;
+
+        while (matcher.find()) {
+            int callStart = matcher.start();
+            if (callStart < lastCopyEnd || commentMask[callStart]) {
+                continue;
+            }
+            String fnName = matcher.group(1);
+            int openParen = matcher.end() - 1;
+            int firstArgComma = findFirstArgTerminator(src, openParen + 1, commentMask);
+            if (firstArgComma < 0) {
+                continue;
+            }
+            String firstArg = stripComments(src.substring(openParen + 1, firstArgComma)).trim();
+            if (!shadowSamplers.contains(firstArg)) {
+                continue;
+            }
+            int closeParen = findMatchingCloseParen(src, openParen, commentMask);
+            if (closeParen < 0) {
+                continue;
+            }
+
+            if (out == null) {
+                out = new StringBuilder(src.length() + 512);
+            }
+            out.append(src, lastCopyEnd, callStart);
+            String wrapper = fnName.startsWith("texelFetch")
+                    ? "seedgen_applyShadowFetch"
+                    : "seedgen_applyShadowSample";
+            out.append(wrapper).append('(');
+            out.append(src, callStart, closeParen + 1);
+            out.append(", ").append(gateExpr).append(')');
+            lastCopyEnd = closeParen + 1;
+        }
+
+        if (out == null) {
+            return src;
+        }
+        out.append(src, lastCopyEnd, src.length());
+        return out.toString();
+    }
+
+    private static boolean[] buildCommentMask(String src) {
+        int n = src.length();
+        boolean[] mask = new boolean[n];
+        int i = 0;
+        while (i < n) {
+            char c = src.charAt(i);
+            if (c == '/' && i + 1 < n) {
+                char next = src.charAt(i + 1);
+                if (next == '/') {
+                    while (i < n && src.charAt(i) != '\n') {
+                        mask[i++] = true;
+                    }
+                    continue;
+                }
+                if (next == '*') {
+                    mask[i++] = true;
+                    mask[i++] = true;
+                    while (i < n) {
+                        if (src.charAt(i) == '*' && i + 1 < n && src.charAt(i + 1) == '/') {
+                            mask[i++] = true;
+                            mask[i++] = true;
+                            break;
+                        }
+                        mask[i++] = true;
+                    }
+                    continue;
+                }
+            }
+            i++;
+        }
+        return mask;
+    }
+
+    private static String stripComments(String s) {
+        if (!s.contains("/*") && !s.contains("//")) {
+            return s;
+        }
+        boolean[] mask = buildCommentMask(s);
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            if (!mask[i]) {
+                sb.append(s.charAt(i));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static int findFirstArgTerminator(String src, int startIdx, boolean[] commentMask) {
+        int depth = 0;
+        for (int i = startIdx; i < src.length(); i++) {
+            if (commentMask[i]) {
+                continue;
+            }
+            char c = src.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                if (depth == 0) {
+                    return -1;
+                }
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findMatchingCloseParen(String src, int openParenIdx, boolean[] commentMask) {
+        int depth = 0;
+        for (int i = openParenIdx; i < src.length(); i++) {
+            if (commentMask[i]) {
+                continue;
+            }
+            char c = src.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static int findTopPreambleEnd(String src) {
+        int n = src.length();
+        int i = 0;
+        int ppDepth = 0;
+        boolean ppHadDirective = false;
+        int lastTopDirectiveEnd = -1;
+        boolean[] commentMask = buildCommentMask(src);
+
+        while (i < n) {
+            int lineStart = i;
+            int lineEnd = src.indexOf('\n', i);
+            if (lineEnd < 0) {
+                lineEnd = n;
+            } else {
+                lineEnd++; // include '\n'
+            }
+            if (lineStart < n && commentMask[lineStart]) {
+                // Find whether any non-comment character exists on this line
+                StringBuilder uncom = new StringBuilder();
+                for (int k = lineStart; k < lineEnd; k++) {
+                    if (!commentMask[k]) {
+                        uncom.append(src.charAt(k));
+                    }
+                }
+                String rem = uncom.toString().trim();
+                if (rem.isEmpty()) {
+                    i = lineEnd;
+                    continue;
+                }
+            }
+            String trimmed = stripComments(src.substring(lineStart, lineEnd)).trim();
+            if (trimmed.isEmpty()) {
+                i = lineEnd;
+                continue;
+            }
+            if (trimmed.startsWith("#")) {
+                if (trimmed.startsWith("#if")) {
+                    ppDepth++;
+                } else if (trimmed.startsWith("#endif")) {
+                    ppDepth = Math.max(0, ppDepth - 1);
+                    if (ppDepth == 0 && ppHadDirective) {
+                        lastTopDirectiveEnd = lineEnd;
+                        ppHadDirective = false;
+                    }
+                } else if (trimmed.startsWith("#version") || trimmed.startsWith("#extension")) {
+                    if (ppDepth == 0) {
+                        lastTopDirectiveEnd = lineEnd;
+                    } else {
+                        ppHadDirective = true;
+                    }
+                }
+                i = lineEnd;
+                continue;
+            }
+            if (ppDepth == 0) {
+                if (lastTopDirectiveEnd < 0) {
+                    lastTopDirectiveEnd = lineStart;
+                }
+                break;
+            }
+            i = lineEnd;
+        }
+        return lastTopDirectiveEnd >= 0 ? lastTopDirectiveEnd : 0;
+    }
+
+    public static void updateFrameState(
+            boolean enabled,
+            int nearTex,
+            int farTex,
+            double camX,
+            double camY,
+            double camZ,
+            float nearOrigX,
+            float nearOrigZ,
+            float farOrigX,
+            float farOrigZ,
+            float nearSpn,
+            float farSpn,
+            float caveSuppressFactor
+    ) {
+        shadowEnabled = enabled && nearTex > 0 && farTex > 0;
+        visNearTexId = nearTex;
+        visFarTexId = farTex;
+        camPos.set((float) camX, (float) camY, (float) camZ);
+        nearOrigin.set(nearOrigX, nearOrigZ);
+        farOrigin.set(farOrigX, farOrigZ);
+        nearSpan = nearSpn;
+        farSpan = farSpn;
+        taaRenderScale = Math.max(0.25f, dev.seedgenlod.compat.IrisCompat.getActiveTaaRenderScale());
+        caveFactor = Math.max(0.0f, Math.min(1.0f, caveSuppressFactor));
+    }
+
+    public static void clearFrameState() {
+        shadowEnabled = false;
+        caveFactor = 0.0f;
+    }
+
+    public static int getShadowEnabledInt() {
+        return shadowEnabled ? 1 : 0;
+    }
+
+    public static int getVisNearTexId() {
+        return visNearTexId;
+    }
+
+    public static int getVisFarTexId() {
+        return visFarTexId;
+    }
+
+    public static Vector3f getCamPos() {
+        return camPos;
+    }
+
+    public static Vector2f getNearOrigin() {
+        return nearOrigin;
+    }
+
+    public static Vector2f getFarOrigin() {
+        return farOrigin;
+    }
+
+    public static double getNearSpan() {
+        return nearSpan;
+    }
+
+    public static double getFarSpan() {
+        return farSpan;
+    }
+
+    public static double getTaaRenderScale() {
+        return taaRenderScale;
+    }
+
+    public static double getCaveFactor() {
+        return caveFactor;
+    }
+}

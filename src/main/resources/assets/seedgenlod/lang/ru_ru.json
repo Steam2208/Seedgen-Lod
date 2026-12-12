@@ -1,0 +1,16 @@
+{
+  "seedgenlod.configuration.title": "Настройки Seedgen LOD",
+  "seedgenlod.configuration.lodDistanceChunks": "Дальность прорисовки LOD (чанки)",
+  "seedgenlod.configuration.seedgenEnabled": "Генерация рельефа по сиду",
+  "seedgenlod.configuration.generationThreads": "Потоки фоновой генерации (0 = авто)",
+  "seedgenlod.configuration.pushVanillaFog": "Отодвигать ванильный туман к границе LOD",
+  "seedgenlod.configuration.fastSurfaceMode": "Быстрая аппроксимация дальних колец",
+  "seedgenlod.configuration.renderSmallPlants": "Отображать траву, цветы и растения",
+  "seedgenlod.configuration.debugHudOverlay": "Показывать диагностический HUD-оверлей",
+  "seedgenlod.configuration.shareGenerationWithServer": "Помогать серверу с генерацией LOD",
+  "seedgenlod.configuration.useAutonomousEngine": "Быстрый автономный генератор (N-LOD)",
+  "seedgenlod.configuration.serverLodEnabled": "Включить серверный LOD-сервис",
+  "seedgenlod.configuration.allowClientUploads": "Принимать LOD от мощных клиентов",
+  "seedgenlod.configuration.maxUploadKbPerSec": "Лимит аплоада на игрока (КБ/с)"
+}
+

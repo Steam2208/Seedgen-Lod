@@ -1,0 +1,15 @@
+{
+  "seedgenlod.configuration.title": "Seedgen LOD Settings",
+  "seedgenlod.configuration.lodDistanceChunks": "LOD Render Distance (Chunks)",
+  "seedgenlod.configuration.seedgenEnabled": "Enable Seed-Based Terrain Generation",
+  "seedgenlod.configuration.generationThreads": "Generation Worker Threads",
+  "seedgenlod.configuration.pushVanillaFog": "Push Vanilla Fog to LOD Border",
+  "seedgenlod.configuration.fastSurfaceMode": "Fast Surface Approximation (Distant Rings)",
+  "seedgenlod.configuration.renderSmallPlants": "Render Small Plants (Grass/Flowers)",
+  "seedgenlod.configuration.debugHudOverlay": "Show Diagnostic HUD Overlay",
+  "seedgenlod.configuration.shareGenerationWithServer": "Share LOD Generation with Server",
+  "seedgenlod.configuration.useAutonomousEngine": "Fast Autonomous WorldGen Engine",
+  "seedgenlod.configuration.serverLodEnabled": "Enable Server-Side LOD Service",
+  "seedgenlod.configuration.allowClientUploads": "Accept Client-Generated LOD Uploads",
+  "seedgenlod.configuration.maxUploadKbPerSec": "Max Client Upload Rate (KB/s)"
+}

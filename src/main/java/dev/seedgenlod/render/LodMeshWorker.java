@@ -1,0 +1,196 @@
+package dev.seedgenlod.render;
+
+import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.lod.LodSection;
+import dev.seedgenlod.lod.LodWorldPyramid;
+
+import javax.annotation.Nullable;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
+
+/**
+ * Background worker pool that drains dirty LOD sections, runs Greedy Meshing,
+ * and queues completed meshes for render-thread GPU upload.
+ */
+public final class LodMeshWorker {
+    private static final int MAX_DIRTY_BATCH = 256;
+    private static final int MAX_PENDING_UPLOADS = 1024;
+
+    private final LodWorldPyramid pyramid;
+    private final ConcurrentLinkedQueue<LodGreedyMesher.SectionMeshData> readyMeshes = new ConcurrentLinkedQueue<>();
+    private final Set<Long> inFlightKeys = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger inFlight = new AtomicInteger(0);
+    private final AtomicInteger loggedMeshErrors = new AtomicInteger(0);
+    private final ExecutorService executor;
+    @Nullable
+    private volatile LodGreedyMesher.ModelQuadProvider modelQuadProvider;
+    @Nullable
+    private volatile IntConsumer renderThreadModelPreparer;
+
+    public LodMeshWorker(LodWorldPyramid pyramid) {
+        this.pyramid = pyramid;
+        int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
+        AtomicInteger id = new AtomicInteger(1);
+        this.executor = Executors.newFixedThreadPool(threads, r -> {
+            Thread t = new Thread(r, "SeedgenLOD-Mesher-" + id.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    public void setModelQuadSupport(
+            @Nullable LodGreedyMesher.ModelQuadProvider provider,
+            @Nullable IntConsumer renderThreadPreparer
+    ) {
+        this.modelQuadProvider = provider;
+        this.renderThreadModelPreparer = renderThreadPreparer;
+    }
+
+    public LodWorldPyramid getPyramid() {
+        return pyramid;
+    }
+
+    public void scheduleDirtySections() {
+        scheduleDirtySections(null);
+    }
+
+    public void scheduleDirtySections(@Nullable java.util.function.LongConsumer onColumnTouched) {
+        if (readyMeshes.size() >= MAX_PENDING_UPLOADS || inFlight.get() >= 64) {
+            return;
+        }
+        Set<Long> dirtyKeys = pyramid.drainDirtyMeshKeys(MAX_DIRTY_BATCH);
+        if (dirtyKeys.isEmpty()) {
+            return;
+        }
+        for (long key : dirtyKeys) {
+            if (!inFlightKeys.add(key)) {
+                // Keep dirty until current in-flight job finishes so updates never drop or race out of order
+                pyramid.requeueDirtyMesh(key);
+                continue;
+            }
+            LodSection section = pyramid.getSection(key);
+            if (section == null) {
+                inFlightKeys.remove(key);
+                pyramid.markSectionMeshCompleted(key);
+                if (onColumnTouched != null) {
+                    onColumnTouched.accept(LodWorldPyramid.packKey(
+                            LodWorldPyramid.unpackLevel(key),
+                            LodWorldPyramid.unpackSx(key),
+                            0,
+                            LodWorldPyramid.unpackSz(key)));
+                }
+                continue;
+            }
+            IntConsumer preparer = this.renderThreadModelPreparer;
+            if (preparer != null && section.lodLevel == 0 && section.hasBlockIds()) {
+                int[] distinctIds;
+                synchronized (section) {
+                    distinctIds = section.getDistinctBlockIds();
+                }
+                for (int bid : distinctIds) {
+                    preparer.accept(bid);
+                }
+            }
+            LodGreedyMesher.ModelQuadProvider quadProvider = this.modelQuadProvider;
+            LodSection[] neighbors = new LodSection[] {
+                    pyramid.getSection(LodWorldPyramid.packKey(section.lodLevel, section.sx + 1, section.sy, section.sz)),
+                    pyramid.getSection(LodWorldPyramid.packKey(section.lodLevel, section.sx - 1, section.sy, section.sz)),
+                    pyramid.getSection(LodWorldPyramid.packKey(section.lodLevel, section.sx, section.sy + 1, section.sz)),
+                    pyramid.getSection(LodWorldPyramid.packKey(section.lodLevel, section.sx, section.sy - 1, section.sz)),
+                    pyramid.getSection(LodWorldPyramid.packKey(section.lodLevel, section.sx, section.sy, section.sz + 1)),
+                    pyramid.getSection(LodWorldPyramid.packKey(section.lodLevel, section.sx, section.sy, section.sz - 1))
+            };
+            inFlight.incrementAndGet();
+            executor.execute(() -> {
+                try {
+                    section.clearDirtyMesh();
+                    long[] caveCoveredMask = pyramid.computeCaveCoveredColumnMask(
+                            section.lodLevel, section.sx, section.sy, section.sz);
+                    LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(
+                            section, neighbors, quadProvider, caveCoveredMask);
+                    readyMeshes.add(mesh);
+                } catch (Throwable e) {
+                    if (loggedMeshErrors.incrementAndGet() <= 10) {
+                        SeedgenLodMod.LOGGER.warn("Greedy meshing failed for section ({}, {}, {}, {})",
+                                section.lodLevel, section.sx, section.sy, section.sz, e);
+                    }
+                    pyramid.requeueDirtyMesh(key);
+                } finally {
+                    inFlightKeys.remove(key);
+                    inFlight.decrementAndGet();
+                }
+            });
+        }
+    }
+
+    public int drainReadyMeshes(LodGpuArena arena, int maxPerFrame) {
+        return drainReadyMeshesWithinBudget(arena, Long.MAX_VALUE, maxPerFrame);
+    }
+
+    public int drainReadyMeshesWithinBudget(LodGpuArena arena, long budgetNs, int maxPerFrame) {
+        return drainReadyMeshesWithinBudget(arena, budgetNs, maxPerFrame, null);
+    }
+
+    public int drainReadyMeshesWithinBudget(
+            LodGpuArena arena,
+            long budgetNs,
+            int maxPerFrame,
+            @javax.annotation.Nullable java.util.function.LongConsumer onColumnTouched
+    ) {
+        int uploaded = 0;
+        long startNs = System.nanoTime();
+        while (uploaded < maxPerFrame) {
+            if (uploaded >= 32 && (System.nanoTime() - startNs) >= budgetNs) {
+                break;
+            }
+            LodGreedyMesher.SectionMeshData mesh = readyMeshes.poll();
+            if (mesh == null) {
+                break;
+            }
+            arena.uploadSectionMesh(mesh);
+            long secKey = LodWorldPyramid.packKey(mesh.lodLevel(), mesh.sx(), mesh.sy(), mesh.sz());
+            pyramid.markSectionMeshCompleted(secKey);
+            if (onColumnTouched != null) {
+                onColumnTouched.accept(LodWorldPyramid.packKey(mesh.lodLevel(), mesh.sx(), 0, mesh.sz()));
+            }
+            uploaded++;
+        }
+        return uploaded;
+    }
+
+    public int drainGpuEvictions(LodGpuArena arena, int maxPerFrame) {
+        return drainGpuEvictions(arena, maxPerFrame, null);
+    }
+
+    public int drainGpuEvictions(
+            LodGpuArena arena,
+            int maxPerFrame,
+            @javax.annotation.Nullable java.util.function.LongConsumer onColumnTouched
+    ) {
+        return pyramid.drainGpuEvictions(maxPerFrame, secKey -> {
+            arena.removeSection(secKey);
+            if (onColumnTouched != null) {
+                onColumnTouched.accept(LodWorldPyramid.packKey(
+                        LodWorldPyramid.unpackLevel(secKey),
+                        LodWorldPyramid.unpackSx(secKey),
+                        0,
+                        LodWorldPyramid.unpackSz(secKey)));
+            }
+        });
+    }
+
+    public void clearQueue() {
+        readyMeshes.clear();
+    }
+
+    public void shutdown() {
+        readyMeshes.clear();
+        executor.shutdownNow();
+    }
+}
+

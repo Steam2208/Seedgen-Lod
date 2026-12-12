@@ -1,0 +1,542 @@
+package dev.seedgenlod.render;
+
+import dev.seedgenlod.SeedgenLodMod;
+import net.minecraft.client.Minecraft;
+import org.joml.Matrix3f;
+import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
+import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL13C;
+import org.lwjgl.opengl.GL20C;
+import org.lwjgl.system.MemoryUtil;
+
+import javax.annotation.Nullable;
+import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.FloatBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
+
+/**
+ * Pure-reflection equivalent of Iris's {@code IrisLodRenderProgram} with zero hard dependency
+ * on Distant Horizons API classes, compiling shaderpack {@code dh_terrain}, {@code dh_water}, and
+ * {@code dh_shadow} programs directly through {@code TransformPatcher.patchDHTerrain}.
+ */
+public final class SeedgenDhShaderProgram {
+    private static boolean bridgeInit = false;
+    private static boolean bridgeReady = false;
+
+    private static Method patchDhTerrainMethod;
+    private static Object typeVertex;
+    private static Object typeTessCtrl;
+    private static Object typeTessEval;
+    private static Object typeGeometry;
+    private static Object typeFragment;
+
+    private static Constructor<?> glShaderCtor;
+    private static Method glShaderGetHandle;
+    private static Method glShaderDestroy;
+    private static Object shaderTypeVertex;
+    private static Object shaderTypeTessCtrl;
+    private static Object shaderTypeTessEval;
+    private static Object shaderTypeGeometry;
+    private static Object shaderTypeFragment;
+
+    private static Method psGetName;
+    private static Method psGetVert;
+    private static Method psGetTessCtrl;
+    private static Method psGetTessEval;
+    private static Method psGetGeom;
+    private static Method psGetFrag;
+    private static Method psGetDirectives;
+
+    private static Method pdGetBlendModeOverride;
+    private static Method pdGetBufferBlendOverrides;
+    private static Method pdGetDrawBuffers;
+    private static Method bbiIndex;
+    private static Method bbiBlendMode;
+    private static Constructor<?> bufferBlendOverrideCtor;
+    private static Method bufferBlendOverrideApply;
+    private static Method blendModeApply;
+    private static Method blendModeRestore;
+
+    private static Method programUniformsBuilder;
+    private static Method programUniformsBuild;
+    private static Method programUniformsUpdate;
+    private static Method programUniformsClear;
+
+    private static Method programSamplersBuilder;
+    private static Method programSamplersBuild;
+    private static Method programSamplersUpdate;
+    private static Method programSamplersClear;
+    private static Set<?> worldReservedUnits;
+
+    private static Method programImagesBuilder;
+    private static Method programImagesBuild;
+    private static Method programImagesUpdate;
+
+    private static Method commonAddDynamicUniforms;
+    private static Object fogModePerVertex;
+    private static Method builtinAddUniforms;
+
+    private static Method customAssignTo;
+    private static Method customMapHolderToPass;
+    private static Method customPush;
+
+    private static Method pipeGetTextureMap;
+    private static Method pipeGetCustomUniforms;
+    private static Method pipeAddGbufferOrShadowSamplers;
+    private static Method pipeGetFlippedBeforeShadow;
+    private static Method pipeGetFlippedAfterPrepare;
+    private static Method pipeGetFlippedAfterTranslucent;
+
+    private final int programId;
+    private final Object uniforms;
+    private final Object customUniforms;
+    private final Object samplers;
+    private final Object images;
+    @Nullable
+    private final Object blendOverride;
+    private final Object[] bufferBlendOverrides;
+
+    private final int modelOffsetUniform;
+    private final int worldYOffsetUniform;
+    private final int mircoOffsetUniform;
+    private final int projectionUniform;
+    private final int projectionInverseUniform;
+    private final int modelViewUniform;
+    private final int modelViewInverseUniform;
+    private final int normalMatrix3fUniform;
+    private final int clipDistanceUniform;
+
+    private final FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
+    private final FloatBuffer mat3Scratch = MemoryUtil.memAllocFloat(9);
+    private final Matrix4f invScratch = new Matrix4f();
+    private final Matrix3f normScratch = new Matrix3f();
+
+    private SeedgenDhShaderProgram(
+            int programId,
+            Object uniforms,
+            Object customUniforms,
+            Object samplers,
+            Object images,
+            @Nullable Object blendOverride,
+            Object[] bufferBlendOverrides
+    ) {
+        this.programId = programId;
+        this.uniforms = uniforms;
+        this.customUniforms = customUniforms;
+        this.samplers = samplers;
+        this.images = images;
+        this.blendOverride = blendOverride;
+        this.bufferBlendOverrides = bufferBlendOverrides;
+
+        this.modelOffsetUniform = GL20C.glGetUniformLocation(programId, "modelOffset");
+        this.worldYOffsetUniform = GL20C.glGetUniformLocation(programId, "worldYOffset");
+        this.mircoOffsetUniform = GL20C.glGetUniformLocation(programId, "mircoOffset");
+        this.projectionUniform = GL20C.glGetUniformLocation(programId, "iris_ProjectionMatrix");
+        this.projectionInverseUniform = GL20C.glGetUniformLocation(programId, "iris_ProjectionMatrixInverse");
+        this.modelViewUniform = GL20C.glGetUniformLocation(programId, "iris_ModelViewMatrix");
+        this.modelViewInverseUniform = GL20C.glGetUniformLocation(programId, "iris_ModelViewMatrixInverse");
+        this.normalMatrix3fUniform = GL20C.glGetUniformLocation(programId, "iris_NormalMatrix");
+        this.clipDistanceUniform = GL20C.glGetUniformLocation(programId, "clipDistance");
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static synchronized boolean ensureBridge() {
+        if (bridgeInit) {
+            return bridgeReady;
+        }
+        bridgeInit = true;
+        try {
+            Class<?> tpClass = Class.forName("net.irisshaders.iris.pipeline.transform.TransformPatcher");
+            Class<?> texMapClass = Class.forName("it.unimi.dsi.fastutil.objects.Object2ObjectMap");
+            patchDhTerrainMethod = tpClass.getMethod("patchDHTerrain",
+                    String.class, String.class, String.class, String.class, String.class, String.class, texMapClass);
+
+            Class<Enum> pstClass = (Class<Enum>) Class.forName("net.irisshaders.iris.pipeline.transform.PatchShaderType");
+            typeVertex = Enum.valueOf(pstClass, "VERTEX");
+            typeTessCtrl = Enum.valueOf(pstClass, "TESS_CONTROL");
+            typeTessEval = Enum.valueOf(pstClass, "TESS_EVAL");
+            typeGeometry = Enum.valueOf(pstClass, "GEOMETRY");
+            typeFragment = Enum.valueOf(pstClass, "FRAGMENT");
+
+            Class<?> gsClass = Class.forName("net.irisshaders.iris.gl.shader.GlShader");
+            Class<Enum> stClass = (Class<Enum>) Class.forName("net.irisshaders.iris.gl.shader.ShaderType");
+            glShaderCtor = gsClass.getConstructor(stClass, String.class, String.class);
+            glShaderGetHandle = gsClass.getMethod("getHandle");
+            glShaderDestroy = gsClass.getMethod("destroy");
+            shaderTypeVertex = Enum.valueOf(stClass, "VERTEX");
+            shaderTypeTessCtrl = Enum.valueOf(stClass, "TESSELATION_CONTROL");
+            shaderTypeTessEval = Enum.valueOf(stClass, "TESSELATION_EVAL");
+            shaderTypeGeometry = Enum.valueOf(stClass, "GEOMETRY");
+            shaderTypeFragment = Enum.valueOf(stClass, "FRAGMENT");
+
+            Class<?> psClass = Class.forName("net.irisshaders.iris.shaderpack.programs.ProgramSource");
+            psGetName = psClass.getMethod("getName");
+            psGetVert = psClass.getMethod("getVertexSource");
+            psGetTessCtrl = psClass.getMethod("getTessControlSource");
+            psGetTessEval = psClass.getMethod("getTessEvalSource");
+            psGetGeom = psClass.getMethod("getGeometrySource");
+            psGetFrag = psClass.getMethod("getFragmentSource");
+            psGetDirectives = psClass.getMethod("getDirectives");
+
+            Class<?> pdClass = Class.forName("net.irisshaders.iris.shaderpack.properties.ProgramDirectives");
+            pdGetBlendModeOverride = pdClass.getMethod("getBlendModeOverride");
+            pdGetBufferBlendOverrides = pdClass.getMethod("getBufferBlendOverrides");
+            pdGetDrawBuffers = pdClass.getMethod("getDrawBuffers");
+
+            Class<?> bbiClass = Class.forName("net.irisshaders.iris.gl.blending.BufferBlendInformation");
+            bbiIndex = bbiClass.getMethod("index");
+            bbiBlendMode = bbiClass.getMethod("blendMode");
+
+            Class<?> blendModeClass = Class.forName("net.irisshaders.iris.gl.blending.BlendMode");
+            Class<?> bmoClass = Class.forName("net.irisshaders.iris.gl.blending.BlendModeOverride");
+            Class<?> bboClass = Class.forName("net.irisshaders.iris.gl.blending.BufferBlendOverride");
+            bufferBlendOverrideCtor = bboClass.getConstructor(int.class, blendModeClass);
+            bufferBlendOverrideApply = bboClass.getMethod("apply");
+            blendModeApply = bmoClass.getMethod("apply");
+            blendModeRestore = bmoClass.getMethod("restore");
+
+            Class<?> puClass = Class.forName("net.irisshaders.iris.gl.program.ProgramUniforms");
+            Class<?> puBuilderClass = Class.forName("net.irisshaders.iris.gl.program.ProgramUniforms$Builder");
+            programUniformsBuilder = puClass.getMethod("builder", String.class, int.class);
+            programUniformsBuild = puBuilderClass.getMethod("buildUniforms");
+            programUniformsUpdate = puClass.getMethod("update");
+            programUniformsClear = puClass.getMethod("clearActiveUniforms");
+
+            Class<?> psamClass = Class.forName("net.irisshaders.iris.gl.program.ProgramSamplers");
+            Class<?> psamBuilderClass = Class.forName("net.irisshaders.iris.gl.program.ProgramSamplers$Builder");
+            programSamplersBuilder = psamClass.getMethod("builder", int.class, Set.class);
+            programSamplersBuild = psamBuilderClass.getMethod("build");
+            programSamplersUpdate = psamClass.getMethod("update");
+            programSamplersClear = psamClass.getMethod("clearActiveSamplers");
+
+            Class<?> irisSamplersClass = Class.forName("net.irisshaders.iris.samplers.IrisSamplers");
+            Field reservedField = irisSamplersClass.getField("WORLD_RESERVED_TEXTURE_UNITS");
+            worldReservedUnits = (Set<?>) reservedField.get(null);
+
+            Class<?> pimgClass = Class.forName("net.irisshaders.iris.gl.program.ProgramImages");
+            Class<?> pimgBuilderClass = Class.forName("net.irisshaders.iris.gl.program.ProgramImages$Builder");
+            programImagesBuilder = pimgClass.getMethod("builder", int.class);
+            programImagesBuild = pimgBuilderClass.getMethod("build");
+            programImagesUpdate = pimgClass.getMethod("update");
+
+            Class<?> uniformHolderClass = Class.forName("net.irisshaders.iris.gl.uniform.UniformHolder");
+            Class<?> dynHolderClass = Class.forName("net.irisshaders.iris.gl.uniform.DynamicUniformHolder");
+            Class<?> locHolderClass = Class.forName("net.irisshaders.iris.gl.uniform.LocationalUniformHolder");
+            Class<?> cuClass = Class.forName("net.irisshaders.iris.uniforms.CommonUniforms");
+            Class<Enum> fogClass = (Class<Enum>) Class.forName("net.irisshaders.iris.gl.state.FogMode");
+            fogModePerVertex = Enum.valueOf(fogClass, "PER_VERTEX");
+            commonAddDynamicUniforms = cuClass.getMethod("addDynamicUniforms", dynHolderClass, fogClass);
+
+            Class<?> bruClass = Class.forName("net.irisshaders.iris.uniforms.builtin.BuiltinReplacementUniforms");
+            builtinAddUniforms = bruClass.getMethod("addBuiltinReplacementUniforms", uniformHolderClass);
+
+            Class<?> custClass = Class.forName("net.irisshaders.iris.uniforms.custom.CustomUniforms");
+            customAssignTo = custClass.getMethod("assignTo", locHolderClass);
+            customMapHolderToPass = custClass.getMethod("mapholderToPass", locHolderClass, Object.class);
+            customPush = custClass.getMethod("push", Object.class);
+
+            Class<?> pipeClass = Class.forName("net.irisshaders.iris.pipeline.IrisRenderingPipeline");
+            Class<?> shHolderClass = Class.forName("net.irisshaders.iris.gl.sampler.SamplerHolder");
+            Class<?> ihHolderClass = Class.forName("net.irisshaders.iris.gl.image.ImageHolder");
+            pipeGetTextureMap = pipeClass.getMethod("getTextureMap");
+            pipeGetCustomUniforms = pipeClass.getMethod("getCustomUniforms");
+            pipeAddGbufferOrShadowSamplers = pipeClass.getMethod(
+                    "addGbufferOrShadowSamplers",
+                    shHolderClass, ihHolderClass, Supplier.class,
+                    boolean.class, boolean.class, boolean.class, boolean.class
+            );
+            pipeGetFlippedBeforeShadow = pipeClass.getMethod("getFlippedBeforeShadow");
+            pipeGetFlippedAfterPrepare = pipeClass.getMethod("getFlippedAfterPrepare");
+            pipeGetFlippedAfterTranslucent = pipeClass.getMethod("getFlippedAfterTranslucent");
+
+            bridgeReady = true;
+        } catch (Throwable t) {
+            SeedgenLodMod.LOGGER.warn("Failed to initialize Iris DH shader bridge", t);
+            bridgeReady = false;
+        }
+        return bridgeReady;
+    }
+
+    @Nullable
+    public static SeedgenDhShaderProgram compile(
+            Object pipeline,
+            Object programSource,
+            boolean isShadowPass,
+            boolean isTranslucent
+    ) {
+        if (pipeline == null || programSource == null || !ensureBridge()) {
+            return null;
+        }
+        int id = 0;
+        List<Object> createdShaders = new ArrayList<>(5);
+        try {
+            String name = (String) psGetName.invoke(programSource);
+            @SuppressWarnings("unchecked")
+            Optional<String> vertOpt = (Optional<String>) psGetVert.invoke(programSource);
+            @SuppressWarnings("unchecked")
+            Optional<String> fragOpt = (Optional<String>) psGetFrag.invoke(programSource);
+            if (vertOpt.isEmpty() || fragOpt.isEmpty()) {
+                return null;
+            }
+            @SuppressWarnings("unchecked")
+            Optional<String> tCtrlOpt = (Optional<String>) psGetTessCtrl.invoke(programSource);
+            @SuppressWarnings("unchecked")
+            Optional<String> tEvalOpt = (Optional<String>) psGetTessEval.invoke(programSource);
+            @SuppressWarnings("unchecked")
+            Optional<String> geomOpt = (Optional<String>) psGetGeom.invoke(programSource);
+
+            Object textureMap = pipeGetTextureMap.invoke(pipeline);
+            @SuppressWarnings("unchecked")
+            Map<Object, String> patched = (Map<Object, String>) patchDhTerrainMethod.invoke(
+                    null,
+                    name,
+                    vertOpt.get(),
+                    tCtrlOpt.orElse(null),
+                    tEvalOpt.orElse(null),
+                    geomOpt.orElse(null),
+                    fragOpt.get(),
+                    textureMap
+            );
+
+            String vertSrc = patched.get(typeVertex);
+            String tCtrlSrc = patched.get(typeTessCtrl);
+            String tEvalSrc = patched.get(typeTessEval);
+            String geomSrc = patched.get(typeGeometry);
+            String fragSrc = patched.get(typeFragment);
+            if (vertSrc == null || fragSrc == null) {
+                return null;
+            }
+
+            id = GL20C.glCreateProgram();
+            GL20C.glBindAttribLocation(id, 0, "vPosition");
+            GL20C.glBindAttribLocation(id, 1, "iris_color");
+            GL20C.glBindAttribLocation(id, 2, "irisExtra");
+
+            attachShader(id, shaderTypeVertex, name + ".vsh", vertSrc, createdShaders);
+            if (tCtrlSrc != null) attachShader(id, shaderTypeTessCtrl, name + ".tcs", tCtrlSrc, createdShaders);
+            if (tEvalSrc != null) attachShader(id, shaderTypeTessEval, name + ".tes", tEvalSrc, createdShaders);
+            if (geomSrc != null) attachShader(id, shaderTypeGeometry, name + ".gsh", geomSrc, createdShaders);
+            attachShader(id, shaderTypeFragment, name + ".fsh", fragSrc, createdShaders);
+
+            GL20C.glLinkProgram(id);
+            int linkStatus = GL20C.glGetProgrami(id, GL20C.GL_LINK_STATUS);
+            for (Object sh : createdShaders) {
+                glShaderDestroy.invoke(sh);
+            }
+            createdShaders.clear();
+
+            if (linkStatus == GL11C.GL_FALSE) {
+                String info = GL20C.glGetProgramInfoLog(id);
+                SeedgenLodMod.LOGGER.warn("Failed linking DH program {}: {}", name, info);
+                GL20C.glDeleteProgram(id);
+                return null;
+            }
+
+            Object directives = psGetDirectives.invoke(programSource);
+            @SuppressWarnings("unchecked")
+            Optional<Object> blendOpt = (Optional<Object>) pdGetBlendModeOverride.invoke(directives);
+            int[] drawBuffers = (int[]) pdGetDrawBuffers.invoke(directives);
+            @SuppressWarnings("unchecked")
+            List<Object> bufBlends = (List<Object>) pdGetBufferBlendOverrides.invoke(directives);
+            List<Object> resolvedBufBlends = new ArrayList<>();
+            if (drawBuffers != null && bufBlends != null) {
+                for (Object bbi : bufBlends) {
+                    int idx = (Integer) bbiIndex.invoke(bbi);
+                    int slot = indexOf(drawBuffers, idx);
+                    if (slot >= 0) {
+                        resolvedBufBlends.add(bufferBlendOverrideCtor.newInstance(slot, bbiBlendMode.invoke(bbi)));
+                    }
+                }
+            }
+            Object[] bboArray = resolvedBufBlends.toArray(
+                    (Object[]) Array.newInstance(bufferBlendOverrideCtor.getDeclaringClass(), 0));
+
+            Object customUniforms = pipeGetCustomUniforms.invoke(pipeline);
+            Object uniformBuilder = programUniformsBuilder.invoke(null, name, id);
+            Object samplerBuilder = programSamplersBuilder.invoke(null, id, worldReservedUnits);
+            Object imageBuilder = programImagesBuilder.invoke(null, id);
+
+            commonAddDynamicUniforms.invoke(null, uniformBuilder, fogModePerVertex);
+            customAssignTo.invoke(customUniforms, uniformBuilder);
+            builtinAddUniforms.invoke(null, uniformBuilder);
+
+            Supplier<?> flippedSupplier = () -> {
+                try {
+                    if (isShadowPass) {
+                        return pipeGetFlippedBeforeShadow.invoke(pipeline);
+                    }
+                    return isTranslucent
+                            ? pipeGetFlippedAfterTranslucent.invoke(pipeline)
+                            : pipeGetFlippedAfterPrepare.invoke(pipeline);
+                } catch (Throwable t) {
+                    throw new RuntimeException(t);
+                }
+            };
+            pipeAddGbufferOrShadowSamplers.invoke(
+                    pipeline, samplerBuilder, imageBuilder, flippedSupplier, isShadowPass, false, true, false);
+
+            Object passKey = new Object();
+            Object builtUniforms;
+            Object builtSamplers;
+            Object builtImages;
+            GL20C.glUseProgram(id);
+            try {
+                customMapHolderToPass.invoke(customUniforms, uniformBuilder, passKey);
+                builtUniforms = programUniformsBuild.invoke(uniformBuilder);
+                builtSamplers = programSamplersBuild.invoke(samplerBuilder);
+                builtImages = programImagesBuild.invoke(imageBuilder);
+            } finally {
+                GL20C.glUseProgram(0);
+            }
+
+            SeedgenDhShaderProgram prog = new SeedgenDhShaderProgram(
+                    id, builtUniforms, customUniforms, builtSamplers, builtImages,
+                    blendOpt.orElse(null), bboArray
+            );
+            // Store passKey? Note: customMapHolderToPass uses IdentityHashMap<Object, ...> on customUniforms.push(passKey);
+            // keep passKey in uniform passKey slot below!
+            prog.customPassKey = passKey;
+            SeedgenLodMod.LOGGER.info("Compiled Iris DH shader program '{}' (shadow={}, translucent={}, programId={})",
+                    name, isShadowPass, isTranslucent, id);
+            return prog;
+        } catch (Throwable t) {
+            SeedgenLodMod.LOGGER.warn("Error compiling Iris DH shader program", t);
+            for (Object sh : createdShaders) {
+                try {
+                    glShaderDestroy.invoke(sh);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (id != 0) {
+                GL20C.glDeleteProgram(id);
+            }
+            return null;
+        }
+    }
+
+    private Object customPassKey;
+
+    private static void attachShader(
+            int programId, Object shaderType, String name, String source, List<Object> created
+    ) throws Exception {
+        Object shader = glShaderCtor.newInstance(shaderType, name, source);
+        created.add(shader);
+        int handle = (Integer) glShaderGetHandle.invoke(shader);
+        GL20C.glAttachShader(programId, handle);
+    }
+
+    private static int indexOf(int[] arr, int target) {
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] == target) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public void bindAndFillUniforms(
+            Matrix4fc projection,
+            Matrix4fc modelView,
+            float modelOffsetX,
+            float modelOffsetY,
+            float modelOffsetZ,
+            float nearClipDist,
+            int worldYOffset
+    ) {
+        GL20C.glUseProgram(programId);
+        try {
+            if (blendOverride != null) {
+                blendModeApply.invoke(blendOverride);
+            }
+            for (Object bbo : bufferBlendOverrides) {
+                bufferBlendOverrideApply.invoke(bbo);
+            }
+
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.gameRenderer != null) {
+                mc.gameRenderer.lightTexture().turnOnLightLayer();
+            }
+            int lightTex = com.mojang.blaze3d.systems.RenderSystem.getShaderTexture(2);
+            if (lightTex > 0) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lightTex);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            }
+
+            uploadMat4(modelViewUniform, modelView);
+            if (modelViewInverseUniform >= 0) {
+                modelView.invert(invScratch);
+                uploadMat4(modelViewInverseUniform, invScratch);
+            }
+            uploadMat4(projectionUniform, projection);
+            if (projectionInverseUniform >= 0) {
+                projection.invert(invScratch);
+                uploadMat4(projectionInverseUniform, invScratch);
+            }
+            if (normalMatrix3fUniform >= 0) {
+                invScratch.set(modelView).invert().transpose3x3(normScratch);
+                mat3Scratch.clear();
+                normScratch.get(mat3Scratch);
+                GL20C.glUniformMatrix3fv(normalMatrix3fUniform, false, mat3Scratch);
+            }
+            if (mircoOffsetUniform >= 0) {
+                GL20C.glUniform1f(mircoOffsetUniform, 0.01f);
+            }
+            if (worldYOffsetUniform >= 0) {
+                GL20C.glUniform1f(worldYOffsetUniform, (float) worldYOffset);
+            }
+            if (clipDistanceUniform >= 0) {
+                GL20C.glUniform1f(clipDistanceUniform, nearClipDist);
+            }
+            if (modelOffsetUniform >= 0) {
+                GL20C.glUniform3f(modelOffsetUniform, modelOffsetX, modelOffsetY, modelOffsetZ);
+            }
+
+            programSamplersUpdate.invoke(samplers);
+            programUniformsUpdate.invoke(uniforms);
+            if (customPassKey != null) {
+                customPush.invoke(customUniforms, customPassKey);
+            }
+            programImagesUpdate.invoke(images);
+        } catch (Throwable t) {
+            SeedgenLodMod.LOGGER.warn("Error binding DH shader uniforms", t);
+        }
+    }
+
+    public static void unbind() {
+        GL20C.glUseProgram(0);
+        if (!bridgeReady) {
+            return;
+        }
+        try {
+            programUniformsClear.invoke(null);
+            programSamplersClear.invoke(null);
+            blendModeRestore.invoke(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void destroy() {
+        GL20C.glDeleteProgram(programId);
+        MemoryUtil.memFree(mat4Scratch);
+        MemoryUtil.memFree(mat3Scratch);
+    }
+
+    private void uploadMat4(int loc, Matrix4fc mat) {
+        if (loc < 0) {
+            return;
+        }
+        mat4Scratch.clear();
+        mat.get(mat4Scratch);
+        GL20C.glUniformMatrix4fv(loc, false, mat4Scratch);
+    }
+}

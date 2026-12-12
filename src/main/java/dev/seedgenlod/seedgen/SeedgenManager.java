@@ -1,0 +1,808 @@
+package dev.seedgenlod.seedgen;
+
+import dev.seedgenlod.Config;
+import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.bake.BiomeColorMap;
+import dev.seedgenlod.bake.BlockPalette;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.bake.WorldBakeManager;
+import dev.seedgenlod.compat.CompatFlags;
+import dev.seedgenlod.compat.RailwayCompat;
+import dev.seedgenlod.compat.StreamsReflowingRunner;
+import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
+import dev.seedgenlod.worldgen.ExactSeedStructurePlacer;
+import dev.seedgenlod.worldgen.ExactSeedTreePlacer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.core.LayeredRegistryAccess;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.resources.RegistryDataLoader;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.RegistryLayer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.ProtoChunk;
+
+import javax.annotation.Nullable;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+
+/**
+ * Coordinates background seed-based chunk generation for the active client world.
+ */
+public final class SeedgenManager {
+    private static final int MAX_IN_FLIGHT_PER_THREAD = 4;
+
+    private final SeedStorage seedStorage = new SeedStorage();
+    private final SpiralChunkQueue queue = new SpiralChunkQueue();
+    private final AtomicInteger inFlight = new AtomicInteger(0);
+    private final java.util.Set<Long> inFlightTasks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.ConcurrentLinkedQueue<Long> missingHealingQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final AtomicLong totalGenerated = new AtomicLong(0);
+    private final AtomicLong diskCacheHits = new AtomicLong(0);
+    private final AtomicLong windowGenerated = new AtomicLong(0);
+    private final AtomicInteger loggedTaskSamples = new AtomicInteger(0);
+    private final AtomicInteger loggedTaskErrors = new AtomicInteger(0);
+    private final java.util.concurrent.ConcurrentHashMap<Long, Integer> taskFailures = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<Long> upgradedUndergroundQueued = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Set<Long> undergroundCavesCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private volatile boolean undergroundMode = false;
+    private volatile double avgChunkGenMs = 0.0;
+
+    private volatile ThreadPoolExecutor executor;
+    private volatile RegistryAccess cachedVanillaWorldgenRegistries;
+    private volatile SeedTerrainGenerator activeGenerator;
+    private volatile AutonomousWorldGenEngine activeAutonomousEngine;
+    private volatile LodWorldPyramid lodPyramid;
+    private volatile dev.seedgenlod.lod.LodQuadTree quadTree;
+    private volatile WorldBakeManager worldBakeManager;
+    private volatile java.util.function.Function<BiomeColorMap, AutonomousWorldGenEngine.VoxelVisualMapper> visualMapperFactory;
+    private volatile String activeWorldKey;
+    private volatile ResourceKey<Level> activeDimension;
+    private volatile Long activeSeed;
+    private volatile long lastRateSampleTimeMs = System.currentTimeMillis();
+    private volatile double lastChunksPerSecond = 0.0;
+    private volatile boolean waitingForExternalWorldgen = false;
+    private volatile boolean diskPreloadScheduled = false;
+    private int maintenanceTickCounter = 0;
+    private int healTickCounter = 0;
+    private int sessionTickCounter = 0;
+
+    @Nullable
+    private volatile Consumer<ProtoChunk> chunkConsumer;
+    @Nullable
+    private volatile Consumer<SeedTerrainGenerator.GeneratedChunkResult> chunkResultConsumer;
+    @Nullable
+    private volatile Consumer<SeedTerrainGenerator.FastLodSectionColumn> fastLodConsumer;
+    @Nullable
+    private volatile Consumer<AutonomousWorldGenEngine.GeneratedLodColumn> autonomousConsumer;
+
+    public SeedgenManager() {
+        int threads = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
+        this.executor = createExecutor(threads);
+    }
+
+    public void setChunkConsumer(@Nullable Consumer<ProtoChunk> consumer) {
+        this.chunkConsumer = consumer;
+    }
+
+    public void setChunkResultConsumer(@Nullable Consumer<SeedTerrainGenerator.GeneratedChunkResult> consumer) {
+        this.chunkResultConsumer = consumer;
+    }
+
+    public void setFastLodConsumer(@Nullable Consumer<SeedTerrainGenerator.FastLodSectionColumn> consumer) {
+        this.fastLodConsumer = consumer;
+    }
+
+    public void setAutonomousConsumer(@Nullable Consumer<AutonomousWorldGenEngine.GeneratedLodColumn> consumer) {
+        this.autonomousConsumer = consumer;
+    }
+
+    public void setBakeDependencies(
+            @Nullable WorldBakeManager bakeManager,
+            @Nullable java.util.function.Function<BiomeColorMap, AutonomousWorldGenEngine.VoxelVisualMapper> mapperFactory
+    ) {
+        this.worldBakeManager = bakeManager;
+        this.visualMapperFactory = mapperFactory;
+    }
+
+    public void setQuadTree(@Nullable dev.seedgenlod.lod.LodQuadTree quadTree) {
+        this.quadTree = quadTree;
+    }
+
+    public void setLodPyramid(@Nullable LodWorldPyramid pyramid) {
+        this.lodPyramid = pyramid;
+    }
+
+    public SeedStorage getSeedStorage() {
+        return seedStorage;
+    }
+
+    public void tick(Minecraft mc) {
+        if (!Config.SEEDGEN_ENABLED.get() || mc.level == null || mc.player == null) {
+            if (activeGenerator != null) {
+                resetSession();
+            }
+            return;
+        }
+
+        ClientLevel level = mc.level;
+        ResourceKey<Level> dimension = level.dimension();
+        if (!SeedTerrainGenerator.isSupportedDimension(dimension)) {
+            if (activeGenerator != null) {
+                resetSession();
+            }
+            return;
+        }
+
+        String worldKey = seedStorage.getCurrentWorldKey(mc);
+        Long seed = seedStorage.getEffectiveSeed(mc);
+        if (seed == null || worldKey == null) {
+            if (activeGenerator != null) {
+                resetSession();
+            }
+            return;
+        }
+
+        if (!Objects.equals(worldKey, activeWorldKey)
+                || !Objects.equals(dimension, activeDimension)
+                || !Objects.equals(seed, activeSeed)) {
+            startSession(level, worldKey, dimension, seed, mc.player.chunkPosition());
+        }
+
+        int desiredThreads = resolveThreadCount();
+        if (executor.getCorePoolSize() != desiredThreads) {
+            executor.setCorePoolSize(desiredThreads);
+            executor.setMaximumPoolSize(desiredThreads);
+        }
+
+        ChunkPos playerChunk = mc.player.chunkPosition();
+        LodWorldPyramid activePyramid = this.lodPyramid;
+        if (activePyramid != null) {
+            activePyramid.setPriorityCenterChunk(playerChunk.x, playerChunk.z);
+        }
+        int radius = Config.LOD_DISTANCE_CHUNKS.get();
+        dev.seedgenlod.lod.LodQuadTree qt = this.quadTree;
+        double altAboveGround = qt != null ? qt.getLastAltitudeAboveGround() : 0.0;
+        double altThreshold = Config.SPEC.isLoaded() ? Config.ALTITUDE_DEGRADE_THRESHOLD.get() : 96.0;
+        queue.setMinAltitudeLod(dev.seedgenlod.lod.LodQuadTree.computeMinAltitudeLod(altAboveGround, altThreshold));
+        queue.recenterIfMoved(playerChunk.x, playerChunk.z, radius);
+
+        boolean spyglassZoom = qt != null && qt.isSpyglassZoomActive();
+        queue.setSpyglassPriorityMode(spyglassZoom);
+        boolean viewConeOn = !Config.SPEC.isLoaded() || Config.VIEW_CONE_CPU_SCHEDULING.get();
+        queue.setViewConeEnabled(viewConeOn);
+        var playerLook = mc.player.getLookAngle();
+        queue.setLookDirection((float) playerLook.x, (float) playerLook.z);
+        int surfH = sampleSurfaceHeightForFocus(mc.player.getBlockX(), mc.player.getBlockZ(), mc.level.getSeaLevel());
+        boolean isUnderground = surfH != Integer.MIN_VALUE
+                && mc.player.getBlockY() < surfH - 10
+                && !mc.level.canSeeSky(mc.player.blockPosition());
+        this.undergroundMode = isUnderground;
+        if (isUnderground && activePyramid != null && this.activeAutonomousEngine != null
+                && (!Config.SPEC.isLoaded() || Config.ENABLE_LOD_CAVES.get())) {
+            queueUndergroundRefresh(playerChunk, activePyramid, this.activeAutonomousEngine);
+        }
+        if (!diskPreloadScheduled && activePyramid != null && activePyramid.getStorage() != null && this.activeGenerator != null) {
+            diskPreloadScheduled = true;
+            final SeedTerrainGenerator expectedGen = this.activeGenerator;
+            final int minAltLod = queue.getMinAltitudeLod();
+            final int scanCenterX = playerChunk.x;
+            final int scanCenterZ = playerChunk.z;
+            executor.execute(() -> {
+                if (expectedGen != this.activeGenerator) {
+                    return;
+                }
+                List<Long> preloadKeys = activePyramid.findSavedNearColumnsForPreload(
+                        scanCenterX, scanCenterZ, minAltLod, 3, radius, 384
+                );
+                if (!preloadKeys.isEmpty() && expectedGen == this.activeGenerator) {
+                    int enqueued = queue.enqueueDiskPreloadBatch(preloadKeys);
+                    if (enqueued > 0) {
+                        SeedgenLodMod.LOGGER.info(
+                                "Pre-hydrated {} cached LOD0..3 columns from .sreg disk cache around ({}, {})",
+                                enqueued, scanCenterX, scanCenterZ
+                        );
+                    }
+                }
+            });
+        }
+        if (qt != null && activePyramid != null) {
+            long[] demandKeys = qt.getLatestDemandKeys();
+            int demandCap = 256;
+            for (int i = 0; i < demandKeys.length; i++) {
+                long dk = demandKeys[i];
+                if (inFlightTasks.contains(dk) || taskFailures.getOrDefault(dk, 0) > 2) {
+                    continue;
+                }
+                int dLevel = LodWorldPyramid.unpackLevel(dk);
+                int dsx = LodWorldPyramid.unpackSx(dk);
+                int dsz = LodWorldPyramid.unpackSz(dk);
+                boolean inRam = (dLevel == 0)
+                        ? activePyramid.hasAnyNonEmptySection(0, dsx, dsz)
+                        : activePyramid.hasAllFourQuadrantsContent(dLevel, dsx, dsz);
+                if (!inRam) {
+                    queue.enqueueDemandPriority(dk, demandCap);
+                }
+            }
+        }
+
+        boolean pausedForRailways = RailwayCompat.isPlanningBusy();
+        this.waitingForExternalWorldgen = pausedForRailways;
+        int maxInFlight = desiredThreads * 3;
+        int availableSlots = pausedForRailways ? 0 : (maxInFlight - inFlight.get());
+        if (availableSlots > 0) {
+            long[] batch = new long[Math.min(availableSlots, 24)];
+            int count = queue.pollBatch(batch, batch.length);
+            SeedTerrainGenerator generator = this.activeGenerator;
+            if (generator != null) {
+                for (int i = 0; i < count; i++) {
+                    long key = batch[i];
+                    inFlightTasks.add(key);
+                    inFlight.incrementAndGet();
+                    executor.execute(() -> runTask(generator, key, playerChunk.x, playerChunk.z, spyglassZoom));
+                }
+            }
+        }
+
+        long now = System.currentTimeMillis();
+        long elapsed = now - lastRateSampleTimeMs;
+        if (elapsed >= 1000L) {
+            long count = windowGenerated.getAndSet(0);
+            lastChunksPerSecond = (count * 1000.0) / elapsed;
+            lastRateSampleTimeMs = now;
+        }
+
+        sessionTickCounter++;
+        healTickCounter++;
+        if (sessionTickCounter >= 80 && !pausedForRailways && healTickCounter >= 30) {
+            healTickCounter = 0;
+            LodWorldPyramid pyramid = this.lodPyramid;
+            SeedTerrainGenerator generator = this.activeGenerator;
+            if (pyramid != null && generator != null) {
+                int healed = 0;
+                Long missingKey;
+                while (healed < 32 && (missingKey = missingHealingQueue.poll()) != null) {
+                    healed++;
+                    int mLevel = LodWorldPyramid.unpackLevel(missingKey);
+                    int msx = LodWorldPyramid.unpackSx(missingKey);
+                    int msz = LodWorldPyramid.unpackSz(missingKey);
+                    boolean covered = (mLevel == 0)
+                            ? pyramid.hasAnyNonEmptySection(0, msx, msz)
+                            : pyramid.hasAllFourQuadrantsContent(mLevel, msx, msz);
+                    if (covered || inFlightTasks.contains(missingKey)) {
+                        continue;
+                    }
+                    if (mLevel == 0) {
+                        var realChunk = level.getChunkSource().getChunkNow(msx, msz);
+                        if (realChunk != null && !realChunk.isEmpty()) {
+                            pyramid.ingestChunk(realChunk, true);
+                            if (pyramid.hasAnyNonEmptySection(0, msx, msz)) {
+                                markChunkKnown(msx, msz);
+                                continue;
+                            }
+                        }
+                        pyramid.clearAuthoredIfEmpty(msx, msz);
+                    }
+                    queue.forceEnqueuePriority(missingKey);
+                }
+
+                if (missingHealingQueue.isEmpty()) {
+                    int px = playerChunk.x;
+                    int pz = playerChunk.z;
+                    int healRadius = Math.min(SpiralChunkQueue.getRingMaxChunks(0), radius);
+                    executor.execute(() -> {
+                        if (this.activeGenerator != generator) {
+                            return;
+                        }
+                        for (Long mk : pyramid.findMissingNearColumns(0, px, pz, healRadius, 48)) {
+                            if (!inFlightTasks.contains(mk) && taskFailures.getOrDefault(mk, 0) <= 2) {
+                                missingHealingQueue.offer(mk);
+                            }
+                        }
+                        if (Config.FAST_SURFACE_MODE.get() || Config.USE_AUTONOMOUS_ENGINE.get()) {
+                            for (int healLevel = 1; healLevel <= 6; healLevel++) {
+                                int scale = 1 << healLevel;
+                                int maxR = Math.min(SpiralChunkQueue.getRingMaxChunks(healLevel) / scale,
+                                        Math.max(8, radius / scale));
+                                int limit = (healLevel <= 2) ? 24 : 16;
+                                for (Long mk : pyramid.findMissingNearColumns(
+                                        healLevel, Math.floorDiv(px, scale), Math.floorDiv(pz, scale), maxR, limit)) {
+                                    if (!inFlightTasks.contains(mk) && taskFailures.getOrDefault(mk, 0) <= 2) {
+                                        missingHealingQueue.offer(mk);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
+        maintenanceTickCounter++;
+        if (maintenanceTickCounter >= 100) {
+            maintenanceTickCounter = 0;
+            LodWorldPyramid pyramid = this.lodPyramid;
+            if (pyramid != null) {
+                int px = playerChunk.x;
+                int pz = playerChunk.z;
+                int lod0Keep = Math.max(30, mc.options.getEffectiveRenderDistance() + 12);
+                dev.seedgenlod.lod.LodQuadTree evictQt = this.quadTree;
+                double evictAlt = evictQt != null ? evictQt.getLastAltitudeAboveGround() : 0.0;
+                int fcx = evictQt != null ? evictQt.getPinnedFocusChunkX() : 0;
+                int fcz = evictQt != null ? evictQt.getPinnedFocusChunkZ() : 0;
+                int fRad = evictQt != null ? evictQt.getPinnedFocusRadiusChunks() : 0;
+                executor.execute(() -> {
+                    pyramid.flushDirtyBatch(64);
+                    var evicted = pyramid.evictDistantFineLods(
+                            px, pz, lod0Keep, true,
+                            evictQt != null ? evictQt::isColumnGpuReady : null,
+                            evictAlt, altThreshold, fcx, fcz, fRad
+                    );
+                    queue.forgetAll(evicted);
+                });
+            }
+        }
+    }
+
+    private void queueUndergroundRefresh(
+            ChunkPos playerChunk,
+            LodWorldPyramid activePyramid,
+            AutonomousWorldGenEngine engine
+    ) {
+        if (engine.getTerrain().supportsCoarseCaves()) {
+            int coarseBudget = 48;
+            for (int r = 0; r <= 14 && coarseBudget > 0; r++) {
+                for (int lvl = 3; lvl >= 1 && coarseBudget > 0; lvl--) {
+                    if (r > (lvl == 3 ? 12 : 14)) {
+                        continue;
+                    }
+                    int scale = 1 << lvl;
+                    int pSecX = Math.floorDiv(playerChunk.x, scale);
+                    int pSecZ = Math.floorDiv(playerChunk.z, scale);
+                    for (int dz = -r; dz <= r && coarseBudget > 0; dz++) {
+                        for (int dx = -r; dx <= r && coarseBudget > 0; dx++) {
+                            if (Math.max(Math.abs(dx), Math.abs(dz)) != r) {
+                                continue;
+                            }
+                            long lk = LodWorldPyramid.packKey(lvl, pSecX + dx, 0, pSecZ + dz);
+                            if (!upgradedUndergroundQueued.contains(lk)
+                                    && !undergroundCavesCompleted.contains(lk)
+                                    && !inFlightTasks.contains(lk)) {
+                                if (!queue.enqueueUndergroundPriority(lk)) {
+                                    coarseBudget = 0;
+                                    break;
+                                }
+                                if (upgradedUndergroundQueued.size() > 16384) {
+                                    upgradedUndergroundQueued.clear();
+                                }
+                                upgradedUndergroundQueued.add(lk);
+                                coarseBudget--;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        boolean needsLod0Upgrade = !engine.getTerrain().has3dDensity() && this.chunkConsumer != null;
+        if (needsLod0Upgrade) {
+            int lod0Budget = 16;
+            for (int r = 0; r <= 14 && lod0Budget > 0; r++) {
+                for (int dz = -r; dz <= r && lod0Budget > 0; dz++) {
+                    for (int dx = -r; dx <= r && lod0Budget > 0; dx++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dz)) != r) {
+                            continue;
+                        }
+                        int cx = playerChunk.x + dx;
+                        int cz = playerChunk.z + dz;
+                        if (activePyramid.isChunkAuthored(cx, cz)) {
+                            continue;
+                        }
+                        long lk = LodWorldPyramid.packKey(0, cx, 0, cz);
+                        if (!upgradedUndergroundQueued.contains(lk)
+                                && !undergroundCavesCompleted.contains(lk)
+                                && !inFlightTasks.contains(lk)) {
+                            if (!queue.enqueueUndergroundPriority(lk)) {
+                                return;
+                            }
+                            if (upgradedUndergroundQueued.size() > 16384) {
+                                upgradedUndergroundQueued.clear();
+                            }
+                            upgradedUndergroundQueued.add(lk);
+                            lod0Budget--;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public void markChunkKnown(int chunkX, int chunkZ) {
+        queue.markCompleted(ChunkPos.asLong(chunkX, chunkZ));
+    }
+
+    public int sampleSurfaceHeightForFocus(int wx, int wz, int defaultSeaLevel) {
+        AutonomousWorldGenEngine engine = this.activeAutonomousEngine;
+        if (engine != null) {
+            int cached = engine.getTerrain().sampleCachedSurfaceYOrMin(wx, wz);
+            if (cached != Integer.MIN_VALUE) {
+                return cached;
+            }
+        }
+        LodWorldPyramid pyramid = this.lodPyramid;
+        if (pyramid != null) {
+            int cx = wx >> 4;
+            int cz = wz >> 4;
+            int[] yRange = pyramid.sampleColumnSurfaceYRange(0, cx, cz);
+            if (yRange == null) {
+                yRange = pyramid.sampleColumnSurfaceYRange(2, Math.floorDiv(cx, 4), Math.floorDiv(cz, 4));
+            }
+            if (yRange != null) {
+                return Math.max(defaultSeaLevel, yRange[1] - 4);
+            }
+        }
+        return defaultSeaLevel;
+    }
+
+    public void resetSession() {
+        activeGenerator = null;
+        activeAutonomousEngine = null;
+        activeWorldKey = null;
+        activeDimension = null;
+        activeSeed = null;
+        executor.getQueue().clear();
+        inFlightTasks.clear();
+        missingHealingQueue.clear();
+        upgradedUndergroundQueued.clear();
+        undergroundCavesCompleted.clear();
+        undergroundMode = false;
+        sessionTickCounter = 0;
+        healTickCounter = 0;
+        totalGenerated.set(0);
+        diskCacheHits.set(0);
+        windowGenerated.set(0);
+        loggedTaskSamples.set(0);
+        loggedTaskErrors.set(0);
+        avgChunkGenMs = 0.0;
+        lastChunksPerSecond = 0.0;
+        waitingForExternalWorldgen = false;
+        diskPreloadScheduled = false;
+        RailwayCompat.clearActivePyramid();
+    }
+
+    public void shutdown() {
+        resetSession();
+        executor.shutdownNow();
+    }
+
+    public long getTotalGenerated() {
+        return totalGenerated.get();
+    }
+
+    public double getChunksPerSecond() {
+        return lastChunksPerSecond;
+    }
+
+    public double getAverageChunkGenMs() {
+        return avgChunkGenMs;
+    }
+
+    public long getDiskCacheHits() {
+        return diskCacheHits.get();
+    }
+
+    public int getInFlightCount() {
+        return inFlight.get();
+    }
+
+    public boolean isWaitingForExternalWorldgen() {
+        return waitingForExternalWorldgen;
+    }
+
+    @Nullable
+    public Long getActiveSeed() {
+        return activeSeed;
+    }
+
+    private void startSession(
+            ClientLevel level,
+            String worldKey,
+            ResourceKey<Level> dimension,
+            long seed,
+            ChunkPos playerChunk) {
+        resetSession();
+        this.activeWorldKey = worldKey;
+        this.activeDimension = dimension;
+        this.activeSeed = seed;
+        RailwayCompat.setActivePyramid(this.lodPyramid);
+        Minecraft mc = Minecraft.getInstance();
+        ChunkGenerator serverGenerator = null;
+        ServerLevel serverLevel = null;
+        IntegratedServer sp = mc.getSingleplayerServer();
+        if (sp != null) {
+            serverLevel = sp.getLevel(dimension);
+            if (serverLevel != null) {
+                serverGenerator = serverLevel.getChunkSource().getGenerator();
+            }
+        }
+        SeedTerrainGenerator terrainGen = new SeedTerrainGenerator(resolveWorldgenRegistries(), dimension, level, seed, serverGenerator, serverLevel);
+        this.activeGenerator = terrainGen;
+        if (dimension == Level.OVERWORLD && Config.USE_AUTONOMOUS_ENGINE.get() && visualMapperFactory != null) {
+            try {
+                BlockPalette palette = WorldBakeManager.getOrBakePalette();
+                BiomeColorMap quickBiomes = BiomeColorMap.bakeFromRegistry(terrainGen.getBiomeRegistry());
+                NoiseGraphCompiler.CompiledTerrainEvaluator evaluator = NoiseGraphCompiler.compileUniversal(
+                        terrainGen.getChunkGenerator(),
+                        terrainGen.getRandomState(),
+                        palette,
+                        quickBiomes,
+                        level,
+                        terrainGen.getBiomeRegistry(),
+                        terrainGen.getServerLevel(),
+                        seed,
+                        terrainGen.getTerrainTier(),
+                        terrainGen.getCustomTerrainProvider()
+                );
+                WorldBakeManager bakeMgr = this.worldBakeManager;
+                AutonomousWorldGenEngine engine = new AutonomousWorldGenEngine(
+                        seed,
+                        palette,
+                        evaluator,
+                        quickBiomes,
+                        bakeMgr != null ? bakeMgr.getActiveWorldData() : null,
+                        visualMapperFactory.apply(quickBiomes)
+                );
+                ExactSeedTreePlacer treePlacer = new ExactSeedTreePlacer(
+                        seed,
+                        terrainGen.getChunkGenerator(),
+                        terrainGen.getRegistries(),
+                        terrainGen.getServerLevel(),
+                        level,
+                        palette,
+                        evaluator,
+                        quickBiomes
+                );
+                engine.setExactTreePlacer(treePlacer);
+                if (terrainGen.getServerLevel() != null) {
+                    engine.setExactStructurePlacer(new ExactSeedStructurePlacer(
+                            seed,
+                            terrainGen.getChunkGenerator(),
+                            terrainGen.getRandomState(),
+                            terrainGen.getRegistries(),
+                            terrainGen.getServerLevel(),
+                            level
+                    ));
+                    if (CompatFlags.HAS_STREAMS_REFLOWING) {
+                        engine.setStreamsReflowingRunner(new StreamsReflowingRunner(
+                                terrainGen.getChunkGenerator(),
+                                terrainGen.getRegistries(),
+                                evaluator,
+                                treePlacer.getFeatureSequence()
+                        ));
+                    }
+                }
+                this.activeAutonomousEngine = engine;
+                SeedgenLodMod.LOGGER.info("Autonomous engine init: {}",
+                        engine.diagnoseSample(playerChunk.getMinBlockX(), playerChunk.getMinBlockZ()));
+                if (bakeMgr != null) {
+                    var regs = terrainGen.getRegistries();
+                    var cg = terrainGen.getChunkGenerator();
+                    var sl = terrainGen.getServerLevel();
+                    executor.execute(() -> {
+                        if (this.activeAutonomousEngine == engine) {
+                            engine.setBakedWorldData(bakeMgr.bakeOrLoadWorld(regs, cg, sl, seed));
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                SeedgenLodMod.LOGGER.warn("Failed to init autonomous engine, falling back to SeedTerrainGenerator", t);
+                this.activeAutonomousEngine = null;
+            }
+        }
+        this.queue.reset(playerChunk.x, playerChunk.z, Config.LOD_DISTANCE_CHUNKS.get());
+        SeedgenLodMod.LOGGER.info(
+                "Started seedgen session for {} ({}) with seed {}",
+                worldKey,
+                dimension.location(),
+                seed
+        );
+    }
+
+    private RegistryAccess resolveWorldgenRegistries() {
+        Minecraft mc = Minecraft.getInstance();
+        IntegratedServer sp = mc.getSingleplayerServer();
+        if (sp != null) {
+            return sp.registryAccess();
+        }
+        RegistryAccess cached = cachedVanillaWorldgenRegistries;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (this) {
+            if (cachedVanillaWorldgenRegistries != null) {
+                return cachedVanillaWorldgenRegistries;
+            }
+            LayeredRegistryAccess<RegistryLayer> layers = RegistryLayer.createRegistryAccess();
+            RegistryAccess.Frozen loadingAccess = layers.getAccessForLoading(RegistryLayer.WORLDGEN);
+            try (MultiPackResourceManager resources = new MultiPackResourceManager(
+                    PackType.SERVER_DATA,
+                    List.of(mc.getVanillaPackResources())
+            )) {
+                RegistryAccess.Frozen worldRegistries = RegistryDataLoader.load(
+                        resources,
+                        loadingAccess,
+                        RegistryDataLoader.WORLDGEN_REGISTRIES
+                );
+                cachedVanillaWorldgenRegistries = layers.replaceFrom(RegistryLayer.WORLDGEN, worldRegistries)
+                        .compositeAccess();
+                return cachedVanillaWorldgenRegistries;
+            }
+        }
+    }
+
+    private void runTask(SeedTerrainGenerator generator, long taskKey, int playerChunkX, int playerChunkZ, boolean spyglassActive) {
+        try {
+            if (generator != this.activeGenerator) {
+                return;
+            }
+            int lodLevel = LodWorldPyramid.unpackLevel(taskKey);
+            int sx = LodWorldPyramid.unpackSx(taskKey);
+            int sz = LodWorldPyramid.unpackSz(taskKey);
+
+            LodWorldPyramid pyramid = this.lodPyramid;
+            AutonomousWorldGenEngine autoEngine = this.activeAutonomousEngine;
+            int distChunks = (lodLevel == 0)
+                    ? Math.max(Math.abs(sx - playerChunkX), Math.abs(sz - playerChunkZ))
+                    : 0;
+            boolean forceUndergroundLod0 = (lodLevel == 0)
+                    && undergroundMode
+                    && autoEngine != null
+                    && !autoEngine.getTerrain().has3dDensity()
+                    && distChunks <= 14
+                    && this.chunkConsumer != null
+                    && (pyramid == null || !pyramid.isChunkAuthored(sx, sz))
+                    && !undergroundCavesCompleted.contains(taskKey);
+            boolean forceUndergroundCoarse = (lodLevel >= 1 && lodLevel <= 3)
+                    && undergroundMode
+                    && autoEngine != null
+                    && autoEngine.getTerrain().supportsCoarseCaves()
+                    && (!Config.SPEC.isLoaded() || Config.ENABLE_LOD_CAVES.get())
+                    && !undergroundCavesCompleted.contains(taskKey);
+            boolean bypassCacheForCaves = forceUndergroundLod0 || forceUndergroundCoarse;
+            if (pyramid != null && !bypassCacheForCaves) {
+                boolean alreadyCompleteInRam = (lodLevel == 0)
+                        ? pyramid.hasAnyNonEmptySection(0, sx, sz)
+                        : pyramid.hasAllFourQuadrantsContent(lodLevel, sx, sz);
+                if (alreadyCompleteInRam) {
+                    return;
+                }
+                if (pyramid.tryLoadColumnFromDisk(lodLevel, sx, sz)) {
+                    if (lodLevel == 0 || pyramid.hasAllFourQuadrantsContent(lodLevel, sx, sz)) {
+                        diskCacheHits.incrementAndGet();
+                        totalGenerated.incrementAndGet();
+                        windowGenerated.incrementAndGet();
+                        return;
+                    }
+                }
+            }
+
+            long startNanos = System.nanoTime();
+            Consumer<AutonomousWorldGenEngine.GeneratedLodColumn> autoCons = this.autonomousConsumer;
+            Consumer<SeedTerrainGenerator.FastLodSectionColumn> fastConsumer = this.fastLodConsumer;
+            if (forceUndergroundLod0) {
+                ChunkPos chunkPos = new ChunkPos(sx, sz);
+                SeedTerrainGenerator.GeneratedChunkResult result = generator.generateCarvedChunkWithOverhangs(chunkPos);
+                Consumer<SeedTerrainGenerator.GeneratedChunkResult> resultConsumer = this.chunkResultConsumer;
+                if (resultConsumer != null) {
+                    resultConsumer.accept(result);
+                } else {
+                    this.chunkConsumer.accept(result.centerChunk());
+                }
+                if (undergroundCavesCompleted.size() > 8192) {
+                    undergroundCavesCompleted.clear();
+                }
+                undergroundCavesCompleted.add(taskKey);
+            } else if (Config.USE_AUTONOMOUS_ENGINE.get() && autoEngine != null && autoCons != null) {
+                boolean fastSurfaceOnly = !undergroundMode && (spyglassActive || distChunks > 18 || Config.FAST_SURFACE_MODE.get());
+                AutonomousWorldGenEngine.GeneratedLodColumn col = (lodLevel == 0)
+                        ? autoEngine.generateDetailChunk(sx, sz, fastSurfaceOnly)
+                        : autoEngine.generateCoarseColumn(lodLevel, sx, sz);
+                if (forceUndergroundCoarse) {
+                    if (undergroundCavesCompleted.size() > 8192) {
+                        undergroundCavesCompleted.clear();
+                    }
+                    undergroundCavesCompleted.add(taskKey);
+                }
+                if (loggedTaskSamples.incrementAndGet() <= 5) {
+                    int firstNonEmpty = col.sections().isEmpty() ? -1 : col.sections().get(0).sy();
+                    SeedgenLodMod.LOGGER.info(
+                            "AutoGen sample task(L={}, sx={}, sz={}) -> {} sections (first sy={}), pyramidSec={}",
+                            lodLevel, sx, sz, col.sections().size(), firstNonEmpty,
+                            pyramid != null ? pyramid.getSectionCount() : -1
+                    );
+                }
+                autoCons.accept(col);
+            } else if (Config.FAST_SURFACE_MODE.get() && lodLevel > 0 && fastConsumer != null) {
+                SeedTerrainGenerator.FastLodSectionColumn col = generator.generateFastLodColumn(lodLevel, sx, sz);
+                fastConsumer.accept(col);
+            } else {
+                int scale = 1 << lodLevel;
+                ChunkPos chunkPos = new ChunkPos(sx * scale, sz * scale);
+                Consumer<SeedTerrainGenerator.GeneratedChunkResult> resultConsumer = this.chunkResultConsumer;
+                if (resultConsumer != null) {
+                    SeedTerrainGenerator.GeneratedChunkResult result = generator.generateChunkWithOverhangs(chunkPos);
+                    resultConsumer.accept(result);
+                } else {
+                    ProtoChunk chunk = generator.generateChunk(chunkPos);
+                    Consumer<ProtoChunk> consumer = this.chunkConsumer;
+                    if (consumer != null) {
+                        consumer.accept(chunk);
+                    }
+                }
+            }
+            double elapsedMs = (System.nanoTime() - startNanos) / 1_000_000.0;
+            double prev = avgChunkGenMs;
+            avgChunkGenMs = prev == 0.0 ? elapsedMs : (prev * 0.85 + elapsedMs * 0.15);
+            totalGenerated.incrementAndGet();
+            windowGenerated.incrementAndGet();
+        } catch (Throwable e) {
+            if (loggedTaskErrors.incrementAndGet() <= 10) {
+                SeedgenLodMod.LOGGER.warn("Seedgen task failed for key {}", taskKey, e);
+            }
+            // Let the spiral queue retry a failed column once instead of leaving a permanent hole
+            if (generator == this.activeGenerator && taskFailures.merge(taskKey, 1, Integer::sum) <= 2) {
+                queue.forget(taskKey);
+            }
+        } finally {
+            inFlightTasks.remove(taskKey);
+            inFlight.decrementAndGet();
+        }
+    }
+
+    public boolean has3dDensityTerrain() {
+        AutonomousWorldGenEngine engine = this.activeAutonomousEngine;
+        return engine == null || engine.getTerrain().has3dDensity();
+    }
+
+    private int resolveThreadCount() {
+        int configured = Config.SPEC.isLoaded() ? Config.GENERATION_THREADS.get() : 0;
+        if (configured > 0) {
+            return configured;
+        }
+        return Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 3));
+    }
+
+    private static ThreadPoolExecutor createExecutor(int threads) {
+        AtomicInteger id = new AtomicInteger(1);
+        ThreadFactory factory = r -> {
+            Thread t = new Thread(r, "SeedgenLOD-Worker-" + id.getAndIncrement());
+            t.setDaemon(true);
+            t.setPriority(Thread.MIN_PRIORITY + 1);
+            return t;
+        };
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                threads,
+                threads,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                factory
+        );
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+}
+

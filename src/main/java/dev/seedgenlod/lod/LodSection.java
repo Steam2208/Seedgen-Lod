@@ -1,0 +1,1013 @@
+package dev.seedgenlod.lod;
+
+import dev.seedgenlod.memory.OffHeapSlabArena;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import org.lwjgl.system.MemoryUtil;
+
+import javax.annotation.Nullable;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Off-heap SVDAG-backed 16x16x16 voxel section at a given LOD level (0..7).
+ * Stores a compact 64-entry root brick table (4x4x4 bricks) in {@link OffHeapSlabArena}:
+ * - 0L = empty (AIR) brick (0 leaf bytes)
+ * - bit 63 = 1 = untextured uniform brick (e.g. SOLID_INTERIOR_SENTINEL, 0 leaf bytes)
+ * - valid slab handle = deduplicated canonical 4x4x4 leaf brick in {@link SvdagBrickPool}
+ */
+public final class LodSection implements AutoCloseable {
+    public static final int SIZE = 16;
+    public static final int VOLUME = SIZE * SIZE * SIZE; // 4096
+    public static final int BRICKS_PER_AXIS = 4;
+    public static final int BRICK_COUNT = 64; // 4 * 4 * 4
+    public static final int BRICK_SIZE = 4;
+    public static final int BRICK_VOLUME = 64;
+    public static final int ROOT_BYTES = BRICK_COUNT * Long.BYTES; // 512 bytes
+
+    public static final int SOLID_INTERIOR_SENTINEL = 0xFE000000;
+    public static final int TAG_OPAQUE          = 0xFF;
+    public static final int TAG_CAVE_OPAQUE     = 0xFE;
+    public static final int TAG_EMISSIVE_OPAQUE = 0xFD;
+    public static final int TAG_LAVA            = 0xFC;
+    public static final int TAG_WATER           = 0xFA;
+    public static final int TAG_CROSS           = 0xD1;
+    public static final int TAG_THIN            = 0xD2;
+    public static final int TAG_SLAB            = 0xD3;
+    public static final int TAG_PARTIAL         = 0xD4;
+    public static final int EMISSIVE_PARTIAL_BIT = 0x08;
+
+    public static final byte ORIGIN_SEEDGEN = 0;
+    public static final byte ORIGIN_GENERATED = 1;
+    public static final byte ORIGIN_AUTHORED = 2;
+
+    private static final long UNIFORM_INLINE_BIT = Long.MIN_VALUE; // bit 63
+
+    private static final SvdagBrickPool DEFAULT_POOL = new SvdagBrickPool();
+    private static final ThreadLocal<SectionScratch> SCRATCH = ThreadLocal.withInitial(SectionScratch::new);
+
+    public static boolean isSolidOpaqueTag(int tag) {
+        return tag >= 0xF0 && tag != TAG_WATER;
+    }
+
+    public static int baseShapeTag(int tag) {
+        if ((tag & 0xF0) == 0xD0) {
+            return tag & ~EMISSIVE_PARTIAL_BIT;
+        }
+        return tag;
+    }
+
+    public static boolean isEmissiveTag(int tag) {
+        return tag == TAG_EMISSIVE_OPAQUE
+                || tag == TAG_LAVA
+                || ((tag & 0xF0) == 0xD0 && (tag & EMISSIVE_PARTIAL_BIT) != 0);
+    }
+
+    public final int lodLevel;
+    public final int sx;
+    public final int sy;
+    public final int sz;
+
+    private final SvdagBrickPool pool;
+    private long rootHandle = OffHeapSlabArena.NULL_HANDLE;
+    private boolean hasSubBoxes = false;
+    private boolean hasBlockIds = false;
+
+    @Nullable
+    private int[] curveModelQuads = null;
+    @Nullable
+    private Map<Long, int[]> curveQuadsBySource = null;
+
+    private int nonEmptyCount = 0;
+    private final long[] refinedCols = new long[4]; // 256 bits, 1 per (x, z) column
+    private int refinedColCount = 0;
+    private byte originFlags = ORIGIN_SEEDGEN;
+    private long revision = 0L;
+    private volatile boolean dirtyMesh = true;
+    private volatile boolean dirtyDisk = false;
+    private volatile boolean closed = false;
+
+    public LodSection(int lodLevel, int sx, int sy, int sz) {
+        this(DEFAULT_POOL, lodLevel, sx, sy, sz);
+    }
+
+    public LodSection(SvdagBrickPool pool, int lodLevel, int sx, int sy, int sz) {
+        this.pool = pool;
+        this.lodLevel = lodLevel;
+        this.sx = sx;
+        this.sy = sy;
+        this.sz = sz;
+    }
+
+    public static SvdagBrickPool getDefaultPool() {
+        return DEFAULT_POOL;
+    }
+
+    public static int index(int x, int y, int z) {
+        return (y << 8) | (z << 4) | x;
+    }
+
+    private static int brickIndex(int x, int y, int z) {
+        return ((y >> 2) << 4) | ((z >> 2) << 2) | (x >> 2);
+    }
+
+    private static int localIndex(int x, int y, int z) {
+        return ((y & 3) << 4) | ((z & 3) << 2) | (x & 3);
+    }
+
+    private static boolean isUniformInline(long ref) {
+        return (ref & UNIFORM_INLINE_BIT) != 0L;
+    }
+
+    private static long encodeUniformInline(int color) {
+        return UNIFORM_INLINE_BIT | (color & 0xFFFFFFFFL);
+    }
+
+    private static int decodeUniformInlineColor(long ref) {
+        return (int) ref;
+    }
+
+    public synchronized int get(int x, int y, int z) {
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return 0;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            return 0;
+        }
+        long ref = MemoryUtil.memGetLong(rootAddr + ((long) brickIndex(x, y, z) << 3));
+        if (ref == 0L) {
+            return 0;
+        }
+        if (isUniformInline(ref)) {
+            return decodeUniformInlineColor(ref);
+        }
+        return pool.readVoxelColor(ref, localIndex(x, y, z));
+    }
+
+    public int getColorAtIndex(int idx) {
+        return get(idx & 15, (idx >>> 8) & 15, (idx >>> 4) & 15);
+    }
+
+    public synchronized long getAtlasUv(int x, int y, int z) {
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return 0L;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            return 0L;
+        }
+        long ref = MemoryUtil.memGetLong(rootAddr + ((long) brickIndex(x, y, z) << 3));
+        if (ref == 0L || isUniformInline(ref)) {
+            return 0L;
+        }
+        return pool.readVoxelUv(ref, localIndex(x, y, z));
+    }
+
+    public long getAtlasUvAtIndex(int idx) {
+        return getAtlasUv(idx & 15, (idx >>> 8) & 15, (idx >>> 4) & 15);
+    }
+
+    public synchronized int getSubBox(int x, int y, int z) {
+        if (!hasSubBoxes || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return 0;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            return 0;
+        }
+        long ref = MemoryUtil.memGetLong(rootAddr + ((long) brickIndex(x, y, z) << 3));
+        if (ref == 0L || isUniformInline(ref)) {
+            return 0;
+        }
+        return pool.readVoxelSubBox(ref, localIndex(x, y, z));
+    }
+
+    public int getSubBoxAtIndex(int idx) {
+        return getSubBox(idx & 15, (idx >>> 8) & 15, (idx >>> 4) & 15);
+    }
+
+    public synchronized int getBlockId(int x, int y, int z) {
+        if (!hasBlockIds || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return 0;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            return 0;
+        }
+        long ref = MemoryUtil.memGetLong(rootAddr + ((long) brickIndex(x, y, z) << 3));
+        if (ref == 0L || isUniformInline(ref)) {
+            return 0;
+        }
+        return pool.readVoxelBlockId(ref, localIndex(x, y, z));
+    }
+
+    public int getBlockIdAtIndex(int idx) {
+        return getBlockId(idx & 15, (idx >>> 8) & 15, (idx >>> 4) & 15);
+    }
+
+    public boolean hasSubBoxes() {
+        return hasSubBoxes;
+    }
+
+    public boolean hasBlockIds() {
+        return hasBlockIds;
+    }
+
+    public synchronized int[] getDistinctBlockIds() {
+        if (!hasBlockIds || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return new int[0];
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            return new int[0];
+        }
+        IntOpenHashSet set = new IntOpenHashSet();
+        for (int b = 0; b < BRICK_COUNT; b++) {
+            long ref = MemoryUtil.memGetLong(rootAddr + ((long) b << 3));
+            if (OffHeapSlabArena.isValidHandle(ref)) {
+                pool.collectDistinctBlockIds(ref, set);
+            }
+        }
+        return set.isEmpty() ? new int[0] : set.toIntArray();
+    }
+
+    /**
+     * Returns highest local Y (0..15) in column (lx, lz) holding a non-air terrain voxel (excluding water/crosses),
+     * skipping completely empty 4x4x4 bricks in O(1), or -1 if empty.
+     */
+    public synchronized int findColumnTopSolidY(int lx, int lz) {
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return -1;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            return -1;
+        }
+        int bx = lx >> 2;
+        int bz = lz >> 2;
+        int lbx = lx & 3;
+        int lbz = lz & 3;
+        for (int by = 3; by >= 0; by--) {
+            long ref = MemoryUtil.memGetLong(rootAddr + ((long) ((by << 4) | (bz << 2) | bx) << 3));
+            if (ref == 0L) {
+                continue;
+            }
+            if (isUniformInline(ref)) {
+                int c = decodeUniformInlineColor(ref);
+                int tag = (c >>> 24) & 0xFF;
+                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER) {
+                    return (by << 2) | 3;
+                }
+                continue;
+            }
+            for (int lby = 3; lby >= 0; lby--) {
+                int c = pool.readVoxelColor(ref, (lby << 4) | (lbz << 2) | lbx);
+                int tag = (c >>> 24) & 0xFF;
+                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER) {
+                    return (by << 2) | lby;
+                }
+            }
+        }
+        return -1;
+    }
+
+    @Nullable
+    public int[] getCurveModelQuads() {
+        return curveModelQuads;
+    }
+
+    public boolean hasCurveModelQuads() {
+        return curveModelQuads != null && curveModelQuads.length >= BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD;
+    }
+
+    public synchronized boolean setCurveModelQuads(@Nullable int[] quads) {
+        this.curveQuadsBySource = null;
+        if (Arrays.equals(this.curveModelQuads, quads)) {
+            return false;
+        }
+        this.curveModelQuads = quads;
+        this.dirtyMesh = true;
+        this.dirtyDisk = true;
+        return true;
+    }
+
+    public synchronized boolean setCurveModelQuadsForSource(long sourceKey, @Nullable int[] quads) {
+        if (quads == null || quads.length == 0) {
+            if (curveQuadsBySource == null || curveQuadsBySource.remove(sourceKey) == null) {
+                return false;
+            }
+        } else {
+            if (curveQuadsBySource == null) {
+                curveQuadsBySource = new HashMap<>(2);
+            }
+            int[] prev = curveQuadsBySource.get(sourceKey);
+            if (Arrays.equals(prev, quads)) {
+                return false;
+            }
+            curveQuadsBySource.put(sourceKey, quads);
+        }
+        int totalInts = 0;
+        for (int[] arr : curveQuadsBySource.values()) {
+            totalInts += arr.length;
+        }
+        int[] merged = totalInts == 0 ? null : new int[totalInts];
+        if (merged != null) {
+            int pos = 0;
+            for (int[] arr : curveQuadsBySource.values()) {
+                System.arraycopy(arr, 0, merged, pos, arr.length);
+                pos += arr.length;
+            }
+        }
+        if (Arrays.equals(this.curveModelQuads, merged)) {
+            return false;
+        }
+        this.curveModelQuads = merged;
+        this.dirtyMesh = true;
+        this.dirtyDisk = true;
+        return true;
+    }
+
+    public void set(int x, int y, int z, int argb, long atlasUv) {
+        set(x, y, z, argb, atlasUv, 0, 0);
+    }
+
+    public void set(int x, int y, int z, int argb, long atlasUv, int subBox) {
+        set(x, y, z, argb, atlasUv, subBox, 0);
+    }
+
+    public synchronized void set(int x, int y, int z, int argb, long atlasUv, int subBox, int blockId) {
+        if (closed || pool.isClosed()) {
+            return;
+        }
+        int bIdx = brickIndex(x, y, z);
+        int lIdx = localIndex(x, y, z);
+
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            if (argb == 0) {
+                return;
+            }
+            allocateRootLocked();
+        }
+
+        long rootAddr = activeRootAddressLocked();
+        if (rootAddr == 0L) {
+            return;
+        }
+        long oldRef = MemoryUtil.memGetLong(rootAddr + ((long) bIdx << 3));
+
+        SectionScratch s = SCRATCH.get();
+        unpackSingleBrick(oldRef, s.brickColors, s.brickUvs, s.brickSubBoxes, s.brickBlockIds);
+
+        int prevColor = s.brickColors[lIdx];
+        long prevUv = s.brickUvs[lIdx];
+        int prevSub = s.brickSubBoxes[lIdx];
+        int prevBlock = s.brickBlockIds[lIdx];
+
+        if (argb == 0) {
+            if (prevColor == 0) {
+                return;
+            }
+            s.brickColors[lIdx] = 0;
+            s.brickUvs[lIdx] = 0L;
+            s.brickSubBoxes[lIdx] = 0;
+            s.brickBlockIds[lIdx] = 0;
+            nonEmptyCount = Math.max(0, nonEmptyCount - 1);
+        } else {
+            if (prevColor == argb && prevUv == atlasUv && prevSub == subBox && prevBlock == blockId) {
+                return;
+            }
+            if (prevColor == 0) {
+                nonEmptyCount++;
+            }
+            s.brickColors[lIdx] = argb;
+            s.brickUvs[lIdx] = atlasUv;
+            s.brickSubBoxes[lIdx] = subBox;
+            s.brickBlockIds[lIdx] = blockId;
+            if (subBox != 0) hasSubBoxes = true;
+            if (blockId != 0) hasBlockIds = true;
+        }
+
+        if (nonEmptyCount <= 0) {
+            releaseAllNativeLocked();
+            hasSubBoxes = false;
+            hasBlockIds = false;
+            dirtyMesh = true;
+            dirtyDisk = true;
+            return;
+        }
+
+        long newRef = encodeBrick(s.brickColors, s.brickUvs, s.brickSubBoxes, s.brickBlockIds);
+        MemoryUtil.memPutLong(rootAddr + ((long) bIdx << 3), newRef);
+        if (OffHeapSlabArena.isValidHandle(oldRef)) {
+            pool.release(oldRef);
+        }
+        dirtyMesh = true;
+        dirtyDisk = true;
+    }
+
+    public void fillFromArray(int[] srcColors, long[] srcUvs) {
+        fillFromArray(srcColors, srcUvs, null, null);
+    }
+
+    public void fillFromArray(int[] srcColors, long[] srcUvs, @Nullable int[] srcSubBoxes) {
+        fillFromArray(srcColors, srcUvs, srcSubBoxes, null);
+    }
+
+    public synchronized void fillFromArray(
+            int[] srcColors,
+            long[] srcUvs,
+            @Nullable int[] srcSubBoxes,
+            @Nullable int[] srcBlockIds
+    ) {
+        if (closed || pool.isClosed()) {
+            return;
+        }
+        int totalNonEmpty = 0;
+        boolean anySub = false;
+        boolean anyBid = false;
+        for (int i = 0; i < VOLUME; i++) {
+            int c = srcColors[i];
+            if (c != 0) {
+                totalNonEmpty++;
+                if (srcSubBoxes != null && srcSubBoxes[i] != 0) anySub = true;
+                if (srcBlockIds != null && srcBlockIds[i] != 0) anyBid = true;
+            }
+        }
+
+        if (totalNonEmpty == 0) {
+            releaseAllNativeLocked();
+            nonEmptyCount = 0;
+            hasSubBoxes = false;
+            hasBlockIds = false;
+            dirtyMesh = true;
+            dirtyDisk = true;
+            return;
+        }
+
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            allocateRootLocked();
+        }
+        long rootAddr = activeRootAddressLocked();
+        if (rootAddr == 0L) {
+            return;
+        }
+        SectionScratch s = SCRATCH.get();
+        int[] bColors = s.brickColors;
+        long[] bUvs = s.brickUvs;
+        int[] bSubs = anySub ? s.brickSubBoxes : null;
+        int[] bBids = anyBid ? s.brickBlockIds : null;
+
+        for (int by = 0; by < BRICKS_PER_AXIS; by++) {
+            int wy0 = by << 2;
+            for (int bz = 0; bz < BRICKS_PER_AXIS; bz++) {
+                int wz0 = bz << 2;
+                for (int bx = 0; bx < BRICKS_PER_AXIS; bx++) {
+                    int wx0 = bx << 2;
+                    int bIdx = (by << 4) | (bz << 2) | bx;
+                    int p = 0;
+                    for (int ly = 0; ly < BRICK_SIZE; ly++) {
+                        int rowBase = ((wy0 + ly) << 8) | wx0;
+                        for (int lz = 0; lz < BRICK_SIZE; lz++) {
+                            int secRow = rowBase | ((wz0 + lz) << 4);
+                            for (int lx = 0; lx < BRICK_SIZE; lx++) {
+                                int idx = secRow | lx;
+                                int c = srcColors[idx];
+                                bColors[p] = c;
+                                bUvs[p] = c != 0 ? srcUvs[idx] : 0L;
+                                if (bSubs != null) bSubs[p] = c != 0 ? srcSubBoxes[idx] : 0;
+                                if (bBids != null) bBids[p] = c != 0 ? srcBlockIds[idx] : 0;
+                                p++;
+                            }
+                        }
+                    }
+
+                    long oldRef = MemoryUtil.memGetLong(rootAddr + ((long) bIdx << 3));
+                    long newRef = encodeBrick(bColors, bUvs, bSubs, bBids);
+                    MemoryUtil.memPutLong(rootAddr + ((long) bIdx << 3), newRef);
+                    if (OffHeapSlabArena.isValidHandle(oldRef)) {
+                        pool.release(oldRef);
+                    }
+                }
+            }
+        }
+
+        this.nonEmptyCount = totalNonEmpty;
+        this.hasSubBoxes = anySub;
+        this.hasBlockIds = anyBid;
+        this.dirtyMesh = true;
+        this.dirtyDisk = true;
+    }
+
+    /**
+     * Interior Rock Collapsing: replaces buried opaque voxels strictly inside (1..14)^3
+     * surrounded on all 6 faces by opaque voxels with {@link #SOLID_INTERIOR_SENTINEL},
+     * allowing hidden core 4x4x4 bricks to collapse into zero-byte uniform SVDAG nodes.
+     */
+    public synchronized boolean collapseInterior() {
+        if (nonEmptyCount < 343 || rootHandle == OffHeapSlabArena.NULL_HANDLE) { // min 7x7x7 needed for inner cube
+            return false;
+        }
+        SectionScratch s = SCRATCH.get();
+        Arrays.fill(s.secUvs, 0L);
+        if (hasSubBoxes) Arrays.fill(s.secSubBoxes, 0);
+        if (hasBlockIds) Arrays.fill(s.secBlockIds, 0);
+        extractToScratchLocked(
+                s.secColors, s.secUvs,
+                hasSubBoxes ? s.secSubBoxes : null,
+                hasBlockIds ? s.secBlockIds : null
+        );
+
+        boolean[] opaque = s.opaqueMask;
+        int[] colors = s.secColors;
+        for (int i = 0; i < VOLUME; i++) {
+            int c = colors[i];
+            opaque[i] = c != 0 && (c == SOLID_INTERIOR_SENTINEL || isSolidOpaqueTag((c >>> 24) & 0xFF));
+        }
+
+        boolean changed = false;
+        for (int y = 1; y < SIZE - 1; y++) {
+            int yOff = y << 8;
+            for (int z = 1; z < SIZE - 1; z++) {
+                int zOff = yOff | (z << 4);
+                for (int x = 1; x < SIZE - 1; x++) {
+                    int idx = zOff | x;
+                    if (colors[idx] != SOLID_INTERIOR_SENTINEL
+                            && opaque[idx]
+                            && opaque[idx + 1] && opaque[idx - 1]
+                            && opaque[idx + 16] && opaque[idx - 16]
+                            && opaque[idx + 256] && opaque[idx - 256]) {
+                        colors[idx] = SOLID_INTERIOR_SENTINEL;
+                        s.secUvs[idx] = 0L;
+                        if (hasSubBoxes) s.secSubBoxes[idx] = 0;
+                        if (hasBlockIds) s.secBlockIds[idx] = 0;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if (changed) {
+            boolean prevDirtyMesh = dirtyMesh;
+            boolean prevDirtyDisk = dirtyDisk;
+            fillFromArray(
+                    colors, s.secUvs,
+                    hasSubBoxes ? s.secSubBoxes : null,
+                    hasBlockIds ? s.secBlockIds : null
+            );
+            this.dirtyMesh = prevDirtyMesh;
+            this.dirtyDisk = prevDirtyDisk;
+        }
+        return changed;
+    }
+
+    public boolean isColumnRefined(int x, int z) {
+        int bit = ((z & 15) << 4) | (x & 15);
+        return (refinedCols[bit >>> 6] & (1L << (bit & 63))) != 0L;
+    }
+
+    public void markColumnRefined(int x, int z) {
+        int bit = ((z & 15) << 4) | (x & 15);
+        int word = bit >>> 6;
+        long mask = 1L << (bit & 63);
+        if ((refinedCols[word] & mask) == 0L) {
+            refinedCols[word] |= mask;
+            refinedColCount++;
+        }
+    }
+
+    public boolean isChildBoxRefined(int cx, int cz) {
+        return isColumnRefined(cx, cz)
+                || isColumnRefined(cx + 1, cz)
+                || isColumnRefined(cx, cz + 1)
+                || isColumnRefined(cx + 1, cz + 1);
+    }
+
+    /**
+     * Checks in O(1) brick-table reads whether an 8x8 quadrant (octX, octZ in {0, 8})
+     * contains either refined column markers or any non-empty SVDAG bricks.
+     */
+    public synchronized boolean hasQuadrantContent(int octX, int octZ) {
+        if (isColumnRefined(octX + 1, octZ + 1) || isColumnRefined(octX + 6, octZ + 6)) {
+            return true;
+        }
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return false;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            return false;
+        }
+        int bx0 = (octX >> 2) & 2;
+        int bz0 = (octZ >> 2) & 2;
+        for (int by = 0; by < 4; by++) {
+            int base = (by << 4) | (bz0 << 2) | bx0;
+            if (MemoryUtil.memGetLong(rootAddr + ((long) base << 3)) != 0L
+                    || MemoryUtil.memGetLong(rootAddr + ((long) (base + 1) << 3)) != 0L
+                    || MemoryUtil.memGetLong(rootAddr + ((long) (base + 4) << 3)) != 0L
+                    || MemoryUtil.memGetLong(rootAddr + ((long) (base + 5) << 3)) != 0L) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public int getRefinedColCount() {
+        return refinedColCount;
+    }
+
+    /**
+     * Fills coarse section data ONLY into columns not yet refined from a finer LOD child,
+     * preventing partial child propagation from leaving empty 1-chunk sky strips.
+     */
+    public synchronized boolean fillCoarseColumns(int[] srcColors, long[] srcUvs) {
+        if (refinedColCount >= 256) {
+            return false;
+        }
+        if (refinedColCount == 0) {
+            fillFromArray(srcColors, srcUvs);
+            return true;
+        }
+        SectionScratch s = SCRATCH.get();
+        Arrays.fill(s.secUvs, 0L);
+        if (hasSubBoxes) Arrays.fill(s.secSubBoxes, 0);
+        if (hasBlockIds) Arrays.fill(s.secBlockIds, 0);
+        extractToScratchLocked(
+                s.secColors, s.secUvs,
+                hasSubBoxes ? s.secSubBoxes : null,
+                hasBlockIds ? s.secBlockIds : null
+        );
+
+        boolean anyChanged = false;
+        for (int z = 0; z < SIZE; z++) {
+            for (int x = 0; x < SIZE; x++) {
+                if (isColumnRefined(x, z)) {
+                    continue;
+                }
+                for (int y = 0; y < SIZE; y++) {
+                    int idx = index(x, y, z);
+                    int argb = srcColors[idx];
+                    long uv = argb != 0 ? srcUvs[idx] : 0L;
+                    if (s.secColors[idx] != argb || s.secUvs[idx] != uv
+                            || (hasSubBoxes && s.secSubBoxes[idx] != 0)
+                            || (hasBlockIds && s.secBlockIds[idx] != 0)) {
+                        s.secColors[idx] = argb;
+                        s.secUvs[idx] = uv;
+                        if (hasSubBoxes) s.secSubBoxes[idx] = 0;
+                        if (hasBlockIds) s.secBlockIds[idx] = 0;
+                        anyChanged = true;
+                    }
+                }
+            }
+        }
+        if (anyChanged) {
+            fillFromArray(
+                    s.secColors, s.secUvs,
+                    hasSubBoxes ? s.secSubBoxes : null,
+                    hasBlockIds ? s.secBlockIds : null
+            );
+        }
+        return anyChanged;
+    }
+
+    /**
+     * Fast bulk decode of this off-heap SVDAG section into caller scratch arrays (4096 elements).
+     */
+    public synchronized void extractToScratch(
+            int[] outColors,
+            long[] outUvs,
+            @Nullable int[] outSubBoxes,
+            @Nullable int[] outBlockIds
+    ) {
+        extractToScratchLocked(outColors, outUvs, outSubBoxes, outBlockIds);
+    }
+
+    /**
+     * Extracts a single 16x16 boundary face slice (only visits the 16 bricks touching that face).
+     * Face index matches LodGreedyMesher: 0:+X(x=0), 1:-X(x=15), 2:+Y(y=0), 3:-Y(y=15), 4:+Z(z=0), 5:-Z(z=15).
+     */
+    public synchronized void extractBoundarySlice(int face, int[] outPlane256) {
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            Arrays.fill(outPlane256, 0);
+            return;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            Arrays.fill(outPlane256, 0);
+            return;
+        }
+        int fixed = (face == 0 || face == 2 || face == 4) ? 0 : 15;
+        for (int v = 0; v < SIZE; v++) {
+            int rowBase = v * SIZE;
+            for (int u = 0; u < SIZE; u++) {
+                int x = switch (face) {
+                    case 0, 1 -> fixed;
+                    case 2, 3, 4, 5 -> u;
+                    default -> u;
+                };
+                int y = switch (face) {
+                    case 0, 1, 4, 5 -> v;
+                    case 2, 3 -> fixed;
+                    default -> v;
+                };
+                int z = switch (face) {
+                    case 0, 1 -> u;
+                    case 2, 3 -> v;
+                    case 4, 5 -> fixed;
+                    default -> 0;
+                };
+                long ref = MemoryUtil.memGetLong(rootAddr + ((long) brickIndex(x, y, z) << 3));
+                int val;
+                if (ref == 0L) {
+                    val = 0;
+                } else if (isUniformInline(ref)) {
+                    val = decodeUniformInlineColor(ref);
+                } else {
+                    val = pool.readVoxelColor(ref, localIndex(x, y, z));
+                }
+                outPlane256[rowBase + u] = val;
+            }
+        }
+    }
+
+    public synchronized void clear() {
+        releaseAllNativeLocked();
+        Arrays.fill(refinedCols, 0L);
+        refinedColCount = 0;
+        hasSubBoxes = false;
+        hasBlockIds = false;
+        curveModelQuads = null;
+        curveQuadsBySource = null;
+        nonEmptyCount = 0;
+        dirtyMesh = true;
+        dirtyDisk = true;
+    }
+
+    @Override
+    public synchronized void close() {
+        closed = true;
+        releaseAllNativeLocked();
+        nonEmptyCount = 0;
+        hasSubBoxes = false;
+        hasBlockIds = false;
+    }
+
+    public synchronized int[] exportColorsForDisk() {
+        int[] out = new int[VOLUME];
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return out;
+        }
+        SectionScratch s = SCRATCH.get();
+        extractToScratchLocked(out, s.secUvs, null, null);
+        return out;
+    }
+
+    public synchronized long[] exportUvsForDisk() {
+        long[] out = new long[VOLUME];
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return out;
+        }
+        SectionScratch s = SCRATCH.get();
+        extractToScratchLocked(s.secColors, out, null, null);
+        return out;
+    }
+
+    @Nullable
+    public synchronized int[] exportSubBoxesForDisk() {
+        if (!hasSubBoxes || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return null;
+        }
+        int[] out = new int[VOLUME];
+        SectionScratch s = SCRATCH.get();
+        extractToScratchLocked(s.secColors, s.secUvs, out, null);
+        return out;
+    }
+
+    @Nullable
+    public synchronized int[] exportBlockIdsForDisk() {
+        if (!hasBlockIds || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return null;
+        }
+        int[] out = new int[VOLUME];
+        SectionScratch s = SCRATCH.get();
+        extractToScratchLocked(s.secColors, s.secUvs, null, out);
+        return out;
+    }
+
+    public synchronized byte getOriginFlags() {
+        return originFlags;
+    }
+
+    public synchronized void setOriginFlags(byte originFlags) {
+        this.originFlags = originFlags;
+    }
+
+    public synchronized long getRevision() {
+        return revision;
+    }
+
+    public synchronized void setRevision(long revision) {
+        this.revision = revision;
+    }
+
+    public synchronized long incrementRevision() {
+        return ++this.revision;
+    }
+
+    public boolean isEmpty() {
+        return nonEmptyCount <= 0 && !hasCurveModelQuads();
+    }
+
+    public int getNonEmptyCount() {
+        return nonEmptyCount;
+    }
+
+    public boolean isDirtyMesh() {
+        return dirtyMesh;
+    }
+
+    public void clearDirtyMesh() {
+        this.dirtyMesh = false;
+    }
+
+    public void markDirtyMesh() {
+        this.dirtyMesh = true;
+    }
+
+    public boolean isDirtyDisk() {
+        return dirtyDisk;
+    }
+
+    public void clearDirtyDisk() {
+        this.dirtyDisk = false;
+    }
+
+    public void markDirtyDisk() {
+        this.dirtyDisk = true;
+    }
+
+    private long activeRootAddressLocked() {
+        if (closed || pool.isClosed() || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return 0L;
+        }
+        return pool.getArena().addressOf(rootHandle);
+    }
+
+    private void allocateRootLocked() {
+        if (closed || pool.isClosed()) {
+            return;
+        }
+        rootHandle = pool.getArena().alloc(ROOT_BYTES);
+        long addr = pool.getArena().addressOf(rootHandle);
+        if (addr == 0L) {
+            rootHandle = OffHeapSlabArena.NULL_HANDLE;
+            return;
+        }
+        MemoryUtil.memSet(addr, 0, ROOT_BYTES);
+    }
+
+    private void releaseAllNativeLocked() {
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return;
+        }
+        if (pool.isClosed()) {
+            rootHandle = OffHeapSlabArena.NULL_HANDLE;
+            return;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr != 0L) {
+            for (int b = 0; b < BRICK_COUNT; b++) {
+                long ref = MemoryUtil.memGetLong(rootAddr + ((long) b << 3));
+                if (OffHeapSlabArena.isValidHandle(ref)) {
+                    pool.release(ref);
+                }
+            }
+        }
+        pool.getArena().free(rootHandle);
+        rootHandle = OffHeapSlabArena.NULL_HANDLE;
+    }
+
+    private void unpackSingleBrick(
+            long ref,
+            int[] outColors,
+            long[] outUvs,
+            @Nullable int[] outSubBoxes,
+            @Nullable int[] outBlockIds
+    ) {
+        if (ref == 0L) {
+            Arrays.fill(outColors, 0);
+            Arrays.fill(outUvs, 0L);
+            if (outSubBoxes != null) Arrays.fill(outSubBoxes, 0);
+            if (outBlockIds != null) Arrays.fill(outBlockIds, 0);
+            return;
+        }
+        if (isUniformInline(ref)) {
+            Arrays.fill(outColors, decodeUniformInlineColor(ref));
+            Arrays.fill(outUvs, 0L);
+            if (outSubBoxes != null) Arrays.fill(outSubBoxes, 0);
+            if (outBlockIds != null) Arrays.fill(outBlockIds, 0);
+            return;
+        }
+        pool.unpackBrick64(ref, outColors, outUvs, outSubBoxes, outBlockIds);
+    }
+
+    private long encodeBrick(
+            int[] bColors,
+            long[] bUvs,
+            @Nullable int[] bSubs,
+            @Nullable int[] bBids
+    ) {
+        int c0 = bColors[0];
+        long uv0 = c0 != 0 ? bUvs[0] : 0L;
+        int sb0 = (c0 != 0 && bSubs != null) ? bSubs[0] : 0;
+        int bid0 = (c0 != 0 && bBids != null) ? bBids[0] : 0;
+
+        boolean uniform = true;
+        for (int i = 1; i < BRICK_VOLUME; i++) {
+            int ci = bColors[i];
+            if (ci != c0) {
+                uniform = false;
+                break;
+            }
+            if (ci != 0) {
+                long uvi = bUvs[i];
+                int sbi = bSubs != null ? bSubs[i] : 0;
+                int bidi = bBids != null ? bBids[i] : 0;
+                if (uvi != uv0 || sbi != sb0 || bidi != bid0) {
+                    uniform = false;
+                    break;
+                }
+            }
+        }
+        if (uniform) {
+            if (c0 == 0) {
+                return 0L;
+            }
+            if (uv0 == 0L && sb0 == 0 && bid0 == 0) {
+                return encodeUniformInline(c0);
+            }
+        }
+        return pool.acquire(bColors, bUvs, bSubs, bBids);
+    }
+
+    private void extractToScratchLocked(
+            int[] outColors,
+            long[] outUvs,
+            @Nullable int[] outSubBoxes,
+            @Nullable int[] outBlockIds
+    ) {
+        Arrays.fill(outColors, 0);
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+            return;
+        }
+        long rootAddr = pool.getArena().addressOf(rootHandle);
+        if (rootAddr == 0L) {
+            return;
+        }
+
+        for (int by = 0; by < BRICKS_PER_AXIS; by++) {
+            int wy0 = by << 2;
+            for (int bz = 0; bz < BRICKS_PER_AXIS; bz++) {
+                int wz0 = bz << 2;
+                for (int bx = 0; bx < BRICKS_PER_AXIS; bx++) {
+                    int wx0 = bx << 2;
+                    int bIdx = (by << 4) | (bz << 2) | bx;
+                    long ref = MemoryUtil.memGetLong(rootAddr + ((long) bIdx << 3));
+                    if (ref == 0L) {
+                        continue;
+                    }
+                    if (isUniformInline(ref)) {
+                        int c = decodeUniformInlineColor(ref);
+                        for (int ly = 0; ly < BRICK_SIZE; ly++) {
+                            int yBase = ((wy0 + ly) << 8) | wx0;
+                            for (int lz = 0; lz < BRICK_SIZE; lz++) {
+                                int row = yBase | ((wz0 + lz) << 4);
+                                for (int lx = 0; lx < BRICK_SIZE; lx++) {
+                                    int dst = row | lx;
+                                    outColors[dst] = c;
+                                    outUvs[dst] = 0L;
+                                    if (outSubBoxes != null) outSubBoxes[dst] = 0;
+                                    if (outBlockIds != null) outBlockIds[dst] = 0;
+                                }
+                            }
+                        }
+                    } else {
+                        pool.unpackBrickIntoSectionScratch(ref, wx0, wy0, wz0, outColors, outUvs, outSubBoxes, outBlockIds);
+                    }
+                }
+            }
+        }
+    }
+
+    private static final class SectionScratch {
+        final int[] brickColors = new int[BRICK_VOLUME];
+        final long[] brickUvs = new long[BRICK_VOLUME];
+        final int[] brickSubBoxes = new int[BRICK_VOLUME];
+        final int[] brickBlockIds = new int[BRICK_VOLUME];
+
+        final int[] secColors = new int[VOLUME];
+        final long[] secUvs = new long[VOLUME];
+        final int[] secSubBoxes = new int[VOLUME];
+        final int[] secBlockIds = new int[VOLUME];
+        final boolean[] opaqueMask = new boolean[VOLUME];
+    }
+}

@@ -1,0 +1,493 @@
+#version 430 core
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct SectionMeta {
+    ivec4 originAndScale;
+    uvec4 drawInfo;
+    uvec4 modelDrawInfo;
+};
+
+struct DrawArraysIndirectCommand {
+    uint count;
+    uint instanceCount;
+    uint first;
+    uint baseInstance;
+};
+
+struct DrawElementsIndirectCommand {
+    uint count;
+    uint instanceCount;
+    uint firstIndex;
+    int  baseVertex;
+    uint baseInstance;
+};
+
+layout(std430, binding = 0) readonly buffer SectionMetaBuffer {
+    SectionMeta sections[];
+};
+
+layout(std430, binding = 1) readonly buffer IndirectCommandBuffer {
+    DrawArraysIndirectCommand commands[];
+};
+
+layout(std430, binding = 2) readonly buffer DrawCounterBuffer {
+    uint drawCount;
+    uint dispatchX;
+    uint dispatchY;
+    uint dispatchZ;
+};
+
+layout(std430, binding = 3) readonly buffer QuadBuffer {
+    uvec4 quads[];
+};
+
+layout(std430, binding = 4) readonly buffer SubBoxBuffer {
+    uint subBoxes[];
+};
+
+layout(std430, binding = 5) writeonly buffer OpaqueVertexBuffer {
+    uint opaqueVerts[];
+};
+
+layout(std430, binding = 6) writeonly buffer WaterVertexBuffer {
+    uint waterVerts[];
+};
+
+layout(std430, binding = 7) buffer IrisDrawBuffer {
+    uint opaqueQuads;
+    uint waterQuads;
+    uint pad0;
+    uint pad1;
+    DrawElementsIndirectCommand opaqueCmd;
+    DrawElementsIndirectCommand waterCmd;
+};
+
+uniform vec3 u_CameraPos;
+uniform ivec3 u_DhRenderOrigin;
+uniform uint u_MaxOpaqueQuads;
+uniform uint u_MaxWaterQuads;
+uniform int u_Finalize;
+uniform float u_SeaLevel;
+uniform sampler2D u_BlockAtlas;
+uniform int u_SunShadowEnabled;
+uniform sampler2D u_SunShadowNear;
+uniform sampler2D u_SunShadowFar;
+uniform vec2 u_ShadowNearOrigin;
+uniform vec2 u_ShadowFarOrigin;
+uniform float u_ShadowNearSpan;
+uniform float u_ShadowFarSpan;
+
+float sampleSunVisibility(vec3 worldPos) {
+    if (u_SunShadowEnabled == 0) {
+        return 1.0;
+    }
+    vec2 sh = vec2(1.0, -2048.0);
+    vec2 nearUv = (worldPos.xz - u_ShadowNearOrigin) / u_ShadowNearSpan;
+    if (nearUv.x >= 0.02 && nearUv.x <= 0.98 && nearUv.y >= 0.02 && nearUv.y <= 0.98) {
+        vec2 sNear = textureLod(u_SunShadowNear, nearUv, 0.0).rg;
+        vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
+        if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
+            float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
+            float blend = smoothstep(0.02, 0.08, edge);
+            vec2 sFar = textureLod(u_SunShadowFar, farUv, 0.0).rg;
+            sh = mix(sFar, sNear, blend);
+        } else {
+            sh = sNear;
+        }
+    } else {
+        vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
+        if (farUv.x >= 0.005 && farUv.x <= 0.995 && farUv.y >= 0.005 && farUv.y <= 0.995) {
+            sh = textureLod(u_SunShadowFar, farUv, 0.0).rg;
+        }
+    }
+    if (sh.g <= -1500.0) {
+        return 1.0;
+    }
+    float sunOcc = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
+    float inShadowCone = 1.0 - smoothstep(sh.g - 1.5, sh.g + 5.0, worldPos.y);
+    return mix(1.0, sunOcc, inShadowCone);
+}
+
+uint applyDhSunShadowColor(uint inColor, vec3 shadeTint) {
+    float r = clamp((float(inColor & 0xFFu) / 255.0) * shadeTint.r, 0.0, 1.0);
+    float g = clamp((float((inColor >> 8u) & 0xFFu) / 255.0) * shadeTint.g, 0.0, 1.0);
+    float b = clamp((float((inColor >> 16u) & 0xFFu) / 255.0) * shadeTint.b, 0.0, 1.0);
+    uint a = inColor & 0xFF000000u;
+    return uint(round(r * 255.0)) | (uint(round(g * 255.0)) << 8u) | (uint(round(b * 255.0)) << 16u) | a;
+}
+
+uint dhLightMeta(uint baseAtten, uint blockLight, float sunVis) {
+    uint atten = min(15u, baseAtten + uint(round((1.0 - sunVis) * 7.0)));
+    uint skyLight = max(1u, 15u - atten);
+    return ((blockLight & 0xFu) << 4u) | (skyLight & 0xFu);
+}
+
+const int POS_MAP[4] = int[4](0, 1, 2, 3);
+const int NEG_MAP[4] = int[4](0, 3, 2, 1);
+
+float dhFaceShade(uint face) {
+    if (face == 2u) return 1.00;
+    if (face == 3u) return 0.85;
+    if (face == 4u || face == 5u) return 0.95;
+    return 0.91;
+}
+
+uint dhNormalIndex(uint face) {
+    if (face == 0u) return 5u; // +X
+    if (face == 1u) return 4u; // -X
+    if (face == 2u) return 1u; // +Y
+    if (face == 3u) return 0u; // -Y
+    if (face == 4u) return 3u; // +Z
+    if (face == 5u) return 2u; // -Z
+    return 1u;                 // +Y for cross plants
+}
+
+uint inferDhMaterialId(bool isWater, bool isLava, bool isEmissive, bool isFoliageCutout, vec3 rgb) {
+    if (isWater) {
+        return 12u; // DH_BLOCK_WATER
+    }
+    if (isLava) {
+        return 6u; // DH_BLOCK_LAVA
+    }
+    if (isEmissive) {
+        return 15u; // DH_BLOCK_ILLUMINATED
+    }
+    if (isFoliageCutout) {
+        return (rgb.g > rgb.r * 1.03 && rgb.g > rgb.b * 1.08) ? 1u : 13u; // LEAVES / GRASS
+    }
+    if (rgb.r > 0.82 && rgb.g > 0.82 && rgb.b > 0.85) {
+        return 8u; // DH_BLOCK_SNOW
+    }
+    if (rgb.r > 0.72 && rgb.g > 0.65 && rgb.b < 0.56) {
+        return 9u; // DH_BLOCK_SAND
+    }
+    if (rgb.g > rgb.r * 1.06 && rgb.g > rgb.b * 1.15) {
+        return 13u; // DH_BLOCK_GRASS
+    }
+    return 2u; // DH_BLOCK_STONE
+}
+
+void writeDhVertex(
+    bool isWater,
+    uint vertIdx,
+    vec3 worldPos,
+    uint meta,
+    uint packedColor,
+    uint dhMatId,
+    uint normIdx
+) {
+    uvec3 vp = uvec3(max(ivec3(0), ivec3(round(worldPos)) - u_DhRenderOrigin));
+    uint base = vertIdx * 7u;
+    if (isWater) {
+        waterVerts[base + 0u] = vp.x;
+        waterVerts[base + 1u] = vp.y;
+        waterVerts[base + 2u] = vp.z;
+        waterVerts[base + 3u] = meta;
+        waterVerts[base + 4u] = packedColor;
+        waterVerts[base + 5u] = dhMatId;
+        waterVerts[base + 6u] = normIdx;
+    } else {
+        opaqueVerts[base + 0u] = vp.x;
+        opaqueVerts[base + 1u] = vp.y;
+        opaqueVerts[base + 2u] = vp.z;
+        opaqueVerts[base + 3u] = meta;
+        opaqueVerts[base + 4u] = packedColor;
+        opaqueVerts[base + 5u] = dhMatId;
+        opaqueVerts[base + 6u] = normIdx;
+    }
+}
+
+uint allocOutputQuad(bool isWater) {
+    if (isWater) {
+        uint idx = atomicAdd(waterQuads, 1u);
+        return (idx < u_MaxWaterQuads) ? idx : 0xFFFFFFFFu;
+    }
+    uint idx = atomicAdd(opaqueQuads, 1u);
+    return (idx < u_MaxOpaqueQuads) ? idx : 0xFFFFFFFFu;
+}
+
+uint allocOutputQuads(bool isWater, uint count) {
+    if (count == 0u) {
+        return 0xFFFFFFFFu;
+    }
+    if (isWater) {
+        uint idx = atomicAdd(waterQuads, count);
+        return (idx + count <= u_MaxWaterQuads) ? idx : 0xFFFFFFFFu;
+    }
+    uint idx = atomicAdd(opaqueQuads, count);
+    return (idx + count <= u_MaxOpaqueQuads) ? idx : 0xFFFFFFFFu;
+}
+
+vec3 standardCornerLocalPos(
+    uint face, float qx, float qy, float qz,
+    float u, float v, float h, float boxHeight
+) {
+    float localY;
+    if (face == 2u) {
+        localY = qy + boxHeight;
+    } else if (face == 3u) {
+        localY = qy;
+    } else {
+        localY = qy + v * boxHeight;
+    }
+    if (face == 0u) return vec3(qx + 1.0, localY, qz + u);
+    if (face == 1u) return vec3(qx,       localY, qz + u);
+    if (face == 2u) return vec3(qx + u,   localY, qz + v);
+    if (face == 3u) return vec3(qx + u,   localY, qz + v);
+    if (face == 4u) return vec3(qx + u,   localY, qz + 1.0);
+    return                 vec3(qx + u,   localY, qz);
+}
+
+void main() {
+    if (u_Finalize != 0) {
+        if (gl_GlobalInvocationID.x == 0u) {
+            uint oq = min(opaqueQuads, u_MaxOpaqueQuads);
+            uint wq = min(waterQuads, u_MaxWaterQuads);
+            opaqueCmd.count = oq * 6u;
+            opaqueCmd.instanceCount = 1u;
+            opaqueCmd.firstIndex = 0u;
+            opaqueCmd.baseVertex = 0;
+            opaqueCmd.baseInstance = 0u;
+
+            waterCmd.count = wq * 6u;
+            waterCmd.instanceCount = 1u;
+            waterCmd.firstIndex = 0u;
+            waterCmd.baseVertex = 0;
+            waterCmd.baseInstance = 0u;
+        }
+        return;
+    }
+
+    uint cmdIdx = gl_WorkGroupID.x;
+    if (cmdIdx >= drawCount) {
+        return;
+    }
+
+    DrawArraysIndirectCommand cmd = commands[cmdIdx];
+    uint quadCount = cmd.count / 6u;
+    uint firstQuad = cmd.first / 6u;
+    SectionMeta sec = sections[cmd.baseInstance];
+    float scaleXZ = float(sec.originAndScale.w & 0xFF);
+    float scaleY = float((sec.originAndScale.w >> 8) & 0xFF);
+    vec3 secOrigin = vec3(sec.originAndScale.xyz);
+    bool isLod0 = (sec.originAndScale.w & 0xFF) == 1 && ((sec.originAndScale.w >> 8) & 0xFF) == 1;
+
+    for (uint q = gl_LocalInvocationID.x; q < quadCount; q += 64u) {
+        uint quadIdx = firstQuad + q;
+        uvec4 quad = quads[quadIdx];
+        uint word0 = quad.x;
+        uint color = quad.y;
+        uint alphaByte = (color >> 24u) & 0xFFu;
+        bool isWater = (alphaByte == 0xFAu);
+        bool isLava = (alphaByte == 0xFCu);
+        bool isEmissive = isLava || (alphaByte == 0xFDu) || ((alphaByte >= 0xD9u) && (alphaByte <= 0xDCu));
+        bool isLitNeighbor = (alphaByte >= 0xE1u && alphaByte <= 0xEFu);
+        uint blockLight = isEmissive ? 15u : (isLitNeighbor ? (alphaByte & 0xFu) : 0u);
+
+        float qx = float(word0 & 0xFu);
+        float qy = float((word0 >> 4u) & 0xFu);
+        float qz = float((word0 >> 8u) & 0xFu);
+        int iw = int(((word0 >> 12u) & 0xFu) + 1u);
+        int ih = int(((word0 >> 16u) & 0xFu) + 1u);
+        float w = float(iw);
+        float h = float(ih);
+        uint face = (word0 >> 20u) & 0x7u;
+        uint shape = (word0 >> 26u) & 0x3u;
+        uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
+        uint skyLight = max(1u, (skyAtten >= 14u) ? 1u : (15u - skyAtten)) & 0xFu;
+        uint baseMeta = ((blockLight & 0xFu) << 4u) | skyLight;
+
+        vec2 atlasMin = vec2(float(quad.z & 0xFFFFu), float(quad.z >> 16u)) / 65535.0;
+        vec2 atlasSize = vec2(float(quad.w & 0xFFFFu), float(quad.w >> 16u)) / 65535.0;
+        vec2 midTex = atlasMin + 0.5 * atlasSize;
+
+        vec3 tintRgb = vec3(
+                float((color >> 16u) & 0xFFu) / 255.0,
+                float((color >> 8u)  & 0xFFu) / 255.0,
+                float(color          & 0xFFu) / 255.0
+        );
+        float shade = (isEmissive || face >= 6u) ? 0.98 : dhFaceShade(face);
+        uint aByteOut = isWater ? 175u : 255u;
+        uint normIdx = dhNormalIndex(face);
+
+        bool isCutoutFoliage = false;
+        vec3 texAvg = vec3(1.0);
+        if (!isWater && !isLava && shape == 0u && atlasSize.x > 0.0 && atlasSize.y > 0.0) {
+            vec4 m3 = textureLod(u_BlockAtlas, midTex, 3.0);
+            if (m3.a < 0.96) {
+                isCutoutFoliage = true;
+                vec3 opaqueSum = vec3(0.0);
+                float opaqueWeight = 0.0;
+                const vec2 SAMPLES[4] = vec2[4](
+                    vec2(0.25, 0.25),
+                    vec2(0.75, 0.25),
+                    vec2(0.25, 0.75),
+                    vec2(0.75, 0.75)
+                );
+                for (int si = 0; si < 4; si++) {
+                    vec4 s0 = textureLod(u_BlockAtlas, atlasMin + SAMPLES[si] * atlasSize, 0.0);
+                    if (s0.a >= 0.35) {
+                        opaqueSum += s0.rgb * s0.a;
+                        opaqueWeight += s0.a;
+                    }
+                }
+                texAvg = (opaqueWeight > 0.001) ? (opaqueSum / opaqueWeight) : m3.rgb;
+            } else {
+                texAvg = m3.rgb;
+            }
+        } else if (isWater && atlasSize.x > 0.0 && atlasSize.y > 0.0) {
+            texAvg = textureLod(u_BlockAtlas, midTex, 3.0).rgb;
+        }
+
+        vec3 rgb = clamp(tintRgb * texAvg * shade, 0.0, 1.0);
+        if (!isWater && !isEmissive && blockLight == 0u && skyAtten >= 10u) {
+            float caveDark = smoothstep(9.0, 14.0, float(skyAtten));
+            rgb *= mix(vec3(1.0), vec3(0.88, 0.90, 0.96), caveDark);
+        }
+        uint dhMatId = inferDhMaterialId(isWater, isLava, isEmissive, isCutoutFoliage || face >= 6u, rgb);
+        uint packedColor = uint(round(rgb.r * 255.0))
+                         | (uint(round(rgb.g * 255.0)) << 8u)
+                         | (uint(round(rgb.b * 255.0)) << 16u)
+                         | (aByteOut << 24u);
+
+        if (face >= 6u) {
+            // DH shaders render solid vertex-colored quads without sampling u_BlockAtlas,
+            // so skip cross-quad foliage/flowers instead of emitting untextured flat planes.
+            continue;
+        } else if (shape == 3u) {
+            uint outQuad = allocOutputQuad(isWater);
+            if (outQuad == 0xFFFFFFFFu) continue;
+            uint sb = subBoxes[quadIdx];
+            float bx0 = float(sb & 0xFu) / 16.0;
+            float bx1 = float(((sb >> 4u) & 0xFu) + 1u) / 16.0;
+            float by0 = float((sb >> 8u) & 0xFu) / 16.0;
+            float by1 = float(((sb >> 12u) & 0xFu) + 1u) / 16.0;
+            float bz0 = float((sb >> 16u) & 0xFu) / 16.0;
+            float bz1 = float(((sb >> 20u) & 0xFu) + 1u) / 16.0;
+            bool usePos = (face == 0u || face == 2u || face == 5u);
+            for (int vtx = 0; vtx < 4; vtx++) {
+                int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
+                float fu = (c == 2 || c == 3) ? 1.0 : 0.0;
+                float fv = (c == 1 || c == 2) ? 1.0 : 0.0;
+                float sx = mix(bx0, bx1, fu);
+                float syPos = mix(by0, by1, fv);
+                float szPos = mix(bz0, bz1, fu);
+                float szTop = mix(bz0, bz1, fv);
+                vec3 localPos;
+                if (face == 0u)      localPos = vec3(qx + bx1, qy + syPos, qz + szPos);
+                else if (face == 1u) localPos = vec3(qx + bx0, qy + syPos, qz + szPos);
+                else if (face == 2u) localPos = vec3(qx + sx,  qy + by1,   qz + szTop);
+                else if (face == 3u) localPos = vec3(qx + sx,  qy + by0,   qz + szTop);
+                else if (face == 4u) localPos = vec3(qx + sx,  qy + syPos, qz + bz1);
+                else                 localPos = vec3(qx + sx,  qy + syPos, qz + bz0);
+                vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
+                uint subAtten = 15u - (baseMeta & 0xFu);
+                float sunVis = (!isWater && !isEmissive && subAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
+                uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(packedColor, mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis)) : packedColor;
+                uint vMeta = (sunVis < 0.995) ? dhLightMeta(subAtten, blockLight, sunVis) : baseMeta;
+                writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
+            }
+        } else {
+            bool usePos = (face == 0u || face == 2u || face == 5u);
+            float boxHeight = 1.0;
+
+            if (isLod0 && (iw > 1 || ih > 1)) {
+                uint batchBase = allocOutputQuads(isWater, uint(iw * ih));
+                if (batchBase == 0xFFFFFFFFu) continue;
+                uint localQ = 0u;
+                for (int ty = 0; ty < ih; ty++) {
+                    for (int tx = 0; tx < iw; tx++) {
+                        uint outQuad = batchBase + localQ++;
+                        vec3 tPos = floor(secOrigin + vec3(qx + float(tx), qy + float(ty), qz));
+                        vec3 hp = fract(tPos * vec3(0.1031, 0.1030, 0.0973));
+                        hp += dot(hp, hp.yxz + 33.33);
+                        float gVal = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.07;
+                        uint tilePackedColor = uint(round(clamp(rgb.r * gVal, 0.0, 1.0) * 255.0))
+                                             | (uint(round(clamp(rgb.g * gVal, 0.0, 1.0) * 255.0)) << 8u)
+                                             | (uint(round(clamp(rgb.b * gVal, 0.0, 1.0) * 255.0)) << 16u)
+                                             | (aByteOut << 24u);
+                        for (int vtx = 0; vtx < 4; vtx++) {
+                            int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
+                            float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
+                            float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
+                            vec3 localPos = standardCornerLocalPos(
+                                    face, qx, qy, qz, float(tx) + cu, float(ty) + cv, h, boxHeight);
+                            vec3 worldPos = secOrigin + localPos;
+                            float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
+                            uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(tilePackedColor, mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis)) : tilePackedColor;
+                            uint vMeta = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
+                            writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
+                        }
+                    }
+                }
+            } else if (isLod0) {
+                uint outQuad = allocOutputQuad(isWater);
+                if (outQuad == 0xFFFFFFFFu) continue;
+                vec3 tPos = floor(secOrigin + vec3(qx, qy, qz));
+                vec3 hp = fract(tPos * vec3(0.1031, 0.1030, 0.0973));
+                hp += dot(hp, hp.yxz + 33.33);
+                float gVal = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.07;
+                uint quadColorOut = uint(round(clamp(rgb.r * gVal, 0.0, 1.0) * 255.0))
+                                  | (uint(round(clamp(rgb.g * gVal, 0.0, 1.0) * 255.0)) << 8u)
+                                  | (uint(round(clamp(rgb.b * gVal, 0.0, 1.0) * 255.0)) << 16u)
+                                  | (aByteOut << 24u);
+                for (int vtx = 0; vtx < 4; vtx++) {
+                    int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
+                    float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
+                    float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
+                    vec3 localPos = standardCornerLocalPos(face, qx, qy, qz, cu * w, cv * h, h, boxHeight);
+                    vec3 worldPos = secOrigin + localPos;
+                    float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
+                    uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(quadColorOut, mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis)) : quadColorOut;
+                    uint vMeta = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
+                    writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
+                }
+            } else {
+                int subW = 1;
+                int subH = 1;
+                if (!isWater && scaleXZ <= 8.5) {
+                    subW = min(iw, 2);
+                    subH = min(ih, 2);
+                } else if (isWater && face == 2u && scaleXZ <= 2.5 && (iw >= 8 || ih >= 8)) {
+                    subW = (iw >= 8) ? 2 : 1;
+                    subH = (ih >= 8) ? 2 : 1;
+                }
+                float stepU = w / float(subW);
+                float stepV = h / float(subH);
+                uint batchBase = allocOutputQuads(isWater, uint(subW * subH));
+                if (batchBase == 0xFFFFFFFFu) continue;
+                uint localQ = 0u;
+                for (int tx = 0; tx < subW; tx++) {
+                    for (int ty = 0; ty < subH; ty++) {
+                        uint outQuad = batchBase + localQ++;
+                        float grainFactor = 1.0;
+                        if (!isWater) {
+                            vec3 gPos = floor((secOrigin + vec3(qx + float(tx) * stepU, qy + float(ty) * stepV, qz) * scaleXZ) / max(2.0, scaleXZ));
+                            vec3 hp = fract(gPos * vec3(0.1031, 0.1030, 0.0973));
+                            hp += dot(hp, hp.yxz + 33.33);
+                            grainFactor = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.065;
+                        }
+                        uint qColor = uint(round(clamp(rgb.r * grainFactor, 0.0, 1.0) * 255.0))
+                                    | (uint(round(clamp(rgb.g * grainFactor, 0.0, 1.0) * 255.0)) << 8u)
+                                    | (uint(round(clamp(rgb.b * grainFactor, 0.0, 1.0) * 255.0)) << 16u)
+                                    | (aByteOut << 24u);
+                        for (int vtx = 0; vtx < 4; vtx++) {
+                            int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
+                            float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
+                            float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
+                            vec3 localPos = standardCornerLocalPos(
+                                    face, qx, qy, qz, (float(tx) + cu) * stepU, (float(ty) + cv) * stepV, h, boxHeight);
+                            vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
+                            float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
+                            uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(qColor, mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis)) : qColor;
+                            uint vMeta = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
+                            writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
