@@ -2,18 +2,11 @@
   "required": true,
   "minVersion": "0.8",
   "package": "dev.seedgenlod.mixin",
-  "plugin": "dev.seedgenlod.mixin.SeedgenMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
-    "JigsawPlacementPlacerMixin"
-  ],
   "client": [
-    "FogRendererMixin",
-    "ClientLevelBlockUpdateMixin",
-    "GameRendererDepthMixin"
+    "ClientLevelBlockUpdateMixin"
   ],
   "injectors": {
     "defaultRequire": 1
   }
 }
-

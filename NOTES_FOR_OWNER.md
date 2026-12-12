@@ -27,7 +27,7 @@
 - **Статус:** не проверено.
 
 ### Запуск мода после переноса миксинов
-- **Класс:** `compat/iris/mixin/*`, `compat/dh/mixin/*`, `compat/railways/mixin/*`, конфиги `seedgenlod.{iris,dh,railways}.mixins.json`, `mixin/SeedgenMixinPlugin`.
+- **Класс:** `compat/iris/mixin/*` (+`IrisMixinPlugin`), `compat/dh/mixin/*` (+`DhMixinPlugin`), `compat/railways/mixin/*`, `render/mixin/*`, `worldgen/mixin/*`, конфиги `seedgenlod.{iris,dh,railways,render,worldgen}.mixins.json`. Старый общий `SeedgenMixinPlugin` удалён — если плагин не подхватится, будет `ClassNotFoundException` в логе на старте.
 - **Наблюдение:** сборка и тесты проходят, но применение миксинов проверяется только при запуске игры.
 - **Проверить в игре:** запуск (а) без Iris, (б) с Iris + шейдерпак, (в) с Iris + Sodium, (г) с настоящим Distant Horizons, (д) с Railways Untold. Искать в логе `Mixin apply failed`, `InvalidMixinException`.
 - **Статус:** не проверено.
@@ -46,3 +46,4 @@
 
 ### Резервная копия `seedgen-lod-src-backup-20261212/`
 - Лежит рядом с проектом (вне репозитория). После нескольких успешных запусков игры можно удалить.
+

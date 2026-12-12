@@ -1,4 +1,4 @@
-package dev.seedgenlod.mixin;
+package dev.seedgenlod.render.mixin;
 
 import com.mojang.blaze3d.shaders.FogShape;
 import com.mojang.blaze3d.systems.RenderSystem;

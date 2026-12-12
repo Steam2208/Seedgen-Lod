@@ -2,7 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "dev.seedgenlod.compat.iris.mixin",
-  "plugin": "dev.seedgenlod.mixin.SeedgenMixinPlugin",
+  "plugin": "dev.seedgenlod.compat.iris.mixin.IrisMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "client": [
     "IrisCameraUniformsMixin",
@@ -10,9 +10,7 @@
     "IrisCommonUniformsMixin",
     "IrisSamplersPipelineMixin",
     "IrisCompositeRendererMixin",
-    "IrisSamplersMixin",
-    "IrisStandardMacrosMixin",
-    "IrisShadowRendererMixin"
+    "IrisSamplersMixin"
   ],
   "injectors": {
     "defaultRequire": 1

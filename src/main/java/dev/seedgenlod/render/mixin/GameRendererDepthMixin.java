@@ -1,4 +1,4 @@
-package dev.seedgenlod.mixin;
+package dev.seedgenlod.render.mixin;
 
 import dev.seedgenlod.compat.iris.IrisLodRenderer;
 import net.minecraft.client.renderer.GameRenderer;

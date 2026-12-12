@@ -1,4 +1,4 @@
-package dev.seedgenlod.mixin;
+package dev.seedgenlod.worldgen.mixin;
 
 import dev.seedgenlod.structure.BoxOctree;
 import dev.seedgenlod.structure.TemplatePoolDeduplicator;

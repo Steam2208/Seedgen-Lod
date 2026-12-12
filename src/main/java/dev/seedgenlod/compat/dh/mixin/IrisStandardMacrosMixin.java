@@ -1,4 +1,4 @@
-package dev.seedgenlod.compat.iris.mixin;
+package dev.seedgenlod.compat.dh.mixin;
 
 import com.google.common.collect.ImmutableList;
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;

@@ -2,7 +2,6 @@
   "required": true,
   "minVersion": "0.8",
   "package": "dev.seedgenlod.compat.railways.mixin",
-  "plugin": "dev.seedgenlod.mixin.SeedgenMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "ServerLevelBlockUpdateMixin"
