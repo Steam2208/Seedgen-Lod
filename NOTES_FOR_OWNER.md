@@ -28,7 +28,7 @@
 
 ### Запуск мода после переноса миксинов
 - **Класс:** `compat/iris/mixin/*` (+`IrisMixinPlugin`), `compat/dh/mixin/*` (+`DhMixinPlugin`), `compat/railways/mixin/*`, `render/mixin/*`, `worldgen/mixin/*`, конфиги `seedgenlod.{iris,dh,railways,render,worldgen}.mixins.json`. Старый общий `SeedgenMixinPlugin` удалён — если плагин не подхватится, будет `ClassNotFoundException` в логе на старте.
-- **Наблюдение:** сборка и тесты проходят, но применение миксинов проверяется только при запуске игры.
+- **Наблюдение:** сборка и тесты проходят; применение миксинов проверено владельцем при запуске (jar `e598e5a`) — поведение прежнее. Остаются непроверенными конфигурации без Iris / с настоящим DH, если они не тестировались.
 - **Проверить в игре:** запуск (а) без Iris, (б) с Iris + шейдерпак, (в) с Iris + Sodium, (г) с настоящим Distant Horizons, (д) с Railways Untold. Искать в логе `Mixin apply failed`, `InvalidMixinException`.
 - **Статус:** не проверено.
 

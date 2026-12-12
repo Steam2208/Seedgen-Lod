@@ -61,7 +61,7 @@ client/      events, commands, ui, config
 
 ## Шаги
 
-### Фаза A. Переносы без изменения логики
+### Фаза A. Переносы без изменения логики (шаги 1–8 проверены в игре владельцем 2026-12-12: поведение не изменилось, jar с коммита `e598e5a`)
 - [x] **1. Шейдеры по подпапкам** — `f96fad3`
 - [x] **2. DH в `compat/dh/`** — `b9d2780`
 - [x] **3. Iris в `compat/iris/`** (выполнено; конфиги миксинов разделены на `seedgenlod.{iris,dh}.mixins.json`; эти же файлы использовать для шага 7): `IrisCompat`, `IrisSodiumShadowPatcher`, `IrisLodRenderer`, 9 `Iris*Mixin` (→ `compat/iris/mixin`). Обновить `seedgenlod.mixins.json` (`package` и список) или `SeedgenMixinPlugin`. DH-миксины (`IrisDHCompat*`) → `compat/dh/mixin`.
@@ -72,7 +72,7 @@ client/      events, commands, ui, config
 - [x] **8. Пакет `visual/`** — `visual/` (`BlockVisualResolver`, `BlockColorResolver`, `BakedQuadTemplate`, `BlockPalette`, `BiomeColorMap`, `BlockShapeKind`) и `visual/client` (клиентские `BakedModelQuadCache`, `ClientVisualBake`). В `bake/` остались `BakedCacheStorage`, `BakedFingerprint`, `BakedTemplate`, `FeatureSandboxBaker`, `NoiseGraphCompiler`, `WorldBakeManager`.
 
 ### Фаза B. Разрезание крупных файлов и контракты
-- [ ] **9. Рендер-пайплайны**: ввести `FrameContext` (иммутабельный) и `LodRenderPipeline` (`VanillaPipeline`, `IrisGbufferPipeline`, `DhCompatPipeline`) + `PipelineSelector`. Тени — `ShadowPipeline` с выходом `ShadowResources`. Убрать статические флаги кадра (`setUniversalGbufferActiveThisFrame`, `updateFrameState`). Резать `IrisLodRenderer` (78 КБ) и `LodRenderer` (54 КБ), выделить Hi-Z/cull в `render/common`.
+- [ ] **9. Рендер-пайплайны** (крупный шаг; делить на подшаги 9a–9e, каждый с проверкой в игре: 9a — замер/карта зависимостей `LodRenderer`↔`IrisLodRenderer`↔тени↔DH без правок кода; 9b — `FrameContext` вместо статических флагов; 9c — вынос `ShadowPipeline`/`ShadowResources`; 9d — `LodRenderPipeline` + `PipelineSelector`; 9e — разрезание `IrisLodRenderer`/`LodRenderer`): ввести `FrameContext` (иммутабельный) и `LodRenderPipeline` (`VanillaPipeline`, `IrisGbufferPipeline`, `DhCompatPipeline`) + `PipelineSelector`. Тени — `ShadowPipeline` с выходом `ShadowResources`. Убрать статические флаги кадра (`setUniversalGbufferActiveThisFrame`, `updateFrameState`). Резать `IrisLodRenderer` (78 КБ) и `LodRenderer` (54 КБ), выделить Hi-Z/cull в `render/common`.
 - [ ] **10. Разрезать god-классы данных и генерации**: `LodWorldPyramid` (116 КБ), `AutonomousWorldGenEngine` (133 КБ), `SeedTerrainGenerator` (56 КБ), `LodRegionStorage` (44 КБ), `NoiseGraphCompiler` (68 КБ).
 - [ ] **11. Клиент**: разрезать `SeedgenLodClient` на `events`, `commands`, `ui`; `Config`/`ServerConfig` → `core` или `client/config`.
 - [ ] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
