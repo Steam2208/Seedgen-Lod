@@ -1,0 +1,86 @@
+# План реструктуризации (источник правды для всех агентов)
+
+Цель: каждая подсистема живёт в своём пакете/файлах. Правка теней, лодов, одного мода или UI не должна требовать правок в других областях.
+Это отдельный документ от `PLAN.md` (тот про фичи и алгоритмы). Правила работы: `GEMINI.md`.
+
+## Как работать по этому плану
+1. Бери **первый незавершённый шаг** по порядку. Не перескакивай: шаги зависят друг от друга.
+2. Перед правкой прочитай файл, посмотри `git log --oneline -- <файл>` и `git blame` нужного участка.
+3. Перенос файлов = `git mv` + смена `package`/`import`, **без изменения логики**, отдельным коммитом. Разрезание файлов — отдельными коммитами.
+4. После шага: `./gradlew compileJava compileTestJava test --offline`, затем коммит `refactor(<область>): ...` и `git push`.
+5. Отметь шаг здесь (`[x]`, хеш коммита) и коммить это вместе с шагом. Не начинай шаг, если он уже отмечен или над ним работает другой агент (пометь `[~]` и своё имя в начале работы).
+6. Если шаг оказался шире, чем описан, не расширяй его молча: допиши подшаги сюда.
+
+## Целевая структура пакетов (`dev.seedgenlod`)
+```
+core/        Mod, Config, ServerConfig, memory/
+worldgen/    terrain, trees, structures, decoration, scheduling  (объединённые seedgen/ + worldgen/)
+bake/        noise, features, cache
+visual/      palette, colors, quad templates, model quad cache  (из lod/, bake/, client/bake/)
+lod/         quadtree, section, storage, pyramid, gaze
+render/
+  common/    gpu arena, cull, hiz, mesher, profiler, shader program
+  vanilla/   LOD без шейдерпака
+  shadow/    clipmap + ShadowResources
+compat/
+  api/       ModCompat, FrameContext
+  iris/      reflection, shader patcher, render, mixin
+  dh/        bridge, shader program, mixin
+  create/  railways/  reterraforged/
+client/      events, commands, ui, config
+```
+Ресурсы шейдеров: `assets/seedgenlod/shaders/{common,vanilla,iris,dh,shadow}/`.
+
+## Таблица состояния
+
+Легенда: ✅ готово · 🟡 почти (нужна подпапка / мелкая чистка) · 🔴 переделать
+
+| Область | Сейчас | Статус | Шаг |
+|---|---|---|---|
+| Память (off-heap) | `memory/` | ✅ | — |
+| Структуры (геометрия) | `structure/` | ✅ | — |
+| Seed-хранилище | `seedgen/SeedStorage` | ✅ | войдёт в шаг 4 |
+| Точка входа | `SeedgenLodMod` | ✅ | — |
+| Шейдеры (ресурсы) | `shaders/{common,vanilla,iris,dh,shadow}` | ✅ | шаг 1 |
+| Compat: Distant Horizons | `compat/dh/` | 🟡 пакет готов, внутри смешаны макросы/шейдеры/тени, связь с `render` | шаги 2, 6, 9 |
+| Compat: Iris | `compat/IrisCompat`, `render/IrisSodiumShadowPatcher`, `render/IrisLodRenderer`, 9 `mixin/Iris*` | 🔴 | шаги 3, 9 |
+| Compat: Create / Railways / ReTerraForged | `compat/*Compat` | 🟡 | шаг 5 |
+| Compat: общие | `CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` | 🟡 | шаг 5 |
+| Mixin-ы | `mixin/` плоско | 🔴 | шаги 3, 5, 7 |
+| Построение мира | `seedgen/` + `worldgen/` | 🔴 | шаги 4, 10 |
+| Bake | `bake/` + `client/bake/` | 🟡 | шаг 8 |
+| Визуал блоков | `lod/Block*`, `bake/BlockPalette`, `client/bake/*` | 🔴 | шаг 8 |
+| LOD данные | `lod/` | 🟡 | шаг 10 |
+| Рендер без шейдеров | `render/LodRenderer` | 🔴 | шаги 6, 9 |
+| Рендер с шейдерами (Iris) | `render/IrisLodRenderer` | 🔴 | шаги 3, 9 |
+| Общие GPU-части | `render/Lod{GpuArena,GpuProfiler,GreedyMesher,MeshWorker,ShaderProgram}` | 🟡 | шаг 6 |
+| Тени | `render/TerrainSunShadowClipmap` + вызовы в 5 файлах | 🔴 | шаг 9 |
+| UI / команды / события | `client/SeedgenLodClient`, `Config`, `ServerConfig` | 🔴 | шаг 11 |
+| Тесты | `SeedVerificationTest` (209 КБ) | 🔴 | шаг 12 |
+| Документация | `ARCHITECTURE_REFERENCE.md` устарел | 🟡 | шаг 13 |
+
+## Шаги
+
+### Фаза A. Переносы без изменения логики
+- [x] **1. Шейдеры по подпапкам** — `f96fad3`
+- [x] **2. DH в `compat/dh/`** — `b9d2780`
+- [ ] **3. Iris в `compat/iris/`**: `IrisCompat`, `IrisSodiumShadowPatcher`, `IrisLodRenderer`, 9 `Iris*Mixin` (→ `compat/iris/mixin`). Обновить `seedgenlod.mixins.json` (`package` и список) или `SeedgenMixinPlugin`. DH-миксины (`IrisDHCompat*`) → `compat/dh/mixin`.
+- [ ] **4. Слить `seedgen/` и `worldgen/`** в `worldgen/` с подпапками `terrain`, `trees`, `structures`, `decoration`, `scheduling`. `SeedStorage`, `SeedgenManager` → `worldgen/scheduling` (или `core`).
+- [ ] **5. Остальные compat по подпапкам**: `compat/create`, `compat/railways`, `compat/reterraforged`, `compat/common` (`CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` — сначала выяснить, чьи они). Миксины `Jigsaw*`, `*BlockUpdate*` → `worldgen/mixin` и `lod/mixin`; `FogRendererMixin`, `GameRendererDepthMixin` → `render/mixin`.
+- [ ] **6. Рендер на `render/common`, `render/vanilla`, `render/shadow`**: `LodGpuArena`, `LodGpuProfiler`, `LodGreedyMesher`, `LodMeshWorker`, `LodShaderProgram` → `common`; `LodRenderer` → `vanilla`; `TerrainSunShadowClipmap` → `shadow`. Убрать зависимость `compat.dh → render.LodRenderer` (вынести `extendProjectionDepth` в `render/common`).
+- [ ] **7. Миксины-конфиги**: при необходимости разделить `seedgenlod.mixins.json` по подсистемам.
+- [ ] **8. Пакет `visual/`**: `BlockVisualResolver`, `BlockColorResolver`, `BakedQuadTemplate`, `BlockPalette`, `BiomeColorMap`, `BlockShapeKind`, `BakedModelQuadCache`, `ClientVisualBake`. В `bake/` остаётся только то, что относится к запеканию мира/шума.
+
+### Фаза B. Разрезание крупных файлов и контракты
+- [ ] **9. Рендер-пайплайны**: ввести `FrameContext` (иммутабельный) и `LodRenderPipeline` (`VanillaPipeline`, `IrisGbufferPipeline`, `DhCompatPipeline`) + `PipelineSelector`. Тени — `ShadowPipeline` с выходом `ShadowResources`. Убрать статические флаги кадра (`setUniversalGbufferActiveThisFrame`, `updateFrameState`). Резать `IrisLodRenderer` (78 КБ) и `LodRenderer` (54 КБ), выделить Hi-Z/cull в `render/common`.
+- [ ] **10. Разрезать god-классы данных и генерации**: `LodWorldPyramid` (116 КБ), `AutonomousWorldGenEngine` (133 КБ), `SeedTerrainGenerator` (56 КБ), `LodRegionStorage` (44 КБ), `NoiseGraphCompiler` (68 КБ).
+- [ ] **11. Клиент**: разрезать `SeedgenLodClient` на `events`, `commands`, `ui`; `Config`/`ServerConfig` → `core` или `client/config`.
+- [ ] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
+- [ ] **13. Compat-слой**: интерфейс `ModCompat`, общий reflection-слой (`MethodHandle`, единое логирование), разрезать `IrisCompat` (reflection / texture access / shadow bridge / TAA) и DH-мост (макросы / шейдеры / тени).
+- [ ] **14. Документация**: заменить `ARCHITECTURE_REFERENCE.md` схемой текущих пайплайнов; обновить таблицу выше.
+
+## Правила, чтобы не путаться
+- Новая логика кладётся **сразу** в целевой пакет из схемы выше, даже если соседние файлы ещё не перенесены.
+- Не создавай зависимости: `compat/<mod>` → `render/common` разрешено; `render/common` → `compat/*` запрещено; `lod` и `worldgen` не знают про `render` и `compat`.
+- Не клади в один файл код двух мод-совместимостей или двух стадий рендера.
+- Открытые вопросы: `LICENSE` локально отличается от GitHub (решает владелец репозитория).
