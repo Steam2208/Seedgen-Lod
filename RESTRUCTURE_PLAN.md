@@ -81,8 +81,7 @@ client/      events, commands, ui, config
 
 ## Ловушки при переносах
 - `SeedVerificationTest` читает исходники по путям вида `src/main/java/dev/seedgenlod/.../X.java` (поиск: `Files.readString(Path.of(`). После переноса файла обновляй эти пути, иначе упадут тесты.
-- Ресурсы/конфиги (`*.mixins.json`, 
-eoforge.mods.toml`) ссылаются на пакеты текстом: проверяй их `grep` по старому имени пакета.
+- Ресурсы/конфиги (`*.mixins.json`, `neoforge.mods.toml`) ссылаются на пакеты текстом: проверяй их `grep` по старому имени пакета.
 - Перед коммитом всегда: `./gradlew compileJava compileTestJava test --offline`.
 
 ## Правила, чтобы не путаться
