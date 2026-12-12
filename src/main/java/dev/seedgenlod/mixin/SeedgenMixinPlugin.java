@@ -1,5 +1,16 @@
 package dev.seedgenlod.mixin;
 
+import dev.seedgenlod.compat.dh.mixin.IrisDHCompatInternalMixin;
+import dev.seedgenlod.compat.dh.mixin.IrisDHCompatMixin;
+import dev.seedgenlod.compat.iris.mixin.IrisCameraUniformsMixin;
+import dev.seedgenlod.compat.iris.mixin.IrisCommonUniformsMixin;
+import dev.seedgenlod.compat.iris.mixin.IrisCompositeRendererMixin;
+import dev.seedgenlod.compat.iris.mixin.IrisSamplersMixin;
+import dev.seedgenlod.compat.iris.mixin.IrisSamplersPipelineMixin;
+import dev.seedgenlod.compat.iris.mixin.IrisShadowRendererMixin;
+import dev.seedgenlod.compat.iris.mixin.IrisSodiumProgramsMixin;
+import dev.seedgenlod.compat.iris.mixin.IrisStandardMacrosMixin;
+
 import net.neoforged.fml.loading.FMLLoader;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;

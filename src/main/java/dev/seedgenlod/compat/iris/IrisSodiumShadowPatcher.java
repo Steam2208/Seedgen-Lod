@@ -1,4 +1,6 @@
-package dev.seedgenlod.render;
+package dev.seedgenlod.compat.iris;
+
+import dev.seedgenlod.render.TerrainSunShadowClipmap;
 
 import dev.seedgenlod.SeedgenLodMod;
 import org.joml.Vector2f;
@@ -696,7 +698,7 @@ public final class IrisSodiumShadowPatcher {
         farOrigin.set(farOrigX, farOrigZ);
         nearSpan = nearSpn;
         farSpan = farSpn;
-        taaRenderScale = Math.max(0.25f, dev.seedgenlod.compat.IrisCompat.getActiveTaaRenderScale());
+        taaRenderScale = Math.max(0.25f, dev.seedgenlod.compat.iris.IrisCompat.getActiveTaaRenderScale());
         caveFactor = Math.max(0.0f, Math.min(1.0f, caveSuppressFactor));
     }
 

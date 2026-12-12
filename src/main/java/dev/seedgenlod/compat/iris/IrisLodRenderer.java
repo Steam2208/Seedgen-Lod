@@ -1,4 +1,10 @@
-package dev.seedgenlod.render;
+package dev.seedgenlod.compat.iris;
+
+import dev.seedgenlod.render.LodGpuArena;
+import dev.seedgenlod.render.LodGpuProfiler;
+import dev.seedgenlod.render.LodRenderer;
+import dev.seedgenlod.render.LodShaderProgram;
+import dev.seedgenlod.render.TerrainSunShadowClipmap;
 
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
 
@@ -8,7 +14,7 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.compat.IrisCompat;
+import dev.seedgenlod.compat.iris.IrisCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.world.inventory.InventoryMenu;

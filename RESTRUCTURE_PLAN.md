@@ -43,7 +43,7 @@ client/      events, commands, ui, config
 | Точка входа | `SeedgenLodMod` | ✅ | — |
 | Шейдеры (ресурсы) | `shaders/{common,vanilla,iris,dh,shadow}` | ✅ | шаг 1 |
 | Compat: Distant Horizons | `compat/dh/` | 🟡 пакет готов, внутри смешаны макросы/шейдеры/тени, связь с `render` | шаги 2, 6, 9 |
-| Compat: Iris | `compat/IrisCompat`, `render/IrisSodiumShadowPatcher`, `render/IrisLodRenderer`, 9 `mixin/Iris*` | 🔴 | шаги 3, 9 |
+| Compat: Iris | `compat/iris/` (+ `iris/mixin`), пакет готов, внутри смешано (reflection/TAA/shadow/render) | 🟡 | шаги 9, 13 |
 | Compat: Create / Railways / ReTerraForged | `compat/*Compat` | 🟡 | шаг 5 |
 | Compat: общие | `CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` | 🟡 | шаг 5 |
 | Mixin-ы | `mixin/` плоско | 🔴 | шаги 3, 5, 7 |
@@ -64,7 +64,7 @@ client/      events, commands, ui, config
 ### Фаза A. Переносы без изменения логики
 - [x] **1. Шейдеры по подпапкам** — `f96fad3`
 - [x] **2. DH в `compat/dh/`** — `b9d2780`
-- [ ] **3. Iris в `compat/iris/`**: `IrisCompat`, `IrisSodiumShadowPatcher`, `IrisLodRenderer`, 9 `Iris*Mixin` (→ `compat/iris/mixin`). Обновить `seedgenlod.mixins.json` (`package` и список) или `SeedgenMixinPlugin`. DH-миксины (`IrisDHCompat*`) → `compat/dh/mixin`.
+- [x] **3. Iris в `compat/iris/`** (выполнено; конфиги миксинов разделены на `seedgenlod.{iris,dh}.mixins.json`; эти же файлы использовать для шага 7): `IrisCompat`, `IrisSodiumShadowPatcher`, `IrisLodRenderer`, 9 `Iris*Mixin` (→ `compat/iris/mixin`). Обновить `seedgenlod.mixins.json` (`package` и список) или `SeedgenMixinPlugin`. DH-миксины (`IrisDHCompat*`) → `compat/dh/mixin`.
 - [ ] **4. Слить `seedgen/` и `worldgen/`** в `worldgen/` с подпапками `terrain`, `trees`, `structures`, `decoration`, `scheduling`. `SeedStorage`, `SeedgenManager` → `worldgen/scheduling` (или `core`).
 - [ ] **5. Остальные compat по подпапкам**: `compat/create`, `compat/railways`, `compat/reterraforged`, `compat/common` (`CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` — сначала выяснить, чьи они). Миксины `Jigsaw*`, `*BlockUpdate*` → `worldgen/mixin` и `lod/mixin`; `FogRendererMixin`, `GameRendererDepthMixin` → `render/mixin`.
 - [ ] **6. Рендер на `render/common`, `render/vanilla`, `render/shadow`**: `LodGpuArena`, `LodGpuProfiler`, `LodGreedyMesher`, `LodMeshWorker`, `LodShaderProgram` → `common`; `LodRenderer` → `vanilla`; `TerrainSunShadowClipmap` → `shadow`. Убрать зависимость `compat.dh → render.LodRenderer` (вынести `extendProjectionDepth` в `render/common`).
@@ -84,3 +84,4 @@ client/      events, commands, ui, config
 - Не создавай зависимости: `compat/<mod>` → `render/common` разрешено; `render/common` → `compat/*` запрещено; `lod` и `worldgen` не знают про `render` и `compat`.
 - Не клади в один файл код двух мод-совместимостей или двух стадий рендера.
 - Открытые вопросы: `LICENSE` локально отличается от GitHub (решает владелец репозитория).
+

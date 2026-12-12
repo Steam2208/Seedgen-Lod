@@ -53,6 +53,12 @@ Clean-room GPU-driven LOD renderer with client/server seed-based terrain generat
 [[mixins]]
 config="${mod_id}.mixins.json"
 
+[[mixins]]
+config="${mod_id}.iris.mixins.json"
+
+[[mixins]]
+config="${mod_id}.dh.mixins.json"
+
 # The [[accessTransformers]] block allows you to declare where your AT file is.
 # If this block is omitted, a fallback attempt will be made to load an AT from META-INF/accesstransformer.cfg
 [[accessTransformers]]

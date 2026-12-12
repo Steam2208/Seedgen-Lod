@@ -1,6 +1,6 @@
-package dev.seedgenlod.mixin;
+package dev.seedgenlod.compat.iris.mixin;
 
-import dev.seedgenlod.render.IrisSodiumShadowPatcher;
+import dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Unique;

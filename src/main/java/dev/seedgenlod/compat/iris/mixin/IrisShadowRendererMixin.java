@@ -1,4 +1,4 @@
-package dev.seedgenlod.mixin;
+package dev.seedgenlod.compat.iris.mixin;
 
 import dev.seedgenlod.render.LodRenderer;
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;

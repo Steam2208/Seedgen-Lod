@@ -3,7 +3,7 @@ package dev.seedgenlod.render;
 import com.mojang.math.Axis;
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.compat.IrisCompat;
+import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.client.multiplayer.ClientLevel;

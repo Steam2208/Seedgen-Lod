@@ -11,17 +11,7 @@
   "client": [
     "FogRendererMixin",
     "ClientLevelBlockUpdateMixin",
-    "GameRendererDepthMixin",
-    "IrisCameraUniformsMixin",
-    "IrisSodiumProgramsMixin",
-    "IrisCommonUniformsMixin",
-    "IrisSamplersPipelineMixin",
-    "IrisCompositeRendererMixin",
-    "IrisSamplersMixin",
-    "IrisDHCompatMixin",
-    "IrisDHCompatInternalMixin",
-    "IrisStandardMacrosMixin",
-    "IrisShadowRendererMixin"
+    "GameRendererDepthMixin"
   ],
   "injectors": {
     "defaultRequire": 1

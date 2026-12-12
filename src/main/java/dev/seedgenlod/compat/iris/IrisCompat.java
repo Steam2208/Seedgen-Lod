@@ -1,8 +1,8 @@
-package dev.seedgenlod.compat;
+package dev.seedgenlod.compat.iris;
 
 import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.render.IrisSodiumShadowPatcher;
+import dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.world.level.block.Blocks;

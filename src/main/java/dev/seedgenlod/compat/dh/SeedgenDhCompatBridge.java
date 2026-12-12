@@ -5,7 +5,7 @@ import dev.seedgenlod.render.LodShaderProgram;
 
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.compat.IrisCompat;
+import dev.seedgenlod.compat.iris.IrisCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.fml.loading.FMLLoader;

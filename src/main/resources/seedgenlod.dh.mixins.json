@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.seedgenlod.compat.dh.mixin",
+  "plugin": "dev.seedgenlod.mixin.SeedgenMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "IrisDHCompatMixin",
+    "IrisDHCompatInternalMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

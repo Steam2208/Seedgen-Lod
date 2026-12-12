@@ -1,12 +1,15 @@
 package dev.seedgenlod.render;
 
+import dev.seedgenlod.compat.iris.IrisLodRenderer;
+import dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher;
+
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.compat.IrisCompat;
+import dev.seedgenlod.compat.iris.IrisCompat;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;

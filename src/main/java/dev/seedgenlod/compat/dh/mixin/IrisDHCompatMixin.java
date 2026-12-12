@@ -1,4 +1,4 @@
-package dev.seedgenlod.mixin;
+package dev.seedgenlod.compat.dh.mixin;
 
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
 import org.joml.Matrix4f;
