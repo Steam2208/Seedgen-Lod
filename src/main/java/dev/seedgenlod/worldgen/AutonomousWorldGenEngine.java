@@ -1,5 +1,10 @@
 package dev.seedgenlod.worldgen;
 
+import dev.seedgenlod.worldgen.context.VoxelRegionContext;
+import dev.seedgenlod.worldgen.context.ZeroLockPrng;
+import dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer;
+import dev.seedgenlod.worldgen.trees.ExactSeedTreePlacer;
+
 import dev.seedgenlod.Config;
 import dev.seedgenlod.bake.BakedCacheStorage;
 import dev.seedgenlod.bake.BakedTemplate;
@@ -9,7 +14,7 @@ import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.compat.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
-import dev.seedgenlod.seedgen.RegionWorldGenLevel;
+import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.registries.BuiltInRegistries;

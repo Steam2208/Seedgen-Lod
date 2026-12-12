@@ -1,4 +1,6 @@
-package dev.seedgenlod.seedgen;
+package dev.seedgenlod.worldgen.terrain;
+
+import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
@@ -82,9 +84,9 @@ import dev.seedgenlod.compat.ReTerraForgedCompat;
 import dev.seedgenlod.compat.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.ExactSeedStructurePlacer;
-import dev.seedgenlod.worldgen.ExactSeedTreePlacer;
-import dev.seedgenlod.worldgen.LodTerrainProvider;
+import dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer;
+import dev.seedgenlod.worldgen.trees.ExactSeedTreePlacer;
+import dev.seedgenlod.worldgen.terrain.LodTerrainProvider;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.ticks.ProtoChunkTicks;

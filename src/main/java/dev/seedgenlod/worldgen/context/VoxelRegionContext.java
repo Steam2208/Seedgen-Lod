@@ -1,10 +1,10 @@
-package dev.seedgenlod.worldgen;
+package dev.seedgenlod.worldgen.context;
 
 import dev.seedgenlod.bake.BiomeColorMap;
 import dev.seedgenlod.bake.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.lod.LodSection;
-import dev.seedgenlod.seedgen.RegionWorldGenLevel;
+import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;

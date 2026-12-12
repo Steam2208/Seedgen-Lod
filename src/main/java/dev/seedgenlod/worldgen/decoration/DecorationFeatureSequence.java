@@ -1,8 +1,8 @@
-package dev.seedgenlod.worldgen;
+package dev.seedgenlod.worldgen.decoration;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.seedgen.RegionWorldGenLevel;
+import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectArraySet;
 import net.minecraft.core.BlockPos;

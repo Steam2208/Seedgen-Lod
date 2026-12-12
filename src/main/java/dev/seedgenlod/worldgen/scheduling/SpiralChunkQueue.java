@@ -1,4 +1,4 @@
-package dev.seedgenlod.seedgen;
+package dev.seedgenlod.worldgen.scheduling;
 
 import dev.seedgenlod.Config;
 import dev.seedgenlod.lod.LodWorldPyramid;

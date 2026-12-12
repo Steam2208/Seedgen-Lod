@@ -1,8 +1,8 @@
 package dev.seedgenlod.bake;
 
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.seedgen.SeedTerrainGenerator;
-import dev.seedgenlod.worldgen.LodTerrainProvider;
+import dev.seedgenlod.worldgen.terrain.SeedTerrainGenerator;
+import dev.seedgenlod.worldgen.terrain.LodTerrainProvider;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;

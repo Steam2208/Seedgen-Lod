@@ -1,4 +1,4 @@
-package dev.seedgenlod.worldgen;
+package dev.seedgenlod.worldgen.terrain;
 
 import net.minecraft.world.level.chunk.ChunkGenerator;
 

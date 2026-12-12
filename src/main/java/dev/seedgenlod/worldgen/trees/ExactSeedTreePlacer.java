@@ -1,4 +1,7 @@
-package dev.seedgenlod.worldgen;
+package dev.seedgenlod.worldgen.trees;
+
+import dev.seedgenlod.worldgen.context.VoxelRegionContext;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.BiomeColorMap;
@@ -6,7 +9,7 @@ import dev.seedgenlod.bake.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.compat.CompatFlags;
 import dev.seedgenlod.compat.StreamsReflowingRunner;
-import dev.seedgenlod.seedgen.RegionWorldGenLevel;
+import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.core.BlockPos;
@@ -30,7 +33,7 @@ import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.StructureManager;
-import dev.seedgenlod.seedgen.SeedTerrainGenerator;
+import dev.seedgenlod.worldgen.terrain.SeedTerrainGenerator;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.levelgen.GenerationStep;

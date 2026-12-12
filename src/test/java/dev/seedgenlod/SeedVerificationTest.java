@@ -27,8 +27,8 @@ import dev.seedgenlod.render.LodRenderer;
 import dev.seedgenlod.structure.BoxOctree;
 import dev.seedgenlod.structure.TemplatePoolDeduplicator;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.DecorationFeatureSequence;
-import dev.seedgenlod.worldgen.ZeroLockPrng;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
+import dev.seedgenlod.worldgen.context.ZeroLockPrng;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
@@ -1223,7 +1223,7 @@ final class SeedVerificationTest {
 
     @Test
     void spiralQueueForceEnqueuePriorityHealsKnownMissingColumns() {
-        dev.seedgenlod.seedgen.SpiralChunkQueue queue = new dev.seedgenlod.seedgen.SpiralChunkQueue();
+        dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
         queue.reset(0, 0, Integer.MAX_VALUE);
         long targetTask = LodWorldPyramid.packKey(0, 5, 0, -3);
         queue.markCompleted(net.minecraft.world.level.ChunkPos.asLong(5, -3));
@@ -1264,7 +1264,7 @@ final class SeedVerificationTest {
 
     @Test
     void spiralQueueRefinesApproachedRingsWithoutResettingOuterProgress() {
-        dev.seedgenlod.seedgen.SpiralChunkQueue queue = new dev.seedgenlod.seedgen.SpiralChunkQueue();
+        dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
         queue.reset(0, 0, 256);
 
         // Drain initial batches so queue advances into outer rings
@@ -1367,8 +1367,8 @@ final class SeedVerificationTest {
                         int scale = 1 << k;
                         int minSx = Math.floorDiv(ringMinX, 16 * scale);
                         int maxSx = Math.floorDiv(ringMaxX - 1, 16 * scale);
-                        int minC = dev.seedgenlod.seedgen.SpiralChunkQueue.getRingMinChunks(k);
-                        int maxC = dev.seedgenlod.seedgen.SpiralChunkQueue.getRingMaxChunks(k);
+                        int minC = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMinChunks(k);
+                        int maxC = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMaxChunks(k);
                         for (int sx = minSx; sx <= maxSx; sx++) {
                             int origX = sx * 16 * scale;
                             boolean drawnAtK = origX >= ringMinX && origX < ringMaxX
@@ -1390,7 +1390,7 @@ final class SeedVerificationTest {
 
     @Test
     void spiralQueuePreservesProgressAcrossFrequentSmallMoves() {
-        var queue = new dev.seedgenlod.seedgen.SpiralChunkQueue();
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
         queue.reset(0, 0, 256);
         long[] batch = new long[128];
         int initialKnown = queue.getKnownCount();
@@ -1553,7 +1553,7 @@ final class SeedVerificationTest {
 
         // All spiral rings must cover down to distance 0 so flying away leaves zero inner donut holes
         for (int k = 0; k <= LodWorldPyramid.MAX_LOD_LEVEL; k++) {
-            assertEquals(0, dev.seedgenlod.seedgen.SpiralChunkQueue.getRingMinChunks(k),
+            assertEquals(0, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMinChunks(k),
                     "Ring " + k + " must have minChunks=0 to prevent behind-player donut gaps");
         }
         pyramid.close();
@@ -2021,7 +2021,7 @@ final class SeedVerificationTest {
 
     @Test
     void demandQueueAndSafeGpuConfirmedEviction() {
-        var queue = new dev.seedgenlod.seedgen.SpiralChunkQueue();
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
         queue.reset(0, 0, 256);
         long[] init = new long[16];
         queue.pollBatch(init, 16);
@@ -2125,9 +2125,9 @@ final class SeedVerificationTest {
                         false, 72, "minecraft:plains", 63, 72, 72));
 
         // Structure footprint XZ intersection test
-        var box = new dev.seedgenlod.worldgen.ExactSeedStructurePlacer.MacroStructureBox(
+        var box = new dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.MacroStructureBox(
                 16, 64, 32, 31, 74, 47,
-                dev.seedgenlod.worldgen.ExactSeedStructurePlacer.MacroKind.BUILDING);
+                dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.MacroKind.BUILDING);
         assertEquals(true, box.intersectsXZ(24, 40, 31, 47));
         assertEquals(false, box.intersectsXZ(32, 40, 47, 55));
         assertEquals(false, box.intersectsXZ(16, 48, 31, 63));
@@ -2278,7 +2278,7 @@ final class SeedVerificationTest {
 
     @Test
     void stage8SpiralQueueMinAltitudeLodSuppressesLowRings() {
-        var queue = new dev.seedgenlod.seedgen.SpiralChunkQueue();
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
         queue.reset(0, 0, 256);
         queue.setMinAltitudeLod(2);
         assertEquals(2, queue.getMinAltitudeLod());
@@ -2464,7 +2464,7 @@ final class SeedVerificationTest {
             assertEquals(LodWorldPyramid.packKey(2, 0, 0, 0), found.get(0), "Coarsest LOD2 must precede LOD0");
             assertEquals(LodWorldPyramid.packKey(0, 2, 0, 0), found.get(1));
 
-            dev.seedgenlod.seedgen.SpiralChunkQueue queue = new dev.seedgenlod.seedgen.SpiralChunkQueue();
+            dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
             queue.reset(0, 0, 64);
             long demandRoot = LodWorldPyramid.packKey(7, 0, 0, 0);
             assertEquals(true, queue.enqueueDemandPriority(demandRoot));
@@ -2541,7 +2541,7 @@ final class SeedVerificationTest {
         assertEquals(false, qt.getNode(0, 68, 12).isCutDrawSelf(),
                 "Outer monitor frustum >900m must NOT trigger LOD0 draws");
 
-        dev.seedgenlod.seedgen.SpiralChunkQueue queue = new dev.seedgenlod.seedgen.SpiralChunkQueue();
+        dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
         queue.reset(0, 0, 128);
         queue.setSpyglassPriorityMode(true);
         long demandNode = LodWorldPyramid.packKey(0, 68, 0, 1);
@@ -2557,7 +2557,7 @@ final class SeedVerificationTest {
         int grassId = 17;
         int dirtId = 19;
         int plainsId = 3;
-        dev.seedgenlod.worldgen.LodTerrainProvider custom = new dev.seedgenlod.worldgen.LodTerrainProvider() {
+        dev.seedgenlod.worldgen.terrain.LodTerrainProvider custom = new dev.seedgenlod.worldgen.terrain.LodTerrainProvider() {
             @Override public String id() { return "test:terrano_mock"; }
             @Override public Tier tier() { return Tier.CUSTOM; }
             @Override public boolean supports(net.minecraft.world.level.chunk.ChunkGenerator generator) { return false; }
@@ -2579,9 +2579,9 @@ final class SeedVerificationTest {
             }
         };
 
-        dev.seedgenlod.worldgen.LodTerrainProvider.registerCustomProvider(custom);
+        dev.seedgenlod.worldgen.terrain.LodTerrainProvider.registerCustomProvider(custom);
         try {
-            assertEquals(true, dev.seedgenlod.worldgen.LodTerrainProvider.getCustomProviders().contains(custom));
+            assertEquals(true, dev.seedgenlod.worldgen.terrain.LodTerrainProvider.getCustomProviders().contains(custom));
             var eval = dev.seedgenlod.bake.NoiseGraphCompiler.compileForProvider(
                     custom, null, null, null, -64, 319, 63, 1, 2
             );
@@ -2595,7 +2595,7 @@ final class SeedVerificationTest {
             assertEquals(dirtId, session.surfaceSession().sampleBlockId(1, 80, 1, 3, 0, -1));
             assertEquals(plainsId, eval.sampleBiomeId(1, 82, 1));
         } finally {
-            assertEquals(true, dev.seedgenlod.worldgen.LodTerrainProvider.unregisterCustomProvider(custom));
+            assertEquals(true, dev.seedgenlod.worldgen.terrain.LodTerrainProvider.unregisterCustomProvider(custom));
         }
     }
 
@@ -2605,19 +2605,19 @@ final class SeedVerificationTest {
         java.util.Arrays.fill(surfaceYs, 70);
 
         // Underground write below surfaceY - 2 (e.g. cave/ore) -> must be filtered out
-        assertEquals(true, dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterDecorationWrite(
+        assertEquals(true, dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterDecorationWrite(
                 2, 50, 2, 0, 0, 0, 0, true, true, false, surfaceYs));
         // Tiny surface plant (!blocksMotion && fluidEmpty && !leaves) -> must be filtered out
-        assertEquals(true, dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterDecorationWrite(
+        assertEquals(true, dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterDecorationWrite(
                 2, 71, 2, 0, 0, 0, 0, false, true, false, surfaceYs));
         // Tree log (blocksMotion) above surfaceY - 2 -> kept
-        assertEquals(false, dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterDecorationWrite(
+        assertEquals(false, dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterDecorationWrite(
                 2, 72, 2, 0, 0, 0, 0, true, true, false, surfaceYs));
         // Tree canopy leaves (!blocksMotion, isLeaves == true) -> kept
-        assertEquals(false, dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterDecorationWrite(
+        assertEquals(false, dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterDecorationWrite(
                 2, 75, 2, 0, 0, 0, 0, false, true, true, surfaceYs));
         // Neighboring chunk leaf canopy overhang -> kept
-        assertEquals(false, dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterDecorationWrite(
+        assertEquals(false, dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterDecorationWrite(
                 2, 74, 2, 1, 0, 0, 0, false, true, true, surfaceYs));
     }
 
@@ -2837,16 +2837,16 @@ final class SeedVerificationTest {
         long farBehind = LodWorldPyramid.packKey(0, 0, 0, 16);     // 16 chunks behind north look
         long farAhead = LodWorldPyramid.packKey(0, 0, 0, -16);     // 16 chunks ahead of north look
 
-        assertEquals(true, dev.seedgenlod.seedgen.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
+        assertEquals(true, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
                 safetyBehind, 0, 0, 0.0f, -1.0f, 6.0f, 0.10f),
                 "<=96m behind-camera chunks must stay in the 360-degree safety ring");
-        assertEquals(false, dev.seedgenlod.seedgen.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
+        assertEquals(false, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
                 farBehind, 0, 0, 0.0f, -1.0f, 6.0f, 0.10f),
                 "Chunks >96m strictly behind camera must defer out of the front view cone");
-        assertEquals(true, dev.seedgenlod.seedgen.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
+        assertEquals(true, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
                 farAhead, 0, 0, 0.0f, -1.0f, 6.0f, 0.10f));
 
-        var q = new dev.seedgenlod.seedgen.SpiralChunkQueue();
+        var q = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
         q.reset(0, 0, 24);
         q.setViewConeEnabled(true);
         q.setLookDirection(0.0f, -1.0f);
@@ -3254,12 +3254,12 @@ final class SeedVerificationTest {
                     "Universal Iris terrain must drop deep cave skyLight to 1 and attenuate cave brightness");
         }
 
-        String seedTerrainSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/seedgen/SeedTerrainGenerator.java"));
+        String seedTerrainSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/worldgen/terrain/SeedTerrainGenerator.java"));
         assertEquals(true, seedTerrainSrc.contains("generateCarvedChunk(ChunkPos pos)")
                         && seedTerrainSrc.contains("chunkGenerator.applyCarvers("),
                 "Custom ChunkGenerators must run applyCarvers so underground caves carve instead of leaving 16x16 solid pillars");
 
-        String seedManagerSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/seedgen/SeedgenManager.java"));
+        String seedManagerSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/worldgen/scheduling/SeedgenManager.java"));
         assertEquals(true, seedManagerSrc.contains("generator.generateCarvedChunkWithOverhangs(chunkPos)"),
                 "Underground cave upgrade must use decorated carved chunk path with overhangs");
     }
@@ -3444,7 +3444,7 @@ final class SeedVerificationTest {
         }
 
         // 8) Underground LOD0 must run cave decoration steps & LOD1-3 must bind KarstFormations
-        String terrainSrc2 = Files.readString(Path.of("src/main/java/dev/seedgenlod/seedgen/SeedTerrainGenerator.java"));
+        String terrainSrc2 = Files.readString(Path.of("src/main/java/dev/seedgenlod/worldgen/terrain/SeedTerrainGenerator.java"));
         assertEquals(true, terrainSrc2.contains("generateCarvedChunkWithOverhangs")
                 && terrainSrc2.contains("UNDERGROUND_DECORATION")
                 && compilerSrc.contains("getDeclaredMethod(\"formations\")"),
@@ -3615,16 +3615,16 @@ final class SeedVerificationTest {
     void decorationFilterAndCoarseTreeCoveragePreserveFeatures() {
         int[] surfaceYs = new int[256];
         Arrays.fill(surfaceYs, 80);
-        assertFalse(dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterFeatureWrite(
+        assertFalse(dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterFeatureWrite(
                         4, 81, 4, 0, 0, 0, 0, false, true, false, false, surfaceYs),
                 "Non-occluding flowers/grass/vines/glow_lichen must not be filtered out of decoration writes");
-        assertFalse(dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterFeatureWrite(
+        assertFalse(dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterFeatureWrite(
                         4, 76, 4, 0, 0, 0, 0, true, true, false, false, surfaceYs),
                 "Slope boulders/roots down to sy-5 must remain writable");
-        assertEquals(true, dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterFeatureWrite(
+        assertEquals(true, dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterFeatureWrite(
                         4, 40, 4, 0, 0, 0, 0, true, true, false, false, surfaceYs),
                 "Buried stone writes deep below sy-5 on solid rock should still be skipped");
-        assertFalse(dev.seedgenlod.seedgen.RegionWorldGenLevel.shouldFilterFeatureWrite(
+        assertFalse(dev.seedgenlod.worldgen.context.RegionWorldGenLevel.shouldFilterFeatureWrite(
                         4, 40, 4, 0, 0, 0, 0, true, true, false, true, surfaceYs),
                 "Cave features writing into air spaces below sy-5 must remain writable");
 
@@ -3771,7 +3771,7 @@ final class SeedVerificationTest {
     @Test
     void structureCoarseFilterAndDeepFillFloorAreConsistent() throws Exception {
         assertEquals(42, LodRegionStorage.FORMAT_VERSION);
-        var skipMethod = dev.seedgenlod.worldgen.ExactSeedStructurePlacer.class
+        var skipMethod = dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.class
                 .getDeclaredMethod("shouldSkipCoarsePoolPiece", String.class);
         skipMethod.setAccessible(true);
         assertEquals(true, skipMethod.invoke(null, "single[ctov:village/plains/streets/straight_01]"));

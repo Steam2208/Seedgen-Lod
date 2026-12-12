@@ -1,4 +1,6 @@
-package dev.seedgenlod.seedgen;
+package dev.seedgenlod.worldgen.scheduling;
+
+import dev.seedgenlod.worldgen.terrain.SeedTerrainGenerator;
 
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
@@ -11,8 +13,8 @@ import dev.seedgenlod.compat.RailwayCompat;
 import dev.seedgenlod.compat.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.ExactSeedStructurePlacer;
-import dev.seedgenlod.worldgen.ExactSeedTreePlacer;
+import dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer;
+import dev.seedgenlod.worldgen.trees.ExactSeedTreePlacer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.server.IntegratedServer;

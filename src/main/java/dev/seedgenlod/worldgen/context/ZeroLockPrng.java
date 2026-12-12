@@ -1,4 +1,4 @@
-package dev.seedgenlod.worldgen;
+package dev.seedgenlod.worldgen.context;
 
 /**
  * Pure primitive deterministic PRNG (SplitMix64 / Xoroshiro-inspired mixing) for zero-lock

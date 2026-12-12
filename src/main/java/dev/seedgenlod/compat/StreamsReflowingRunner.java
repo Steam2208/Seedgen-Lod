@@ -2,8 +2,8 @@ package dev.seedgenlod.compat;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.seedgen.RegionWorldGenLevel;
-import dev.seedgenlod.worldgen.DecorationFeatureSequence;
+import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;

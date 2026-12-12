@@ -1,7 +1,7 @@
-package dev.seedgenlod.worldgen;
+package dev.seedgenlod.worldgen.structures;
 
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.seedgen.RegionWorldGenLevel;
+import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongSets;

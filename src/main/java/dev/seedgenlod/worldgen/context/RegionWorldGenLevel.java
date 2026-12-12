@@ -1,4 +1,4 @@
-package dev.seedgenlod.seedgen;
+package dev.seedgenlod.worldgen.context;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;

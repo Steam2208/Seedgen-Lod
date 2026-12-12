@@ -1,4 +1,4 @@
-package dev.seedgenlod.seedgen;
+package dev.seedgenlod.worldgen.scheduling;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;

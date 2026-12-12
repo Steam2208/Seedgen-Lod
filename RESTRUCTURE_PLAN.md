@@ -47,7 +47,7 @@ client/      events, commands, ui, config
 | Compat: Create / Railways / ReTerraForged | `compat/*Compat` | 🟡 | шаг 5 |
 | Compat: общие | `CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` | 🟡 | шаг 5 |
 | Mixin-ы | `mixin/` плоско | 🔴 | шаги 3, 5, 7 |
-| Построение мира | `seedgen/` + `worldgen/` | 🔴 | шаги 4, 10 |
+| Построение мира | `worldgen/{terrain,trees,structures,decoration,scheduling,context}`; god-класс `AutonomousWorldGenEngine` | 🟡 | шаг 10 |
 | Bake | `bake/` + `client/bake/` | 🟡 | шаг 8 |
 | Визуал блоков | `lod/Block*`, `bake/BlockPalette`, `client/bake/*` | 🔴 | шаг 8 |
 | LOD данные | `lod/` | 🟡 | шаг 10 |
@@ -65,7 +65,7 @@ client/      events, commands, ui, config
 - [x] **1. Шейдеры по подпапкам** — `f96fad3`
 - [x] **2. DH в `compat/dh/`** — `b9d2780`
 - [x] **3. Iris в `compat/iris/`** (выполнено; конфиги миксинов разделены на `seedgenlod.{iris,dh}.mixins.json`; эти же файлы использовать для шага 7): `IrisCompat`, `IrisSodiumShadowPatcher`, `IrisLodRenderer`, 9 `Iris*Mixin` (→ `compat/iris/mixin`). Обновить `seedgenlod.mixins.json` (`package` и список) или `SeedgenMixinPlugin`. DH-миксины (`IrisDHCompat*`) → `compat/dh/mixin`.
-- [ ] **4. Слить `seedgen/` и `worldgen/`** в `worldgen/` с подпапками `terrain`, `trees`, `structures`, `decoration`, `scheduling`. `SeedStorage`, `SeedgenManager` → `worldgen/scheduling` (или `core`).
+- [x] **4. Слить `seedgen/` и `worldgen/`** в `worldgen/`: `terrain`, `trees`, `structures`, `decoration`, `scheduling` (`SeedgenManager`, `SeedStorage`, `SpiralChunkQueue`), `context` (`RegionWorldGenLevel`, `VoxelRegionContext`, `ZeroLockPrng`); `AutonomousWorldGenEngine` пока в корне `worldgen/` (разрежется на шаге 10).
 - [ ] **5. Остальные compat по подпапкам**: `compat/create`, `compat/railways`, `compat/reterraforged`, `compat/common` (`CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` — сначала выяснить, чьи они). Миксины `Jigsaw*`, `*BlockUpdate*` → `worldgen/mixin` и `lod/mixin`; `FogRendererMixin`, `GameRendererDepthMixin` → `render/mixin`.
 - [ ] **6. Рендер на `render/common`, `render/vanilla`, `render/shadow`**: `LodGpuArena`, `LodGpuProfiler`, `LodGreedyMesher`, `LodMeshWorker`, `LodShaderProgram` → `common`; `LodRenderer` → `vanilla`; `TerrainSunShadowClipmap` → `shadow`. Убрать зависимость `compat.dh → render.LodRenderer` (вынести `extendProjectionDepth` в `render/common`).
 - [ ] **7. Миксины-конфиги**: при необходимости разделить `seedgenlod.mixins.json` по подсистемам.
@@ -79,7 +79,7 @@ client/      events, commands, ui, config
 - [ ] **13. Compat-слой**: интерфейс `ModCompat`, общий reflection-слой (`MethodHandle`, единое логирование), разрезать `IrisCompat` (reflection / texture access / shadow bridge / TAA) и DH-мост (макросы / шейдеры / тени).
 - [ ] **14. Документация**: заменить `ARCHITECTURE_REFERENCE.md` схемой текущих пайплайнов; обновить таблицу выше.
 
-## Правила, чтобы не путаться
+## Ловушки при переносах`n- `SeedVerificationTest` читает исходники по путям вида `src/main/java/dev/seedgenlod/.../X.java` (поиск: `Files.readString(Path.of(`). После переноса файла обновляй эти пути, иначе упадут тесты.`n- Ресурсы/конфиги (`*.mixins.json`, `neoforge.mods.toml`) ссылаются на пакеты текстом: проверяй их `grep` по старому имени пакета.`n- Перед коммитом всегда: `./gradlew compileJava compileTestJava test --offline`.`n`n## Правила, чтобы не путаться
 - Новая логика кладётся **сразу** в целевой пакет из схемы выше, даже если соседние файлы ещё не перенесены.
 - Не создавай зависимости: `compat/<mod>` → `render/common` разрешено; `render/common` → `compat/*` запрещено; `lod` и `worldgen` не знают про `render` и `compat`.
 - Не клади в один файл код двух мод-совместимостей или двух стадий рендера.

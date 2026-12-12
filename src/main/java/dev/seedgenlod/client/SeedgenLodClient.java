@@ -17,7 +17,7 @@ import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.memory.OffHeapTracker;
 import dev.seedgenlod.render.LodMeshWorker;
 import dev.seedgenlod.render.LodRenderer;
-import dev.seedgenlod.seedgen.SeedgenManager;
+import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
