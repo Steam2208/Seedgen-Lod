@@ -1,5 +1,7 @@
 package dev.seedgenlod.render.vanilla;
 
+import dev.seedgenlod.render.common.FrameState;
+
 import dev.seedgenlod.render.common.LodViewMath;
 
 import dev.seedgenlod.render.common.ProjectionMath;
@@ -201,18 +203,18 @@ public final class LodRenderer {
             return;
         }
         if (!supported || !Config.SEEDGEN_ENABLED.get()) {
-            IrisLodRenderer.setUniversalGbufferActiveThisFrame(false);
+            FrameState.setUniversalGbufferActive(false);
             return;
         }
 
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) {
-            IrisLodRenderer.setUniversalGbufferActiveThisFrame(false);
+            FrameState.setUniversalGbufferActive(false);
             return;
         }
 
         if (!shaderActive || !universalIris) {
-            IrisLodRenderer.setUniversalGbufferActiveThisFrame(false);
+            FrameState.setUniversalGbufferActive(false);
         }
 
         if (!initialized) {
@@ -365,7 +367,7 @@ public final class LodRenderer {
                     arena, vanillaProj, event.getModelViewMatrix(), camPos, nearPlane, farPlane, maxLodDistBlocks,
                     undergroundCam, gpuProfiler, (depthTex, w, h) -> buildHiZPyramid(depthTex, w, h, viewProj, camPos),
                     sunShadowClipmap);
-            IrisLodRenderer.setUniversalGbufferActiveThisFrame(
+            FrameState.setUniversalGbufferActive(
                     irisGbufferRenderedThisFrame && !irisLodRenderer.wasFrameRenderedViaDh());
             long nowNs = System.nanoTime();
             gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.DRAW, nowNs - cpuIrisDrawStartNs);
@@ -729,7 +731,7 @@ public final class LodRenderer {
         sunShadowsUpdatedThisFrame = false;
         hiZValid = false;
         gpuProfiler.resetStats();
-        IrisLodRenderer.setUniversalGbufferActiveThisFrame(false);
+        FrameState.setUniversalGbufferActive(false);
         IrisSodiumShadowPatcher.clearFrameState();
     }
 

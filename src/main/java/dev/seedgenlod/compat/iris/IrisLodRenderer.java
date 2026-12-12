@@ -1,5 +1,7 @@
 package dev.seedgenlod.compat.iris;
 
+import dev.seedgenlod.render.common.FrameState;
+
 import dev.seedgenlod.render.common.DepthRangeMath;
 
 import dev.seedgenlod.render.common.ProjectionMath;
@@ -124,7 +126,6 @@ public final class IrisLodRenderer {
     private int dhOriginZ = 0;
     private int dhWidth = 0;
     private int dhHeight = 0;
-    private static volatile boolean universalGbufferActiveThisFrame = false;
 
     public boolean wasFrameRenderedViaDh() {
         return frameRenderedViaDh;
@@ -190,14 +191,6 @@ public final class IrisLodRenderer {
         }
     }
 
-    public static void setUniversalGbufferActiveThisFrame(boolean active) {
-        universalGbufferActiveThisFrame = active;
-    }
-
-    public static boolean isUniversalGbufferActiveThisFrame() {
-        return universalGbufferActiveThisFrame;
-    }
-
     public static boolean shouldExtendShaderProjection() {
         return !SeedgenDhCompatBridge.isActive()
                 && IrisCompat.isShaderPackInUse()
@@ -224,7 +217,7 @@ public final class IrisLodRenderer {
         if (SeedgenDhCompatBridge.isActive()) {
             return vanillaBlocks;
         }
-        boolean enabled = (universalGbufferActiveThisFrame || IrisCompat.isShaderPackInUse())
+        boolean enabled = (FrameState.isUniversalGbufferActive() || IrisCompat.isShaderPackInUse())
                 && IrisCompat.isUniversalGbufferSupported()
                 && Config.SPEC.isLoaded()
                 && Config.SEEDGEN_ENABLED.get()
