@@ -970,15 +970,15 @@ public final class LodRenderer {
         try {
             arena = new LodGpuArena();
             gpuProfiler.init();
-            cullShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/cull.comp");
-            hiZShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/hiz_downsample.comp");
+            cullShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/common/cull.comp");
+            hiZShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/common/hiz_downsample.comp");
             renderShader = LodShaderProgram.createGraphics(
-                    "/assets/seedgenlod/shaders/lod.vert",
-                    "/assets/seedgenlod/shaders/lod.frag"
+                    "/assets/seedgenlod/shaders/vanilla/lod.vert",
+                    "/assets/seedgenlod/shaders/vanilla/lod.frag"
             );
             modelRenderShader = LodShaderProgram.createGraphics(
-                    "/assets/seedgenlod/shaders/lod_model.vert",
-                    "/assets/seedgenlod/shaders/lod_model.frag"
+                    "/assets/seedgenlod/shaders/vanilla/lod_model.vert",
+                    "/assets/seedgenlod/shaders/vanilla/lod_model.frag"
             );
             SeedgenLodMod.LOGGER.info("Seedgen LOD GPU renderer initialized (OpenGL 4.6 indirect count: {})",
                     GL.getCapabilities().OpenGL46);

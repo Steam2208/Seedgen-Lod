@@ -1769,10 +1769,10 @@ final class SeedVerificationTest {
 
     @Test
     void stage4ShadersHaveMatchingVaryingsAndFeatures() throws Exception {
-        try (var vIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/lod.vert");
-             var fIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/lod.frag");
-             var mfIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/lod_model.frag");
-             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_iris_terrain.comp")) {
+        try (var vIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.vert");
+             var fIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var mfIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod_model.frag");
+             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
             assertNotNull(vIn);
             assertNotNull(fIn);
             assertNotNull(mfIn);
@@ -1846,7 +1846,7 @@ final class SeedVerificationTest {
 
     @Test
     void cullShaderImplementsUnifiedAtomicTreeCutWithoutStaticRingBoxes() throws Exception {
-        try (var in = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/cull.comp")) {
+        try (var in = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {
             assertNotNull(in);
             String cull = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(false, cull.contains("u_RingMin"), "Stage 6 removes static ring box uniforms from cull.comp");
@@ -2737,7 +2737,7 @@ final class SeedVerificationTest {
 
     @Test
     void cullShaderUsesHorizontalXzCutoffToPreventHorizontalCliffSlices() throws Exception {
-        try (var in = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/cull.comp")) {
+        try (var in = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {
             assertNotNull(in, "cull.comp resource must exist");
             String cull = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(true, cull.contains("length(centerRel.xz)"),
@@ -2749,8 +2749,8 @@ final class SeedVerificationTest {
 
     @Test
     void shadersShadeCutoutOpaqueLeavesSolidInsteadOfDiscardingToSky() throws Exception {
-        try (var fragIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/lod.frag");
-             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_iris_terrain.comp")) {
+        try (var fragIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
             assertNotNull(fragIn, "lod.frag must exist");
             assertNotNull(irisIn, "expand_iris_terrain.comp must exist");
             String frag = new String(fragIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
@@ -2878,9 +2878,9 @@ final class SeedVerificationTest {
 
         assertEquals(-1024, dev.seedgenlod.render.TerrainSunShadowClipmap.snapClipmapOrigin(10.0, 2048.0f, 64));
 
-        try (var compIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/terrain_sun_shadow.comp");
-             var fragIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/lod.frag");
-             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_iris_terrain.comp")) {
+        try (var compIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/terrain_sun_shadow.comp");
+             var fragIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
             assertNotNull(compIn);
             String comp = new String(compIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             String frag = new String(fragIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
@@ -2911,10 +2911,10 @@ final class SeedVerificationTest {
         assertEquals(false, dev.seedgenlod.render.TerrainSunShadowClipmap.shouldRunSunShadows(true, false));
         assertEquals(true, dev.seedgenlod.render.TerrainSunShadowClipmap.shouldRunSunShadows(true, true));
 
-        try (var realIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/real_sun_shadow.frag");
-             var compIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/terrain_sun_shadow.comp");
-             var cullIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/cull.comp");
-             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_iris_terrain.comp")) {
+        try (var realIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/real_sun_shadow.frag");
+             var compIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/terrain_sun_shadow.comp");
+             var cullIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp");
+             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
             assertNotNull(realIn);
             assertNotNull(compIn);
             assertNotNull(cullIn);
@@ -3069,8 +3069,8 @@ final class SeedVerificationTest {
 
     @Test
     void dhBridgeComputeShadersAndContractsArePresent() throws Exception {
-        try (var dhTerrainIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_dh_terrain.comp");
-             var dhModelIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_dh_model.comp")) {
+        try (var dhTerrainIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
+             var dhModelIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_model.comp")) {
             assertNotNull(dhTerrainIn);
             assertNotNull(dhModelIn);
             String dhTerrain = new String(dhTerrainIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
@@ -3133,7 +3133,7 @@ final class SeedVerificationTest {
 
     @Test
     void dhBridgeEnvironmentMacrosInternalPlanesAndDepthMaskContractsHold() throws Exception {
-        try (var maskIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh_depth_mask.frag");
+        try (var maskIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/dh_depth_mask.frag");
              var mixinsIn = SeedVerificationTest.class.getResourceAsStream("/seedgenlod.mixins.json")) {
             assertNotNull(maskIn);
             assertNotNull(mixinsIn);
@@ -3215,7 +3215,7 @@ final class SeedVerificationTest {
         assertEquals(0.5f, dev.seedgenlod.render.SeedgenDhCompatBridge.getClipNearDistance(), 1e-6f,
                 "Underground DH clip distance must stay at 0.5m so close cave ceilings never clip to sky");
 
-        try (var cullIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/cull.comp")) {
+        try (var cullIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {
             assertNotNull(cullIn, "cull.comp resource must exist");
             String cull = new String(cullIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(true, cull.contains("max(6.0, 4.0 * scaleXZ)"),
@@ -3238,8 +3238,8 @@ final class SeedVerificationTest {
         assertEquals(LodSection.TAG_CAVE_OPAQUE, (outColor >>> 24) & 0xFF,
                 "Downsampling cave voxels to coarse LODs must preserve TAG_CAVE_OPAQUE");
 
-        try (var dhIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_dh_terrain.comp");
-             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_iris_terrain.comp")) {
+        try (var dhIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
+             var irisIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
             assertNotNull(dhIn);
             assertNotNull(irisIn);
             String dhSrc = new String(dhIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
@@ -3373,7 +3373,7 @@ final class SeedVerificationTest {
                 "KarstCavesSampler must access package-private world() and world.caves() directly");
 
         // 6) Vanilla lod.vert must clamp deep cave attenuation (skyAtten >= 14) to skyLight 0 (0.5/16)
-        try (var lodVertIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/lod.vert")) {
+        try (var lodVertIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.vert")) {
             assertNotNull(lodVertIn);
             String lodVert = new String(lodVertIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(true, lodVert.contains("skyAtten >= 14u") && lodVert.contains("0.5 / 16.0"),
@@ -3428,10 +3428,10 @@ final class SeedVerificationTest {
         assertEquals(14, (modelFlags >>> 8) & 0xF,
                 "BakedQuad model in cave must encode skyAtten=14 in flags bits 8..11");
 
-        try (var mvIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/lod_model.vert");
-             var mfIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/lod_model.frag");
-             var dmIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_dh_model.comp");
-             var imIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/expand_iris_model.comp")) {
+        try (var mvIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod_model.vert");
+             var mfIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod_model.frag");
+             var dmIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_model.comp");
+             var imIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_model.comp")) {
             assertNotNull(mvIn); assertNotNull(mfIn); assertNotNull(dmIn); assertNotNull(imIn);
             String mv = new String(mvIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             String mf = new String(mfIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);

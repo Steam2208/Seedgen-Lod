@@ -1224,19 +1224,19 @@ public final class IrisLodRenderer {
         }
 
         try {
-            expandTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/expand_iris_terrain.comp");
-            expandModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/expand_iris_model.comp");
-            expandDhTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/expand_dh_terrain.comp");
-            expandDhModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/expand_dh_model.comp");
+            expandTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp");
+            expandModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/iris/expand_iris_model.comp");
+            expandDhTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
+            expandDhModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_model.comp");
             depthMaskShader = LodShaderProgram.createGraphics(
-                    "/assets/seedgenlod/shaders/fullscreen.vert",
-                    "/assets/seedgenlod/shaders/iris_depth_mask.frag");
+                    "/assets/seedgenlod/shaders/common/fullscreen.vert",
+                    "/assets/seedgenlod/shaders/iris/iris_depth_mask.frag");
             depthTransferShader = LodShaderProgram.createGraphics(
-                    "/assets/seedgenlod/shaders/fullscreen.vert",
-                    "/assets/seedgenlod/shaders/iris_depth_transfer.frag");
+                    "/assets/seedgenlod/shaders/common/fullscreen.vert",
+                    "/assets/seedgenlod/shaders/iris/iris_depth_transfer.frag");
             realSunShadowShader = LodShaderProgram.createGraphics(
-                    "/assets/seedgenlod/shaders/fullscreen.vert",
-                    "/assets/seedgenlod/shaders/real_sun_shadow.frag");
+                    "/assets/seedgenlod/shaders/common/fullscreen.vert",
+                    "/assets/seedgenlod/shaders/shadow/real_sun_shadow.frag");
 
             zeroDrawBuffer = MemoryUtil.memCalloc(DRAW_BUFFER_BYTES);
             readbackScratch = MemoryUtil.memAlloc(8).order(ByteOrder.nativeOrder());

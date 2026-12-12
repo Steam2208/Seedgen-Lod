@@ -504,7 +504,7 @@ public final class TerrainSunShadowClipmap {
 
     private void initGl() {
         try {
-            shadowComputeShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/terrain_sun_shadow.comp");
+            shadowComputeShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/shadow/terrain_sun_shadow.comp");
             stagingBuf = MemoryUtil.memAllocFloat(GRID_SIZE * GRID_SIZE);
 
             heightNearTex = createFloatTexture(GL30C.GL_R16F, GL11C.GL_RED, GL11C.GL_FLOAT);

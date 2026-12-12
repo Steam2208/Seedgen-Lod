@@ -378,8 +378,8 @@ public final class SeedgenDhCompatBridge {
         try {
             if (dhDepthMaskShader == null) {
                 dhDepthMaskShader = LodShaderProgram.createGraphics(
-                        "/assets/seedgenlod/shaders/fullscreen.vert",
-                        "/assets/seedgenlod/shaders/dh_depth_mask.frag");
+                        "/assets/seedgenlod/shaders/common/fullscreen.vert",
+                        "/assets/seedgenlod/shaders/dh/dh_depth_mask.frag");
             }
             if (dhEmptyFsVao == 0) {
                 dhEmptyFsVao = GL30C.glGenVertexArrays();
