@@ -47,3 +47,7 @@
 ### Резервная копия `seedgen-lod-src-backup-20261212/`
 - Лежит рядом с проектом (вне репозитория). После нескольких успешных запусков игры можно удалить.
 
+
+### Резервная копия старого jar
+- Перед деплоем после шага 8 старый `mods/seedgenlod-0.1.0.jar` сохранён в `minecraft/seedgen-lod-jar-backup/seedgenlod-0.1.0.before-restructure.jar` (вне репозитория). Если игра не стартует из-за рефакторинга, верни его в `mods/`.
+- Сборка jar: `./gradlew build` (без `--offline`: нужен `zstd-jni` для jarJar). Результат: `build/libs/seedgenlod-0.1.0.jar`.
