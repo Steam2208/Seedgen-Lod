@@ -1,4 +1,4 @@
-package dev.seedgenlod.render;
+package dev.seedgenlod.compat.dh;
 
 import dev.seedgenlod.SeedgenLodMod;
 import net.minecraft.client.Minecraft;

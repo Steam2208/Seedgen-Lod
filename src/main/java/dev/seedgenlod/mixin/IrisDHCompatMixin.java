@@ -1,6 +1,6 @@
 package dev.seedgenlod.mixin;
 
-import dev.seedgenlod.render.SeedgenDhCompatBridge;
+import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;

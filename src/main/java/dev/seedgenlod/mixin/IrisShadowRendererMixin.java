@@ -1,7 +1,7 @@
 package dev.seedgenlod.mixin;
 
 import dev.seedgenlod.render.LodRenderer;
-import dev.seedgenlod.render.SeedgenDhCompatBridge;
+import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
 import net.minecraft.client.Camera;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;

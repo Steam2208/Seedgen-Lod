@@ -1,5 +1,7 @@
 package dev.seedgenlod.render;
 
+import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
+
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.seedgenlod.Config;

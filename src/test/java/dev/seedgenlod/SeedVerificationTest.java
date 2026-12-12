@@ -3090,9 +3090,9 @@ final class SeedVerificationTest {
             assertEquals(true, dhModel.contains("(sh.r - 0.24) / 0.76"));
         }
 
-        assertEquals(false, dev.seedgenlod.render.SeedgenDhCompatBridge.isDhModLoaded());
-        assertEquals(true, dev.seedgenlod.render.SeedgenDhCompatBridge.getRenderDistanceChunks() >= 8);
-        assertEquals(true, dev.seedgenlod.render.SeedgenDhCompatBridge.getFarPlane() > dev.seedgenlod.render.SeedgenDhCompatBridge.getNearPlane());
+        assertEquals(false, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.isDhModLoaded());
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getRenderDistanceChunks() >= 8);
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getFarPlane() > dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getNearPlane());
     }
 
     @Test
@@ -3145,7 +3145,7 @@ final class SeedVerificationTest {
             assertEquals(true, mixinsJson.contains("\"IrisStandardMacrosMixin\""));
             assertEquals(true, mixinsJson.contains("\"IrisDHCompatInternalMixin\""));
         }
-        assertEquals(true, dev.seedgenlod.render.SeedgenDhCompatBridge.shouldDefineDistantHorizonsMacro());
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.shouldDefineDistantHorizonsMacro());
 
         // Sildur-style helper function taking sampler2DShadow parameter & Bliss-style composite1 lookup
         String sildurStyleVert = """
@@ -3194,25 +3194,25 @@ final class SeedVerificationTest {
 
     @Test
     void dhBridgeNearClipAndCullEdgeGuardsPreventVanillaSeamGapAndFovHoles() throws Exception {
-        dev.seedgenlod.render.SeedgenDhCompatBridge.updateFrameMatrices(
+        dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.updateFrameMatrices(
                 new org.joml.Matrix4f().perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 128.0f),
                 128.0f,
                 2048.0f
         );
-        assertEquals(true, dev.seedgenlod.render.SeedgenDhCompatBridge.getNearPlane() <= 12.0f,
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getNearPlane() <= 12.0f,
                 "DH near plane must stay compact for low vanilla render distances");
-        assertEquals(true, dev.seedgenlod.render.SeedgenDhCompatBridge.getClipNearDistance() <= 6.0f,
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getClipNearDistance() <= 6.0f,
                 "DH near clip distance must not carve a sky gap past 32m vanilla chunks");
 
-        dev.seedgenlod.render.SeedgenDhCompatBridge.updateFrameMatrices(
+        dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.updateFrameMatrices(
                 new org.joml.Matrix4f().perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 128.0f),
                 128.0f,
                 2048.0f,
                 true
         );
-        assertEquals(1.0f, dev.seedgenlod.render.SeedgenDhCompatBridge.getNearPlane(), 1e-6f,
+        assertEquals(1.0f, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getNearPlane(), 1e-6f,
                 "Underground DH near plane must stay at 1.0m to cover unmeshed vanilla ceiling holes");
-        assertEquals(0.5f, dev.seedgenlod.render.SeedgenDhCompatBridge.getClipNearDistance(), 1e-6f,
+        assertEquals(0.5f, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getClipNearDistance(), 1e-6f,
                 "Underground DH clip distance must stay at 0.5m so close cave ceilings never clip to sky");
 
         try (var cullIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {
