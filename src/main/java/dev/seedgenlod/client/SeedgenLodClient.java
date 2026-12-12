@@ -15,8 +15,8 @@ import dev.seedgenlod.compat.railways.RailwayCompat;
 import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.memory.OffHeapTracker;
-import dev.seedgenlod.render.LodMeshWorker;
-import dev.seedgenlod.render.LodRenderer;
+import dev.seedgenlod.render.common.LodMeshWorker;
+import dev.seedgenlod.render.vanilla.LodRenderer;
 import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -315,15 +315,15 @@ public final class SeedgenLodClient {
                 String.format(
                         "GPU %.2fms [Cull:%.2f HiZ:%.2f Exp:%.2f Opaq:%.2f H2O:%.2f] | CPU %.2fms [Up:%.2f Cut:%.2f Draw:%.2f] | Vis:%dk q | HiZ:-%.0f%% (%d)",
                         prof.getTotalGpuMs(),
-                        prof.getPassMs(dev.seedgenlod.render.LodGpuProfiler.Pass.CULL),
-                        prof.getPassMs(dev.seedgenlod.render.LodGpuProfiler.Pass.HIZ),
-                        prof.getPassMs(dev.seedgenlod.render.LodGpuProfiler.Pass.EXPAND),
-                        prof.getPassMs(dev.seedgenlod.render.LodGpuProfiler.Pass.OPAQUE),
-                        prof.getPassMs(dev.seedgenlod.render.LodGpuProfiler.Pass.WATER),
-                        prof.getCpuPhaseMs(dev.seedgenlod.render.LodGpuProfiler.CpuPhase.TOTAL),
-                        prof.getCpuPhaseMs(dev.seedgenlod.render.LodGpuProfiler.CpuPhase.UPLOAD),
-                        prof.getCpuPhaseMs(dev.seedgenlod.render.LodGpuProfiler.CpuPhase.CUT),
-                        prof.getCpuPhaseMs(dev.seedgenlod.render.LodGpuProfiler.CpuPhase.DRAW),
+                        prof.getPassMs(dev.seedgenlod.render.common.LodGpuProfiler.Pass.CULL),
+                        prof.getPassMs(dev.seedgenlod.render.common.LodGpuProfiler.Pass.HIZ),
+                        prof.getPassMs(dev.seedgenlod.render.common.LodGpuProfiler.Pass.EXPAND),
+                        prof.getPassMs(dev.seedgenlod.render.common.LodGpuProfiler.Pass.OPAQUE),
+                        prof.getPassMs(dev.seedgenlod.render.common.LodGpuProfiler.Pass.WATER),
+                        prof.getCpuPhaseMs(dev.seedgenlod.render.common.LodGpuProfiler.CpuPhase.TOTAL),
+                        prof.getCpuPhaseMs(dev.seedgenlod.render.common.LodGpuProfiler.CpuPhase.UPLOAD),
+                        prof.getCpuPhaseMs(dev.seedgenlod.render.common.LodGpuProfiler.CpuPhase.CUT),
+                        prof.getCpuPhaseMs(dev.seedgenlod.render.common.LodGpuProfiler.CpuPhase.DRAW),
                         prof.getVisibleQuads() / 1000,
                         hizPct,
                         hizOcc

@@ -1,7 +1,7 @@
 package dev.seedgenlod.compat.dh;
 
-import dev.seedgenlod.render.LodRenderer;
-import dev.seedgenlod.render.LodShaderProgram;
+import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.render.common.LodShaderProgram;
 
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;

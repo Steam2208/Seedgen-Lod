@@ -1,4 +1,6 @@
-package dev.seedgenlod.render;
+package dev.seedgenlod.render.shadow;
+
+import dev.seedgenlod.render.common.LodShaderProgram;
 
 import com.mojang.math.Axis;
 import dev.seedgenlod.Config;

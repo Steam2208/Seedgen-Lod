@@ -1,4 +1,4 @@
-package dev.seedgenlod.render;
+package dev.seedgenlod.render.common;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.lod.LodSection;

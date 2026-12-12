@@ -1,4 +1,10 @@
-package dev.seedgenlod.render;
+package dev.seedgenlod.render.vanilla;
+
+import dev.seedgenlod.render.common.LodGpuArena;
+import dev.seedgenlod.render.common.LodGpuProfiler;
+import dev.seedgenlod.render.common.LodMeshWorker;
+import dev.seedgenlod.render.common.LodShaderProgram;
+import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
 import dev.seedgenlod.compat.iris.IrisLodRenderer;
 import dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher;

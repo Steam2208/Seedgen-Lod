@@ -1,6 +1,6 @@
 package dev.seedgenlod.compat.iris;
 
-import dev.seedgenlod.render.TerrainSunShadowClipmap;
+import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
 import dev.seedgenlod.SeedgenLodMod;
 import org.joml.Vector2f;

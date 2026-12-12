@@ -1,4 +1,4 @@
-package dev.seedgenlod.render;
+package dev.seedgenlod.render.common;
 
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL31C;

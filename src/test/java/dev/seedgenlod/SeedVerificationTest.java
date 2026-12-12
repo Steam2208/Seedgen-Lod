@@ -22,8 +22,8 @@ import dev.seedgenlod.lod.SvdagBrickPool;
 import dev.seedgenlod.memory.OffHeapSlabArena;
 import dev.seedgenlod.memory.OffHeapTracker;
 import dev.seedgenlod.compat.iris.IrisLodRenderer;
-import dev.seedgenlod.render.LodGreedyMesher;
-import dev.seedgenlod.render.LodRenderer;
+import dev.seedgenlod.render.common.LodGreedyMesher;
+import dev.seedgenlod.render.vanilla.LodRenderer;
 import dev.seedgenlod.structure.BoxOctree;
 import dev.seedgenlod.structure.TemplatePoolDeduplicator;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
@@ -2869,14 +2869,14 @@ final class SeedVerificationTest {
             }
         }
         // Sun in East (+X) at moderate elevation
-        float ridgePeakVis = dev.seedgenlod.render.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
+        float ridgePeakVis = dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
                 heights, gs, 4.0f, 42, 32, 0.90f, 0.42f, 0.0f);
-        float shadowValleyVis = dev.seedgenlod.render.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
+        float shadowValleyVis = dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
                 heights, gs, 4.0f, 24, 32, 0.90f, 0.42f, 0.0f);
         assertEquals(true, ridgePeakVis > 0.95f, "Exposed summit must receive full sunlight: " + ridgePeakVis);
         assertEquals(true, shadowValleyVis <= 0.42f, "Valley west of ridge must sit in mountain shadow: " + shadowValleyVis);
 
-        assertEquals(-1024, dev.seedgenlod.render.TerrainSunShadowClipmap.snapClipmapOrigin(10.0, 2048.0f, 64));
+        assertEquals(-1024, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.snapClipmapOrigin(10.0, 2048.0f, 64));
 
         try (var compIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/terrain_sun_shadow.comp");
              var fragIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
@@ -2906,10 +2906,10 @@ final class SeedVerificationTest {
 
     @Test
     void sunShadowsDisabledWithoutShadersAndRealChunkOverlayShaderPresent() throws Exception {
-        assertEquals(false, dev.seedgenlod.render.TerrainSunShadowClipmap.shouldRunSunShadows(false, true));
-        assertEquals(false, dev.seedgenlod.render.TerrainSunShadowClipmap.shouldRunSunShadows(false, false));
-        assertEquals(false, dev.seedgenlod.render.TerrainSunShadowClipmap.shouldRunSunShadows(true, false));
-        assertEquals(true, dev.seedgenlod.render.TerrainSunShadowClipmap.shouldRunSunShadows(true, true));
+        assertEquals(false, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.shouldRunSunShadows(false, true));
+        assertEquals(false, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.shouldRunSunShadows(false, false));
+        assertEquals(false, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.shouldRunSunShadows(true, false));
+        assertEquals(true, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.shouldRunSunShadows(true, true));
 
         try (var realIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/real_sun_shadow.frag");
              var compIn = SeedVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/terrain_sun_shadow.comp");
@@ -3061,7 +3061,7 @@ final class SeedVerificationTest {
                 farHeights[gz * gsFar + gx] = 280.0f; // High mountain 560m+ east of gx=50 (4m/cell)
             }
         }
-        float distantValleyVis = dev.seedgenlod.render.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
+        float distantValleyVis = dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
                 farHeights, gsFar, 4.0f, 50, 128, 0.96f, 0.25f, 0.0f);
         assertEquals(true, distantValleyVis <= 0.35f,
                 "Valley 560m away from blocking peak must still receive shadow: " + distantValleyVis);

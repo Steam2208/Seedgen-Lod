@@ -1,4 +1,4 @@
-package dev.seedgenlod.render;
+package dev.seedgenlod.render.common;
 
 import dev.seedgenlod.lod.BakedQuadTemplate;
 import dev.seedgenlod.lod.LodWorldPyramid;

@@ -1,6 +1,6 @@
 package dev.seedgenlod.compat.iris.mixin;
 
-import dev.seedgenlod.render.LodRenderer;
+import dev.seedgenlod.render.vanilla.LodRenderer;
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
 import net.minecraft.client.Camera;
 import org.joml.Matrix4f;

@@ -1,10 +1,10 @@
 package dev.seedgenlod.compat.iris;
 
-import dev.seedgenlod.render.LodGpuArena;
-import dev.seedgenlod.render.LodGpuProfiler;
-import dev.seedgenlod.render.LodRenderer;
-import dev.seedgenlod.render.LodShaderProgram;
-import dev.seedgenlod.render.TerrainSunShadowClipmap;
+import dev.seedgenlod.render.common.LodGpuArena;
+import dev.seedgenlod.render.common.LodGpuProfiler;
+import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.render.common.LodShaderProgram;
+import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
 
