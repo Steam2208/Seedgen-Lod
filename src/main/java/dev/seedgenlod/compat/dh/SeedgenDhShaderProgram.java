@@ -22,6 +22,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Pure-reflection equivalent of Iris's {@code IrisLodRenderProgram} with zero hard dependency
@@ -325,6 +327,31 @@ public final class SeedgenDhShaderProgram {
         );
     }
 
+    private static final Pattern BLISS_DH_OVERDRAW_DISCARD_PATTERN = Pattern.compile(
+            "clamp\\s*\\(\\s*1\\.0\\s*-\\s*length\\s*\\([^)]+\\)\\s*/\\s*clamp\\s*\\(\\s*far\\s*-\\s*32\\.0\\s*,\\s*32\\.0\\s*,\\s*maxOverdrawDistance\\s*\\)\\s*,\\s*0\\.0\\s*,\\s*1\\.0\\s*\\)\\s*>\\s*0\\.0"
+    );
+    private static final Pattern BLISS_DH_SHADOW_OVERDRAW_PATTERN = Pattern.compile(
+            "overdrawCull\\s*=\\s*1\\.0\\s*-\\s*clamp\\s*\\(\\s*1\\.0\\s*-\\s*length\\s*\\([^)]+\\)\\s*/\\s*far\\s*,\\s*0\\.0\\s*,\\s*1\\.0\\s*\\)\\s*;"
+    );
+
+    public static String neutralizeDhOverdrawDiscard(String src, boolean isShadowPass, boolean isTranslucent, boolean isFragment) {
+        if (src == null || src.isEmpty()) {
+            return src;
+        }
+        if (!isShadowPass && !isTranslucent && isFragment) {
+            Matcher m = BLISS_DH_OVERDRAW_DISCARD_PATTERN.matcher(src);
+            if (m.find()) {
+                return m.replaceAll("false");
+            }
+        } else if (isShadowPass && !isFragment) {
+            Matcher m = BLISS_DH_SHADOW_OVERDRAW_PATTERN.matcher(src);
+            if (m.find()) {
+                return m.replaceAll("overdrawCull = 1.0;");
+            }
+        }
+        return src;
+    }
+
     @Nullable
     private static SeedgenDhShaderProgram compileInternal(
             Object pipeline,
@@ -341,16 +368,18 @@ public final class SeedgenDhShaderProgram {
         int id = 0;
         List<Object> createdShaders = new ArrayList<>(5);
         try {
+            String effectiveVert = neutralizeDhOverdrawDiscard(rawVert, isShadowPass, isTranslucent, false);
+            String effectiveFrag = neutralizeDhOverdrawDiscard(rawFrag, isShadowPass, isTranslucent, true);
             Object textureMap = pipeGetTextureMap.invoke(pipeline);
             @SuppressWarnings("unchecked")
             Map<Object, String> patched = (Map<Object, String>) patchDhTerrainMethod.invoke(
                     null,
                     name,
-                    rawVert,
+                    effectiveVert,
                     rawTessCtrl,
                     rawTessEval,
                     rawGeom,
-                    rawFrag,
+                    effectiveFrag,
                     textureMap
             );
 

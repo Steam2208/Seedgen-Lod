@@ -340,6 +340,88 @@ final class GlslPatchVerificationTest {
         assertEquals(true, patchedComp.contains("seedgen_applyShadowSample(shadow2D(shadowtex0, vec3(0.5))"));
         assertEquals(true, patchedComp.contains("seedgen_applyShadowSample(shadow2D(shadow, vec3(0.5))"));
 
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        // Default Bliss composite1 (TRANSLUCENT_COLORED_SHADOWS off): only uniform sampler2DShadow shadow + LM_shadowMapFallback
+        String blissComposite1Default = """
+                #version 330 core
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjectionInverse;
+                uniform sampler2DShadow shadow;
+                void main() {
+                    float lightleak = 0.5;
+                    float LM_shadowMapFallback = min(max(lightleak - 0.8, 0.0) * 25.0, 1.0);
+                    float c = shadow2D(shadow, vec3(0.5)).x;
+                    gl_FragColor = vec4(mix(LM_shadowMapFallback, c, 0.5));
+                }
+                """;
+        String patchedBlissDefault = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite1", blissComposite1Default);
+        assertEquals(true, patchedBlissDefault.contains("seedgen_sampleCompositeSunVisibility()"));
+        assertEquals(true, patchedBlissDefault.contains("seedgen_applyShadowSample(shadow2D(shadow, vec3(0.5))"));
+        assertEquals(true, patchedBlissDefault.contains("float LM_shadowMapFallback = ((min(max(lightleak - 0.8, 0.0) * 25.0, 1.0)) * seedgen_sampleCompositeSunVisibility());"));
+
+        // Bliss composite VPS blocker search pass must NOT be treated as a surface pass
+        String blissCompositeBlocker = """
+                #version 330 core
+                uniform sampler2D depthtex1;
+                uniform sampler2DShadow shadow;
+                void main() {
+                    int samples = VPS_Search_Samples;
+                    float avgBlockerDepth = 0.0;
+                    float blockerCount = 0.0;
+                    float d = texelFetch2D(shadow, ivec2(0), 0).x;
+                    gl_FragColor = vec4(d + avgBlockerDepth + blockerCount + float(samples));
+                }
+                """;
+        assertEquals(blissCompositeBlocker, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite", blissCompositeBlocker));
+
+        // Bliss composite2 volumetric fog pass gates shadow2D(shadow, ...) with volumetric cave gate
+        String blissComposite2Vl = """
+                #version 330 core
+                uniform sampler2D depthtex0;
+                uniform sampler2DShadow shadow;
+                vec4 GetVolumetricFog(vec3 v) {
+                    return vec4(shadow2D(shadow, vec3(0.5)).x);
+                }
+                void main() {
+                    gl_FragColor = GetVolumetricFog(vec3(1.0));
+                }
+                """;
+        String patchedBlissVl = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite2", blissComposite2Vl);
+        assertEquals(true, patchedBlissVl.contains("seedgen_sampleVolumetricCaveGate()"));
+        assertEquals(true, patchedBlissVl.contains("seedgen_applyShadowSample(shadow2D(shadow, vec3(0.5)), seedgen_sampleVolumetricCaveGate())"));
+
+        // Bliss dh_terrain & dh_shadow overdraw discard neutralization
+        String blissDhFrag = """
+                void main() {
+                    float maxOverdrawDistance = far;
+                    if(clamp(1.0-length(pos.xyz)/clamp(far - 32.0,32.0,maxOverdrawDistance),0.0,1.0) > 0.0 ){
+                        discard;
+                        return;
+                    }
+                    gl_FragData[0] = vec4(1.0);
+                }
+                """;
+        String patchedDhFrag = dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.neutralizeDhOverdrawDiscard(
+                blissDhFrag, false, false, true);
+        assertEquals(true, patchedDhFrag.contains("if(false ){"));
+        assertEquals(blissDhFrag, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.neutralizeDhOverdrawDiscard(
+                blissDhFrag, false, true, true));
+
+        String blissDhShadowVert = """
+                void main() {
+                    vec3 worldpos = mat3(shadowModelViewInverse) * position;
+                    overdrawCull = 1.0 - clamp(1.0 - length(worldpos) / far,0.0,1.0);
+                    gl_Position = vec4(worldpos, 1.0);
+                }
+                """;
+        String patchedDhShadowVert = dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.neutralizeDhOverdrawDiscard(
+                blissDhShadowVert, true, false, false);
+        assertEquals(true, patchedDhShadowVert.contains("overdrawCull = 1.0;"));
+
         String cloudOnlyDeferred = """
                 #version 330 compatibility
                 uniform sampler2D depthtex1;

@@ -31,6 +31,9 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern DISTANT_SHADOW_CALL_PATTERN = Pattern.compile(
             "\\b(get_screen_space_shadows|get_lightmap_shadows)\\s*\\("
     );
+    private static final Pattern BLISS_FALLBACK_DECL_PATTERN = Pattern.compile(
+            "\\bfloat\\s+LM_shadowMapFallback\\s*=\\s*([^;]+);"
+    );
     private static final Pattern MIN_SHADOW_FAR_PATTERN = Pattern.compile(
             "\\bmin\\s*\\(\\s*shadowDistance\\s*,\\s*far\\s*\\)"
     );
@@ -237,7 +240,7 @@ public final class IrisSodiumShadowPatcher {
         if (fragSrc == null || fragSrc.isEmpty() || fragSrc.contains(FRAG_SENTINEL)) {
             return fragSrc;
         }
-        if (!fragSrc.contains("shadowtex0") && !fragSrc.contains("shadowtex1")) {
+        if (!hasShadowSampler(fragSrc)) {
             return fragSrc;
         }
         Set<String> shadowSamplers = collectShadowSamplerNames(fragSrc);
@@ -266,7 +269,7 @@ public final class IrisSodiumShadowPatcher {
         if (!surfacePass && !volumetricCavePass) {
             return fragSrc;
         }
-        if (!fragSrc.contains("shadowtex0") && !fragSrc.contains("shadowtex1")) {
+        if (!hasShadowSampler(fragSrc)) {
             return fragSrc;
         }
         String depthSampler = surfacePass ? findSceneDepthSamplerName(fragSrc) : "";
@@ -372,15 +375,30 @@ public final class IrisSodiumShadowPatcher {
         return copy;
     }
 
+    private static boolean hasShadowSampler(String fragSrc) {
+        return fragSrc.contains("shadowtex0")
+                || fragSrc.contains("shadowtex1")
+                || SHADOW_SAMPLER_NAME_PATTERN.matcher(fragSrc).find()
+                || SHADOW_2D_ALIAS_PATTERN.matcher(fragSrc).find();
+    }
+
+    private static boolean isVolumetricShader(String fragSrc) {
+        return fragSrc.contains("rayStart")
+                || fragSrc.contains("shadow_texel")
+                || fragSrc.contains("volumetricLight")
+                || fragSrc.contains("water_fog_vl")
+                || fragSrc.contains("GetVolumetricFog")
+                || fragSrc.contains("atmosphereVolumeCoeff");
+    }
+
     private static boolean isSurfaceCompositePass(String passName, String fragSrc) {
         if (passName.startsWith("shadow") || passName.startsWith("final")) {
             return false;
         }
-        // Skip 3D volumetric godrays/fog and TAAU passes so air godrays & depth upscaling are untouched
-        if (fragSrc.contains("rayStart")
-                || fragSrc.contains("shadow_texel")
-                || fragSrc.contains("volumetricLight")
-                || fragSrc.contains("water_fog_vl")
+        // Skip 3D volumetric godrays/fog, TAAU, and shadow-blocker search pre-passes
+        if (isVolumetricShader(fragSrc)
+                || fragSrc.contains("VPS_Search_Samples")
+                || (fragSrc.contains("avgBlockerDepth") && fragSrc.contains("blockerCount"))
                 || (fragSrc.contains("GetShadowOnCloudPosition") && !fragSrc.contains("GetShadowPos"))) {
             return false;
         }
@@ -405,10 +423,11 @@ public final class IrisSodiumShadowPatcher {
         if (!passName.startsWith("deferred") && !passName.startsWith("composite")) {
             return false;
         }
-        return fragSrc.contains("rayStart")
-                || fragSrc.contains("shadow_texel")
-                || fragSrc.contains("volumetricLight")
-                || fragSrc.contains("water_fog_vl");
+        // Bliss/Chocapic deferred.fsh bakes the distant sky+cloud LUT (cartToSphere) into colortex4; keep sky LUT un-gated
+        if (passName.startsWith("deferred") && fragSrc.contains("cartToSphere")) {
+            return false;
+        }
+        return isVolumetricShader(fragSrc);
     }
 
     private static String findSceneDepthSamplerName(String fragSrc) {
@@ -586,11 +605,16 @@ public final class IrisSodiumShadowPatcher {
             lastCopyEnd = closeParen + 1;
         }
 
-        if (out == null) {
-            return src;
+        String result = out != null ? out.append(src, lastCopyEnd, src.length()).toString() : src;
+        Matcher fbMatcher = BLISS_FALLBACK_DECL_PATTERN.matcher(result);
+        fbMatcher.region(mainPos, result.length());
+        if (fbMatcher.find()) {
+            String rhs = fbMatcher.group(1).trim();
+            result = result.substring(0, fbMatcher.start())
+                    + "float LM_shadowMapFallback = ((" + rhs + ") * " + gateExpr + ");"
+                    + result.substring(fbMatcher.end());
         }
-        out.append(src, lastCopyEnd, src.length());
-        return out.toString();
+        return result;
     }
 
     private static boolean[] buildCommentMask(String src) {
