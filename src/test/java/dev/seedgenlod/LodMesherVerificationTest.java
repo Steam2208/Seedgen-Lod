@@ -425,4 +425,109 @@ final class LodMesherVerificationTest {
         assertEquals(true, foundMergedTop, "LOD2 thin snow layer must still render its top face in full-cube pass");
     }
 
+    @Test
+    void treeCanopyAndTrunkKeepSoftVanillaSkyLightWithoutCaveBlackening() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int grass = (LodSection.TAG_OPAQUE << 24) | 0x005C8D3E;
+            int log = (LodSection.TAG_OPAQUE << 24) | 0x006E5538;
+            int leaves = (LodSection.TAG_FOLIAGE_OPAQUE << 24) | 0x003F7A28;
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D;
+            int caveFloor = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00555555;
+
+            int[] sec4Colors = new int[LodSection.VOLUME];
+            long[] sec4Uvs = new long[LodSection.VOLUME];
+            // Ground at y=4, enclosed stone cavern at y=0..3 under thick stone roof at y=3..4 (x=1..3, z=1..3)
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    sec4Colors[LodSection.index(x, 4, z)] = grass;
+                    sec4Uvs[LodSection.index(x, 4, z)] = 10L;
+                }
+            }
+            for (int z = 1; z <= 3; z++) {
+                for (int x = 1; x <= 3; x++) {
+                    sec4Colors[LodSection.index(x, 0, z)] = caveFloor;
+                    sec4Uvs[LodSection.index(x, 0, z)] = 10L;
+                    sec4Colors[LodSection.index(x, 3, z)] = stone;
+                    sec4Uvs[LodSection.index(x, 3, z)] = 10L;
+                }
+            }
+            for (int z = 1; z <= 3; z++) {
+                sec4Colors[LodSection.index(1, 1, z)] = stone;
+                sec4Colors[LodSection.index(1, 2, z)] = stone;
+                sec4Colors[LodSection.index(3, 1, z)] = stone;
+                sec4Colors[LodSection.index(3, 2, z)] = stone;
+            }
+            for (int x = 1; x <= 3; x++) {
+                sec4Colors[LodSection.index(x, 1, 1)] = stone;
+                sec4Colors[LodSection.index(x, 2, 1)] = stone;
+                sec4Colors[LodSection.index(x, 1, 3)] = stone;
+                sec4Colors[LodSection.index(x, 2, 3)] = stone;
+            }
+
+            // Birch/oak tree centered at (8, 5..14, 8): 5-block tall trunk + 5-block thick foliage canopy
+            for (int y = 5; y <= 9; y++) {
+                sec4Colors[LodSection.index(8, y, 8)] = log;
+                sec4Uvs[LodSection.index(8, y, 8)] = 20L;
+            }
+            for (int y = 9; y <= 13; y++) {
+                for (int z = 6; z <= 10; z++) {
+                    for (int x = 6; x <= 10; x++) {
+                        if (x == 8 && z == 8 && y == 9) continue;
+                        sec4Colors[LodSection.index(x, y, z)] = leaves;
+                        sec4Uvs[LodSection.index(x, y, z)] = 30L;
+                    }
+                }
+            }
+
+            var colorMap = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<int[]>();
+            colorMap.put(4, sec4Colors);
+            var skyMap = dev.seedgenlod.lod.LodSkyLightSolver.solveColumnSkyLight(colorMap, 4, 4);
+            byte[] solvedSky = skyMap.get(4);
+            assertNotNull(solvedSky);
+
+            // Air under canopy next to trunk must keep soft vanilla skylight (not 0), deep cavern must be 0
+            int skyNextToTrunk = solvedSky[LodSection.index(7, 6, 8)] & 0xFF;
+            int skyInsideCave = solvedSky[LodSection.index(2, 1, 2)] & 0xFF;
+            assertEquals(true, skyNextToTrunk >= 9 && skyNextToTrunk <= 14,
+                    "Air under tree canopy must keep soft vanilla skylight (9..14), got " + skyNextToTrunk);
+            assertEquals(0, skyInsideCave, "Enclosed underground cavern must stay skyLight=0");
+
+            LodSection sec4 = pyramid.getOrCreateSection(0, 0, 4, 0);
+            sec4.fillFromArray(sec4Colors, sec4Uvs);
+            sec4.setSkyLightGrid(solvedSky);
+
+            assertNull(pyramid.computeCaveCoveredColumnMask(0, 0, 4, 0),
+                    "Foliage canopy (TAG_FOLIAGE_OPAQUE) must NOT trigger caveCoveredColumnMask");
+
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec4);
+            boolean checkedTrunk = false;
+            boolean checkedGroundUnderTree = false;
+            boolean checkedCave = false;
+            int[] q = mesh.packedQuads();
+            for (int i = 0; i < mesh.quadCount(); i++) {
+                int w0 = q[i * 4];
+                int qx = w0 & 0xF, qy = (w0 >>> 4) & 0xF, qz = (w0 >>> 8) & 0xF;
+                int w = ((w0 >>> 12) & 0xF) + 1;
+                int h = ((w0 >>> 16) & 0xF) + 1;
+                int face = (w0 >>> 20) & 0x7;
+                int atten = (w0 >>> 28) & 0xF;
+
+                if (qx == 8 && qz == 8 && qy <= 6 && qy + h > 6 && face != LodGreedyMesher.FACE_POS_Y && face != LodGreedyMesher.FACE_NEG_Y) {
+                    assertEquals(true, atten <= 6, "Tree trunk under canopy must have soft shade (atten <= 6), got " + atten);
+                    checkedTrunk = true;
+                }
+                if (face == LodGreedyMesher.FACE_POS_Y && qy == 4 && qx <= 7 && qx + w > 7 && qz <= 8 && qz + h > 8) {
+                    assertEquals(true, atten <= 6, "Grass under tree canopy must not turn cave-black, got " + atten);
+                    checkedGroundUnderTree = true;
+                }
+                if (face == LodGreedyMesher.FACE_POS_Y && qy == 0 && qx <= 2 && qx + w > 2 && qz <= 2 && qz + h > 2) {
+                    assertEquals(14, atten, "Enclosed cave floor must remain dark (skyAtten=14)");
+                    checkedCave = true;
+                }
+            }
+            assertEquals(true, checkedTrunk && checkedGroundUnderTree && checkedCave,
+                    "Must verify trunk shade, ground shade under canopy, and dark enclosed cave");
+        }
+    }
+
 }

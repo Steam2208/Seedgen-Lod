@@ -117,8 +117,12 @@ public final class LodMeshWorker {
                             section.lodLevel, section.sx, section.sy, section.sz);
                     long neighborBorderCaveMask = pyramid.computeNeighborBorderCaveMask(
                             section.lodLevel, section.sx, section.sy, section.sz);
+                    byte[] topSkyLightBorder = (neighbors[LodGreedyMesher.FACE_POS_Y] == null
+                            || neighbors[LodGreedyMesher.FACE_POS_Y].isEmpty())
+                            ? pyramid.computeTopSkyLightBorder(section.lodLevel, section.sx, section.sy, section.sz)
+                            : null;
                     LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(
-                            section, neighbors, quadProvider, caveCoveredMask, neighborBorderCaveMask);
+                            section, neighbors, quadProvider, caveCoveredMask, neighborBorderCaveMask, topSkyLightBorder);
                     section.commitDenseToSvdag();
                     readyMeshes.add(mesh);
                 } catch (Throwable e) {

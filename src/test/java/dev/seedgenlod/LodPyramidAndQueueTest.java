@@ -1918,4 +1918,62 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void skyLightNibbleStorageRoundTripsDiskAndPropagatesFoliageToParentLods(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setStorage(storage);
+
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            byte[] sky = new byte[LodSection.VOLUME];
+            java.util.Arrays.fill(sky, (byte) 15);
+            for (int y = 4; y <= 7; y++) {
+                for (int z = 4; z <= 7; z++) {
+                    for (int x = 4; x <= 7; x++) {
+                        int idx = LodSection.index(x, y, z);
+                        colors[idx] = (LodSection.TAG_FOLIAGE_OPAQUE << 24) | 0x00338822;
+                        uvs[idx] = 15L;
+                        sky[idx] = (byte) (11 + (y - 4));
+                    }
+                }
+            }
+            sky[LodSection.index(5, 2, 5)] = 10;
+
+            LodSection sec = pyramid.getOrCreateSection(0, 1, 4, 1);
+            sec.fillFromArray(colors, uvs);
+            sec.setSkyLightGrid(sky);
+            assertEquals(true, sec.hasSkyLights());
+            assertEquals(10, sec.getSkyLight(5, 2, 5));
+            assertEquals(15, sec.getSkyLight(0, 0, 0));
+
+            // Save and reload via LodRegionStorage / LodColumnCodec
+            storage.saveColumn(0, 1, 1, List.of(sec));
+            List<LodSection> reloaded = storage.loadColumn(0, 1, 1);
+            assertNotNull(reloaded);
+            assertEquals(1, reloaded.size());
+            LodSection loadedSec = reloaded.get(0);
+            assertEquals(true, loadedSec.hasSkyLights());
+            assertEquals(10, loadedSec.getSkyLight(5, 2, 5));
+            assertEquals(12, loadedSec.getSkyLight(5, 5, 5));
+            assertEquals(15, loadedSec.getSkyLight(0, 0, 0));
+            reloaded.forEach(LodSection::close);
+
+            // Upward propagation to LOD1 must preserve TAG_FOLIAGE_OPAQUE and skyLights
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 2, 2, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(
+                            4, colors, uvs, null, null, null, sky))
+            ));
+            LodSection lod1 = pyramid.getSection(1, 1, 2, 1);
+            assertNotNull(lod1);
+            assertEquals(true, lod1.hasSkyLights());
+            int lod1Leaf = lod1.get(2, 2, 2);
+            assertEquals(LodSection.TAG_FOLIAGE_OPAQUE, (lod1Leaf >>> 24) & 0xFF,
+                    "LOD1 downsampled canopy must preserve TAG_FOLIAGE_OPAQUE");
+            int lod1Sky = lod1.getSkyLight(2, 2, 2);
+            assertEquals(true, lod1Sky >= 11 && lod1Sky <= 14,
+                    "LOD1 foliage skyLight must stay soft (11..14), got " + lod1Sky);
+        }
+    }
+
 }
