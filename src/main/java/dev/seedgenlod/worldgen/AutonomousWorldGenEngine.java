@@ -144,14 +144,15 @@ public final class AutonomousWorldGenEngine {
             long[] uvs,
             @Nullable int[] subBoxes,
             @Nullable int[] blockIds,
-            @Nullable byte[] blockLights
+            @Nullable byte[] blockLights,
+            @Nullable byte[] skyLights
     ) {
         public GeneratedSectionData(int sy, int[] colors, long[] uvs) {
-            this(sy, colors, uvs, null, null, null);
+            this(sy, colors, uvs, null, null, null, null);
         }
 
         public GeneratedSectionData(int sy, int[] colors, long[] uvs, @Nullable int[] subBoxes) {
-            this(sy, colors, uvs, subBoxes, null, null);
+            this(sy, colors, uvs, subBoxes, null, null, null);
         }
 
         public GeneratedSectionData(
@@ -161,7 +162,18 @@ public final class AutonomousWorldGenEngine {
                 @Nullable int[] subBoxes,
                 @Nullable int[] blockIds
         ) {
-            this(sy, colors, uvs, subBoxes, blockIds, null);
+            this(sy, colors, uvs, subBoxes, blockIds, null, null);
+        }
+
+        public GeneratedSectionData(
+                int sy,
+                int[] colors,
+                long[] uvs,
+                @Nullable int[] subBoxes,
+                @Nullable int[] blockIds,
+                @Nullable byte[] blockLights
+        ) {
+            this(sy, colors, uvs, subBoxes, blockIds, blockLights, null);
         }
     }
 

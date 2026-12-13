@@ -6,6 +6,7 @@ import dev.seedgenlod.bake.BakedTemplate;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodSection;
+import dev.seedgenlod.lod.LodSkyLightSolver;
 import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import dev.seedgenlod.worldgen.context.VoxelRegionContext;
@@ -480,6 +481,9 @@ final class DetailLodChunkGenerator {
 
         // Convert ID sections into culled colored/UV LodSection payloads
         List<AutonomousWorldGenEngine.GeneratedSectionData> resultSections = new ArrayList<>(blockSections.size());
+        Int2ObjectOpenHashMap<int[]> colorSections = new Int2ObjectOpenHashMap<>(blockSections.size());
+        int minVisibleSecY = Integer.MAX_VALUE;
+        int maxVisibleSecY = Integer.MIN_VALUE;
         for (Int2ObjectOpenHashMap.Entry<int[]> entry : blockSections.int2ObjectEntrySet()) {
             int secY = entry.getIntKey();
             int[] ids = entry.getValue();
@@ -539,8 +543,24 @@ final class DetailLodChunkGenerator {
                 }
             }
             if (anyVisible) {
+                colorSections.put(secY, colors);
+                if (secY < minVisibleSecY) minVisibleSecY = secY;
+                if (secY > maxVisibleSecY) maxVisibleSecY = secY;
                 resultSections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
-                        secY, colors, uvs, subBoxes, blockIds, secLights));
+                        secY, colors, uvs, subBoxes, blockIds, secLights, null));
+            }
+        }
+        if (!resultSections.isEmpty()) {
+            Int2ObjectOpenHashMap<byte[]> skySections =
+                    LodSkyLightSolver.solveColumnSkyLight(colorSections, minVisibleSecY, maxVisibleSecY);
+            for (int i = 0; i < resultSections.size(); i++) {
+                AutonomousWorldGenEngine.GeneratedSectionData secData = resultSections.get(i);
+                byte[] sl = skySections.get(secData.sy());
+                if (sl != null) {
+                    resultSections.set(i, new AutonomousWorldGenEngine.GeneratedSectionData(
+                            secData.sy(), secData.colors(), secData.uvs(),
+                            secData.subBoxes(), secData.blockIds(), secData.blockLights(), sl));
+                }
             }
         }
         return new AutonomousWorldGenEngine.GeneratedLodColumn(0, cx, cz, resultSections, neighborOverhangs);
