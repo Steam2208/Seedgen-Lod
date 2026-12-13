@@ -360,7 +360,8 @@ public final class IrisSodiumShadowPatcher {
         if (fragSrc.contains("rayStart")
                 || fragSrc.contains("shadow_texel")
                 || fragSrc.contains("volumetricLight")
-                || fragSrc.contains("water_fog_vl")) {
+                || fragSrc.contains("water_fog_vl")
+                || (fragSrc.contains("GetShadowOnCloudPosition") && !fragSrc.contains("GetShadowPos"))) {
             return false;
         }
         if (passName.startsWith("deferred")) {
