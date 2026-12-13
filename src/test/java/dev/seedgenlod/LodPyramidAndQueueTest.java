@@ -1706,4 +1706,89 @@ final class LodPyramidAndQueueTest {
         assertEquals(baselineUsed, OffHeapTracker.getUsedBytes(), "All staged and committed sections must release cleanly");
     }
 
+    @Test
+    void smartDeltaIngestSkipsUnchangedSeedgenAndAppliesDungeonDiff() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int grass = (LodSection.TAG_OPAQUE << 24) | 0x00448833;
+            int dungeonCobble = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00525252;
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    colors[LodSection.index(x, 4, z)] = grass;
+                    uvs[LodSection.index(x, 4, z)] = 100L;
+                }
+            }
+
+            // 1) Initial seedgen chunk populates LOD0..LOD1; drain dirty queues to establish clean baseline
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors.clone(), uvs.clone()))
+            ));
+            LodSection sec = pyramid.getSection(0, 0, 4, 0);
+            assertNotNull(sec);
+            assertEquals(true, sec.matchesVoxels(colors, uvs, null, null),
+                    "Dense staged seedgen section must match identical incoming chunk voxels");
+            pyramid.drainDirtyMeshKeys(64);
+            sec.clearDirtyMesh();
+            sec.clearDirtyDisk();
+            assertEquals(0, pyramid.getDirtyMeshCount());
+            assertEquals(LodSection.ORIGIN_SEEDGEN, sec.getOriginFlags());
+            assertEquals(0L, sec.getRevision());
+
+            Field ingestorField = LodWorldPyramid.class.getDeclaredField("ingestor");
+            ingestorField.setAccessible(true);
+            Object ingestor = ingestorField.get(pyramid);
+            Method applySection = ingestor.getClass().getDeclaredMethod(
+                    "applyPopulatedSectionOnIngest",
+                    long.class, int.class, int.class, int.class, long.class,
+                    boolean.class, int[].class, long[].class, int[].class, int[].class);
+            applySection.setAccessible(true);
+
+            long key0 = LodWorldPyramid.packKey(0, 0, 4, 0);
+            long colKey0 = LodWorldPyramid.packKey(0, 0, 0, 0);
+
+            // 2) Real client chunk with identical voxels skips SVDAG re-pack, mesh dirtying, disk flush & LOD propagation
+            boolean unchangedResult = (boolean) applySection.invoke(
+                    ingestor, key0, 0, 4, 0, colKey0, true,
+                    colors.clone(), uvs.clone(), new int[LodSection.VOLUME], null);
+            assertFalse(unchangedResult, "Identical seedgen section must skip redundant real-chunk update");
+            assertEquals(0, pyramid.getDirtyMeshCount());
+            assertFalse(sec.isDirtyMesh());
+            assertFalse(sec.isDirtyDisk());
+            assertEquals(0L, sec.getRevision());
+            assertEquals(LodSection.ORIGIN_SEEDGEN, sec.getOriginFlags());
+
+            // 3) Real client chunk with added dungeon/build blocks updates LOD0 to ORIGIN_AUTHORED and propagates to LOD1..7
+            int[] dungeonColors = colors.clone();
+            long[] dungeonUvs = uvs.clone();
+            int[] dungeonSubs = new int[LodSection.VOLUME];
+            int[] dungeonBids = new int[LodSection.VOLUME];
+            for (int y = 4; y <= 5; y++) {
+                for (int z = 4; z <= 5; z++) {
+                    for (int x = 4; x <= 5; x++) {
+                        int idx = LodSection.index(x, y, z);
+                        dungeonColors[idx] = dungeonCobble;
+                        dungeonUvs[idx] = 200L;
+                    }
+                }
+            }
+            dungeonSubs[LodSection.index(4, 5, 4)] = 0x11223344;
+            dungeonBids[LodSection.index(4, 5, 4)] = 77;
+            assertFalse(sec.matchesVoxels(dungeonColors, dungeonUvs, dungeonSubs, dungeonBids));
+
+            boolean changedResult = (boolean) applySection.invoke(
+                    ingestor, key0, 0, 4, 0, colKey0, true,
+                    dungeonColors, dungeonUvs, dungeonSubs, dungeonBids);
+            assertEquals(true, changedResult, "Chunk containing dungeon/structure diff must update LOD0 and pyramid");
+            assertEquals(LodSection.ORIGIN_AUTHORED, sec.getOriginFlags());
+            assertEquals(1L, sec.getRevision());
+            assertEquals(true, sec.isDirtyMesh());
+            assertEquals(true, sec.isDirtyDisk());
+            assertEquals(true, sec.matchesVoxels(dungeonColors, dungeonUvs, dungeonSubs, dungeonBids));
+            var dirtyAfterDiff = pyramid.drainDirtyMeshKeys(64);
+            assertEquals(true, dirtyAfterDiff.contains(LodWorldPyramid.packKey(1, 0, 2, 0)),
+                    "Dungeon/build diff must propagate upward into parent LOD1");
+        }
+    }
+
 }

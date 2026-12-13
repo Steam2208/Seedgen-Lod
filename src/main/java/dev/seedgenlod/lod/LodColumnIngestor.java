@@ -487,6 +487,78 @@ final class LodColumnIngestor {
         }
     }
 
+    private boolean clearSectionOnIngest(
+            long key0,
+            int chunkX,
+            int sy,
+            int chunkZ,
+            long lod0ColKey,
+            boolean fromRealClientChunk
+    ) {
+        LodSection existing = pyramid.getInternalSection(key0);
+        if (existing == null || existing.isEmpty()) {
+            return false;
+        }
+        synchronized (existing) {
+            existing.clear();
+            if (fromRealClientChunk) {
+                existing.setOriginFlags(LodSection.ORIGIN_AUTHORED);
+                existing.incrementRevision();
+            }
+        }
+        markChangedAndPropagate(key0, chunkX, sy, chunkZ, lod0ColKey, fromRealClientChunk, existing);
+        return true;
+    }
+
+    boolean applyPopulatedSectionOnIngest(
+            long key0,
+            int chunkX,
+            int sy,
+            int chunkZ,
+            long lod0ColKey,
+            boolean fromRealClientChunk,
+            int[] colors,
+            long[] uvs,
+            @Nullable int[] subBoxes,
+            @Nullable int[] blockIds
+    ) {
+        LodSection existing = pyramid.getInternalSection(key0);
+        if (fromRealClientChunk && existing != null
+                && existing.matchesVoxels(colors, uvs, subBoxes, blockIds)) {
+            return false;
+        }
+        LodSection lod0 = existing != null ? existing
+                : pyramid.getOrCreateInternalSection(key0, 0, chunkX, sy, chunkZ);
+        synchronized (lod0) {
+            lod0.fillFromArray(colors, uvs, subBoxes, blockIds);
+            if (fromRealClientChunk) {
+                lod0.setOriginFlags(LodSection.ORIGIN_AUTHORED);
+                lod0.incrementRevision();
+            } else {
+                lod0.setOriginFlags(LodSection.ORIGIN_SEEDGEN);
+            }
+        }
+        markChangedAndPropagate(key0, chunkX, sy, chunkZ, lod0ColKey, fromRealClientChunk, lod0);
+        return true;
+    }
+
+    private void markChangedAndPropagate(
+            long key0,
+            int chunkX,
+            int sy,
+            int chunkZ,
+            long lod0ColKey,
+            boolean fromRealClientChunk,
+            LodSection section
+    ) {
+        pyramid.markSectionMeshDirty(key0);
+        pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
+        pyramid.markDirtyDiskColumn(lod0ColKey);
+        if (fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get()) {
+            propagator.propagateUpward(0, chunkX, sy, chunkZ, section);
+        }
+    }
+
     void ingestSectionsInternal(
             ChunkPos pos,
             int minSectionY,
@@ -523,6 +595,7 @@ final class LodColumnIngestor {
             return;
         }
         boolean anyVisibleInChunk = pyramid.isChunkAuthoredInternal(chunkKey);
+        boolean anySectionChanged = false;
 
         int baseWorldX = pos.getMinBlockX();
         int baseWorldZ = pos.getMinBlockZ();
@@ -557,23 +630,8 @@ final class LodColumnIngestor {
                         passedCaveRoof[col] = true;
                     }
                 }
-                LodSection existing = pyramid.getInternalSection(key0);
-                if (existing != null && !existing.isEmpty()) {
-                    synchronized (existing) {
-                        existing.clear();
-                        if (fromRealClientChunk) {
-                            existing.setOriginFlags(LodSection.ORIGIN_AUTHORED);
-                            existing.incrementRevision();
-                        }
-                    }
-                    pyramid.markSectionMeshDirty(key0);
-                    pyramid.markNeighborMeshesDirty(0, pos.x, sy, pos.z);
-                    pyramid.markDirtyDiskColumn(lod0ColKey);
-                    if (fromRealClientChunk || !Config.FAST_SURFACE_MODE.get()) {
-                        propagator.propagateUpward(0, pos.x, sy, pos.z, existing);
-                    }
-                } else if (fromRealClientChunk) {
-                    pyramid.markDirtyDiskColumn(lod0ColKey);
+                if (clearSectionOnIngest(key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk)) {
+                    anySectionChanged = true;
                 }
                 continue;
             }
@@ -679,40 +737,20 @@ final class LodColumnIngestor {
             }
 
             if (!anyVisible) {
-                LodSection existing = pyramid.getInternalSection(key0);
-                if (existing != null && !existing.isEmpty()) {
-                    existing.clear();
-                    pyramid.markSectionMeshDirty(key0);
-                    pyramid.markNeighborMeshesDirty(0, pos.x, sy, pos.z);
-                    pyramid.markDirtyDiskColumn(lod0ColKey);
-                    if (fromRealClientChunk || !Config.FAST_SURFACE_MODE.get()) {
-                        propagator.propagateUpward(0, pos.x, sy, pos.z, existing);
-                    }
-                } else if (fromRealClientChunk) {
-                    pyramid.markDirtyDiskColumn(lod0ColKey);
+                if (clearSectionOnIngest(key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk)) {
+                    anySectionChanged = true;
                 }
                 continue;
             }
 
-            LodSection lod0 = pyramid.getOrCreateInternalSection(key0, 0, pos.x, sy, pos.z);
-            synchronized (lod0) {
-                lod0.fillFromArray(buffer, uvBuffer, subBoxBuffer, anyModel ? blockIdBuffer : null);
-                if (fromRealClientChunk) {
-                    lod0.setOriginFlags(LodSection.ORIGIN_AUTHORED);
-                    lod0.incrementRevision();
-                } else {
-                    lod0.setOriginFlags(LodSection.ORIGIN_SEEDGEN);
-                }
-            }
             anyVisibleInChunk = true;
-            pyramid.markSectionMeshDirty(key0);
-            pyramid.markNeighborMeshesDirty(0, pos.x, sy, pos.z);
-            pyramid.markDirtyDiskColumn(lod0ColKey);
-            if (fromRealClientChunk || !Config.FAST_SURFACE_MODE.get()) {
-                propagator.propagateUpward(0, pos.x, sy, pos.z, lod0);
+            if (applyPopulatedSectionOnIngest(
+                    key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk,
+                    buffer, uvBuffer, subBoxBuffer, anyModel ? blockIdBuffer : null)) {
+                anySectionChanged = true;
             }
         }
-        if (fromRealClientChunk || !Config.FAST_SURFACE_MODE.get()) {
+        if (anySectionChanged && (fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get())) {
             int minPopulatedSy = Integer.MAX_VALUE;
             for (int secIdx = 0; secIdx < chunkSections.length; secIdx++) {
                 int sy = minSectionY + secIdx;

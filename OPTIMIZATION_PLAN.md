@@ -60,14 +60,14 @@
     - Для генераторов без `NoiseSettings` (`Tier.CUSTOM` / `BASE_COLUMN`) сохраняется штатный фолбэк.
 - **Проверка:** сравнительный тест точности поверхности и пещерного входа в `WorldgenVerificationTest`.
 
-## [x] Шаг 7. Прямой мешинг `LOD0` из плотного буфера без лишнего SVDAG round-trip (Таблица п. 1)
+## [x] Шаг 7. Прямой мешинг `LOD0` из плотного буфера без лишнего SVDAG round-trip (Таблица п. 1) (`a2e8a43`)
 **Цель:** убрать ~25–35% лишнего CPU на двойной паковке-распаковке `SvdagBrickPool` при потоковой генерации `LOD0`.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/render/common/LodGreedyMesher.java`, `src/main/java/dev/seedgenlod/lod/LodSection.java`, `src/main/java/dev/seedgenlod/lod/LodColumnIngestor.java`, `src/main/java/dev/seedgenlod/render/common/LodMeshWorker.java`:
     - Вынести плотный мешер-вход для свежесгенерированных секций `LOD0` с сохранением компактных пограничных срезов (`16×16`) для пере-мешинга стыков при появлении соседа, а упаковку в `SvdagBrickPool` выполнять лениво для кэширования и сохранения на диск.
 - **Проверка:** `LodMesherVerificationTest`, `LodPyramidAndQueueTest`, полная сборка.
 
-## [ ] Шаг 8. Умный дельта-ингест реальных чанков вместо полного пересчёта (Таблица п. 2)
+## [x] Шаг 8. Умный дельта-ингест реальных чанков вместо полного пересчёта (Таблица п. 2)
 **Цель:** убрать дублирующий переингест неизменённых ванильных чанков при движении игрока, сохранив данжи, постройки и точность для зума/бинокля.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/client/events/ClientLifecycleHandler.java`, `src/main/java/dev/seedgenlod/lod/LodColumnIngestor.java`, `src/main/java/dev/seedgenlod/lod/LodWorldPyramid.java`:

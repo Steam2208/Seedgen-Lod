@@ -697,6 +697,67 @@ public final class LodSection implements AutoCloseable {
     }
 
     /**
+     * Checks whether incoming dense section voxel buffers match this section's current voxels byte-for-byte,
+     * allowing real-chunk reloads and unchanged seedgen sections to skip SVDAG re-packing, meshing, and LOD1..7 propagation.
+     */
+    public synchronized boolean matchesVoxels(
+            int[] srcColors,
+            long[] srcUvs,
+            @Nullable int[] srcSubBoxes,
+            @Nullable int[] srcBlockIds
+    ) {
+        if (closed || nonEmptyCount == 0 || (denseStaging == null && rootHandle == OffHeapSlabArena.NULL_HANDLE)) {
+            return false;
+        }
+        int[] curColors;
+        long[] curUvs;
+        int[] curSubBoxes;
+        int[] curBlockIds;
+        if (denseStaging != null) {
+            curColors = denseStaging.colors;
+            curUvs = denseStaging.uvs;
+            curSubBoxes = denseStaging.subBoxes;
+            curBlockIds = denseStaging.blockIds;
+        } else {
+            SectionScratch s = SCRATCH.get();
+            Arrays.fill(s.secUvs, 0L);
+            if (hasSubBoxes) Arrays.fill(s.secSubBoxes, 0);
+            if (hasBlockIds) Arrays.fill(s.secBlockIds, 0);
+            extractToScratchLocked(
+                    s.secColors, s.secUvs,
+                    hasSubBoxes ? s.secSubBoxes : null,
+                    hasBlockIds ? s.secBlockIds : null
+            );
+            curColors = s.secColors;
+            curUvs = s.secUvs;
+            curSubBoxes = hasSubBoxes ? s.secSubBoxes : null;
+            curBlockIds = hasBlockIds ? s.secBlockIds : null;
+        }
+        for (int i = 0; i < VOLUME; i++) {
+            int c = srcColors[i];
+            if (curColors[i] != c) {
+                return false;
+            }
+            if (c != 0) {
+                if (curUvs[i] != srcUvs[i]) {
+                    return false;
+                }
+                int expectedSb = srcSubBoxes != null ? srcSubBoxes[i] : 0;
+                int curSb = curSubBoxes != null ? curSubBoxes[i] : 0;
+                if (curSb != expectedSb) {
+                    return false;
+                }
+                int expectedBid = srcBlockIds != null ? srcBlockIds[i] : 0;
+                int curBid = curBlockIds != null ? curBlockIds[i] : 0;
+                if (curBid != expectedBid) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
      * Interior Rock Collapsing: replaces buried opaque voxels strictly inside (1..14)^3
      * surrounded on all 6 faces by opaque voxels with {@link #SOLID_INTERIOR_SENTINEL},
      * allowing hidden core 4x4x4 bricks to collapse into zero-byte uniform SVDAG nodes.
