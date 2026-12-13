@@ -1558,4 +1558,12 @@ final class WorldgenVerificationTest {
         assertEquals(sandColor, coarseSec1.colors()[cIdxBed],
                 "Coarse LOD2 lakebed must stay below the water voxel");
     }
+
+    @Test
+    void structureManagerProvidesNonNullRegistryAccessForCustomDecorators() {
+        var dummyReg = net.minecraft.core.RegistryAccess.EMPTY;
+        var mgr = new dev.seedgenlod.worldgen.terrain.SeedTerrainGenerator.NoOpStructureManager(12345L, dummyReg);
+        assertSame(dummyReg, mgr.registryAccess(),
+                "NoOpStructureManager must return bound RegistryAccess so custom ChunkGenerator decorators never NPE");
+    }
 }

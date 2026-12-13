@@ -26,6 +26,8 @@ final class LodPyramidPropagator {
         long[] pUvs = ws.parentUvs;
         int[] pSubs = ws.parentSubBoxes;
         int[] pBids = ws.parentBlockIds;
+        byte[] childLights = ws.childBlockLights;
+        byte[] pLights = ws.parentBlockLights;
 
         while (currentLevel < LodWorldPyramid.MAX_LOD_LEVEL) {
             int parentLevel = currentLevel + 1;
@@ -40,24 +42,42 @@ final class LodPyramidPropagator {
             int yCount = compressY ? 8 : 16;
             int dyStep = compressY ? 2 : 1;
 
+            boolean childHasLights;
             synchronized (current) {
                 Arrays.fill(childUvs, 0L);
                 current.extractToScratch(childColors, childUvs, null, null);
+                childHasLights = current.hasBlockLights();
+                if (childHasLights) {
+                    current.extractBlockLightsToScratch(childLights);
+                }
             }
 
             long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
             LodSection parent = pyramid.getOrCreateInternalSection(parentKey, parentLevel, psx, psy, psz);
 
             boolean anyChanged = false;
+            boolean lightsChanged = false;
             boolean borderChanged = false;
             boolean refinedAdded = false;
             synchronized (parent) {
                 boolean hasSub = parent.hasSubBoxes();
                 boolean hasBid = parent.hasBlockIds();
+                boolean parentHasLights = parent.hasBlockLights();
+                boolean processLights = childHasLights || parentHasLights;
                 Arrays.fill(pUvs, 0L);
                 if (hasSub) Arrays.fill(pSubs, 0);
                 if (hasBid) Arrays.fill(pBids, 0);
                 parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                if (processLights) {
+                    if (parentHasLights) {
+                        parent.extractBlockLightsToScratch(pLights);
+                    } else {
+                        Arrays.fill(pLights, (byte) 0);
+                    }
+                    if (!childHasLights) {
+                        Arrays.fill(childLights, (byte) 0);
+                    }
+                }
 
                 for (int z = 0; z < 8; z++) {
                     int cz = z * 2;
@@ -94,15 +114,29 @@ final class LodPyramidPropagator {
                                     borderChanged = true;
                                 }
                             }
+                            if (processLights) {
+                                byte bl = LodVoxelDownsampler.downsampleBlockLightBoxArray(
+                                        childLights, cx, cy, cz, dyStep);
+                                if (pLights[pIdx] != bl) {
+                                    pLights[pIdx] = bl;
+                                    lightsChanged = true;
+                                    if (xzBorder || py == 0 || py == 15) {
+                                        borderChanged = true;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 if (anyChanged) {
                     parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
                 }
+                if (lightsChanged) {
+                    parent.setBlockLightGrid(pLights);
+                }
             }
 
-            if (anyChanged) {
+            if (anyChanged || lightsChanged) {
                 pyramid.markSectionMeshDirty(parentKey);
                 if (borderChanged) {
                     pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);

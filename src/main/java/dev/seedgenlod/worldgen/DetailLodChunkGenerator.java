@@ -472,6 +472,12 @@ final class DetailLodChunkGenerator {
             }
         }
 
+        // Propagate blocklight from emissive blocks (including invisible Blocks.LIGHT) and karst cave lights
+        Int2ObjectOpenHashMap<byte[]> lightSections = computeChunkBlockLights(
+                palette, baseWx, baseWz, allowDeepCaves && terrain.hasGeneratorForestCover(),
+                blockSections, caveShellMask
+        );
+
         // Convert ID sections into culled colored/UV LodSection payloads
         List<AutonomousWorldGenEngine.GeneratedSectionData> resultSections = new ArrayList<>(blockSections.size());
         for (Int2ObjectOpenHashMap.Entry<int[]> entry : blockSections.int2ObjectEntrySet()) {
@@ -479,6 +485,7 @@ final class DetailLodChunkGenerator {
             int[] ids = entry.getValue();
             int[] bIds = biomeSections.get(secY);
             long[] caveBits = caveShellMask != null ? caveShellMask.get(secY) : null;
+            byte[] secLights = lightSections != null ? lightSections.get(secY) : null;
             int[] colors = new int[LodSection.VOLUME];
             long[] uvs = new long[LodSection.VOLUME];
             int[] subBoxes = null;
@@ -532,7 +539,8 @@ final class DetailLodChunkGenerator {
                 }
             }
             if (anyVisible) {
-                resultSections.add(new AutonomousWorldGenEngine.GeneratedSectionData(secY, colors, uvs, subBoxes, blockIds));
+                resultSections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
+                        secY, colors, uvs, subBoxes, blockIds, secLights));
             }
         }
         return new AutonomousWorldGenEngine.GeneratedLodColumn(0, cx, cz, resultSections, neighborOverhangs);
@@ -748,6 +756,133 @@ final class DetailLodChunkGenerator {
         }
         BlockState state = engine.palette.toBlockState(blockId);
         return state.is(BlockTags.LOGS);
+    }
+
+    @Nullable
+    private Int2ObjectOpenHashMap<byte[]> computeChunkBlockLights(
+            @Nullable BlockPalette palette,
+            int baseWx,
+            int baseWz,
+            boolean synthesizeKarstCaveAirLights,
+            Int2ObjectOpenHashMap<int[]> blockSections,
+            @Nullable Int2ObjectOpenHashMap<long[]> caveShellMask
+    ) {
+        if (blockSections.isEmpty()) {
+            return null;
+        }
+        Int2ObjectOpenHashMap<byte[]> lights = null;
+        it.unimi.dsi.fastutil.ints.IntArrayList queue = null;
+
+        for (Int2ObjectOpenHashMap.Entry<int[]> entry : blockSections.int2ObjectEntrySet()) {
+            int secY = entry.getIntKey();
+            int[] ids = entry.getValue();
+            long[] caveBits = caveShellMask != null ? caveShellMask.get(secY) : null;
+            int baseWy = secY << 4;
+            for (int y = 0; y < 16; y++) {
+                int yOff = y << 8;
+                int wy = baseWy + y;
+                for (int z = 0; z < 16; z++) {
+                    int zOff = yOff | (z << 4);
+                    int wz = baseWz + z;
+                    for (int x = 0; x < 16; x++) {
+                        int idx = zOff | x;
+                        int id = ids[idx];
+                        int emit = 0;
+                        if (id != BlockPalette.AIR_ID && palette != null) {
+                            if (id != engine.stoneId && id != engine.deepslateId && id != engine.waterId
+                                    && id != engine.grassBlockId && id != engine.dirtId) {
+                                BlockState st = palette.toBlockState(id);
+                                emit = st.getLightEmission();
+                            }
+                        } else if (synthesizeKarstCaveAirLights && id == BlockPalette.AIR_ID && caveBits != null) {
+                            boolean nearShell = (x > 0 && (caveBits[(idx - 1) >>> 6] & (1L << ((idx - 1) & 63))) != 0L)
+                                    || (x < 15 && (caveBits[(idx + 1) >>> 6] & (1L << ((idx + 1) & 63))) != 0L)
+                                    || (z > 0 && (caveBits[(idx - 16) >>> 6] & (1L << ((idx - 16) & 63))) != 0L)
+                                    || (z < 15 && (caveBits[(idx + 16) >>> 6] & (1L << ((idx + 16) & 63))) != 0L);
+                            if (nearShell && ((x + wy + z) & 3) == 0) {
+                                int wx = baseWx + x;
+                                double wave = Math.sin(0.065 * wx - 0.055 * wz + 0.08 * wy);
+                                if (wave > 0.72) {
+                                    emit = 11;
+                                }
+                            }
+                        }
+                        if (emit > 0) {
+                            if (lights == null) {
+                                lights = new Int2ObjectOpenHashMap<>(blockSections.size());
+                                queue = new it.unimi.dsi.fastutil.ints.IntArrayList(64);
+                            }
+                            byte[] secL = lights.get(secY);
+                            if (secL == null) {
+                                secL = new byte[LodSection.VOLUME];
+                                lights.put(secY, secL);
+                            }
+                            if ((secL[idx] & 0xFF) < emit) {
+                                secL[idx] = (byte) emit;
+                                queue.add((secY << 12) | idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (lights == null || queue == null || queue.isEmpty()) {
+            return null;
+        }
+
+        int[] dxs = {1, -1, 0, 0, 0, 0};
+        int[] dys = {0, 0, 1, -1, 0, 0};
+        int[] dzs = {0, 0, 0, 0, 1, -1};
+        int head = 0;
+        while (head < queue.size()) {
+            int packed = queue.getInt(head++);
+            int secY = packed >> 12;
+            int idx = packed & 0xFFF;
+            byte[] curSecL = lights.get(secY);
+            int curL = curSecL != null ? (curSecL[idx] & 0xFF) : 0;
+            if (curL <= 1) {
+                continue;
+            }
+            int nextL = curL - 1;
+            int lx = idx & 0xF;
+            int lz = (idx >> 4) & 0xF;
+            int ly = (idx >> 8) & 0xF;
+            for (int d = 0; d < 6; d++) {
+                int nx = lx + dxs[d];
+                int ny = ly + dys[d];
+                int nz = lz + dzs[d];
+                if (nx < 0 || nx > 15 || nz < 0 || nz > 15) {
+                    continue;
+                }
+                int nSecY = secY;
+                if (ny < 0) {
+                    nSecY = secY - 1;
+                    ny = 15;
+                } else if (ny > 15) {
+                    nSecY = secY + 1;
+                    ny = 0;
+                }
+                int[] nIds = blockSections.get(nSecY);
+                if (nIds == null) {
+                    continue;
+                }
+                int nIdx = LodSection.index(nx, ny, nz);
+                int nId = nIds[nIdx];
+                boolean blocksLight = (nId != BlockPalette.AIR_ID) && isOccludingBlock(nId);
+                byte[] nSecL = lights.get(nSecY);
+                if (nSecL == null) {
+                    nSecL = new byte[LodSection.VOLUME];
+                    lights.put(nSecY, nSecL);
+                }
+                if ((nSecL[nIdx] & 0xFF) < nextL) {
+                    nSecL[nIdx] = (byte) nextL;
+                    if (!blocksLight && nextL > 1) {
+                        queue.add((nSecY << 12) | nIdx);
+                    }
+                }
+            }
+        }
+        return lights;
     }
 
     private static double evalShellTrilinear(

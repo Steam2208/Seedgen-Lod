@@ -160,7 +160,7 @@ public final class ExactSeedStructurePlacer {
      */
     public StructureManager bindAndCreateStructureManager(ProtoChunk centerChunk) {
         if (surfaceStructureSets.isEmpty()) {
-            return new ChunkStructureManager(seed, Collections.emptyList());
+            return new ChunkStructureManager(serverLevel, registries, seed, Collections.emptyList());
         }
         ChunkPos targetChunk = centerChunk.getPos();
         BoundingBox chunkBB = new BoundingBox(
@@ -170,6 +170,10 @@ public final class ExactSeedStructurePlacer {
                 targetChunk.getMaxBlockX(),
                 heightAccessor.getMaxBuildHeight() - 1,
                 targetChunk.getMaxBlockZ()
+        );
+        BoundingBox nearBB = new BoundingBox(
+                chunkBB.minX() - 16, chunkBB.minY(), chunkBB.minZ() - 16,
+                chunkBB.maxX() + 16, chunkBB.maxY(), chunkBB.maxZ() + 16
         );
         List<StructureStart>[] overlappingHolder = new List[1];
         Map<Structure, StructureStart>[] ownHolder = new Map[1];
@@ -195,9 +199,11 @@ public final class ExactSeedStructurePlacer {
                             if (ownHolder[0] == null) ownHolder[0] = new HashMap<>(4);
                             ownHolder[0].put(start.getStructure(), start);
                         }
-                        if (start.getBoundingBox().intersects(chunkBB)) {
+                        if (start.getBoundingBox().intersects(nearBB)) {
                             if (overlappingHolder[0] == null) overlappingHolder[0] = new ArrayList<>(4);
                             overlappingHolder[0].add(start);
+                        }
+                        if (start.getBoundingBox().intersects(chunkBB)) {
                             if (refHolder[0] == null) refHolder[0] = new HashMap<>(4);
                             refHolder[0].computeIfAbsent(start.getStructure(), k -> new LongOpenHashSet()).add(packedOrigin);
                         }
@@ -210,7 +216,8 @@ public final class ExactSeedStructurePlacer {
         if (refHolder[0] != null) {
             centerChunk.setAllReferences(refHolder[0]);
         }
-        return new ChunkStructureManager(seed, overlappingHolder[0] != null ? overlappingHolder[0] : Collections.emptyList());
+        return new ChunkStructureManager(serverLevel, registries, seed,
+                overlappingHolder[0] != null ? overlappingHolder[0] : Collections.emptyList());
     }
 
     /**
@@ -416,7 +423,7 @@ public final class ExactSeedStructurePlacer {
                 genLevel.getMaxBuildHeight() - 1,
                 targetChunk.getMaxBlockZ()
         );
-        ChunkStructureManager localStructureManager = new ChunkStructureManager(seed, overlapping);
+        ChunkStructureManager localStructureManager = new ChunkStructureManager(serverLevel, registries, seed, overlapping);
         WorldgenRandom placeRandom = new WorldgenRandom(new XoroshiroRandomSource(0L));
         long popSeed = placeRandom.setDecorationSeed(seed, targetChunk.getMinBlockX(), targetChunk.getMinBlockZ());
 
@@ -614,11 +621,29 @@ public final class ExactSeedStructurePlacer {
     }
 
     private static final class ChunkStructureManager extends StructureManager {
+        private final RegistryAccess registries;
         private final List<StructureStart> overlappingStarts;
 
-        ChunkStructureManager(long seed, List<StructureStart> overlappingStarts) {
-            super(null, new WorldOptions(seed, false, false), null);
+        ChunkStructureManager(
+                @Nullable ServerLevel serverLevel,
+                RegistryAccess registries,
+                long seed,
+                List<StructureStart> overlappingStarts
+        ) {
+            super(
+                    serverLevel,
+                    serverLevel != null && serverLevel.getServer() != null
+                            ? serverLevel.getServer().getWorldData().worldGenOptions()
+                            : new WorldOptions(seed, false, false),
+                    null
+            );
+            this.registries = registries;
             this.overlappingStarts = overlappingStarts;
+        }
+
+        @Override
+        public RegistryAccess registryAccess() {
+            return registries;
         }
 
         @Override

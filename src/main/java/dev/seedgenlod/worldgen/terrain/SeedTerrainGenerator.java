@@ -679,8 +679,21 @@ public final class SeedTerrainGenerator {
      * Minimal StructureManager stub that avoids touching any ServerLevel or ChunkAccess for structures.
      */
     public static final class NoOpStructureManager extends StructureManager {
+        @Nullable
+        private final RegistryAccess registries;
+
         public NoOpStructureManager(long seed) {
+            this(seed, null);
+        }
+
+        public NoOpStructureManager(long seed, @Nullable RegistryAccess registries) {
             super(null, new WorldOptions(seed, false, false), null);
+            this.registries = registries;
+        }
+
+        @Override
+        public RegistryAccess registryAccess() {
+            return registries != null ? registries : super.registryAccess();
         }
 
         @Override

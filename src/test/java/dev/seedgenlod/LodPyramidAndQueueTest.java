@@ -1841,4 +1841,81 @@ final class LodPyramidAndQueueTest {
                 "Once viewport demand drains, Pass-2 detail upgrades must be permitted alongside spirals");
     }
 
+    @Test
+    void invisibleBlockLightPropagatesAcrossSectionBoundariesAndCoarseLods() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            LodSection litCenter = pyramid.getOrCreateSection(0, 0, 0, 0);
+            LodSection caveFloorWest = pyramid.getOrCreateSection(0, -1, 0, 0);
+
+            // Place cave walls in (-1, 0, 0) along x=15 with zero emissive blocks inside, and invisible light
+            // in (0, 0, 0) along air boundary x=0 (mimicking LightLayer.BLOCK from Blocks.LIGHT).
+            int[] floorColors = new int[LodSection.VOLUME];
+            long[] floorUvs = new long[LodSection.VOLUME];
+            for (int y = 2; y <= 6; y++) {
+                for (int z = 4; z <= 8; z++) {
+                    floorColors[LodSection.index(15, y, z)] = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00585858;
+                    floorUvs[LodSection.index(15, y, z)] = 10L;
+                }
+            }
+            caveFloorWest.fillFromArray(floorColors, floorUvs);
+
+            int[] airNeighborColors = new int[LodSection.VOLUME];
+            long[] airNeighborUvs = new long[LodSection.VOLUME];
+            airNeighborColors[LodSection.index(8, 2, 8)] = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00404040;
+            airNeighborUvs[LodSection.index(8, 2, 8)] = 10L;
+            litCenter.fillFromArray(airNeighborColors, airNeighborUvs);
+            byte[] invisibleBl = new byte[LodSection.VOLUME];
+            invisibleBl[LodSection.index(0, 4, 6)] = 11; // light level 11 in adjacent chunk air
+            litCenter.setBlockLightGrid(invisibleBl);
+
+            LodSection[] neighbors = new LodSection[6];
+            neighbors[LodGreedyMesher.FACE_POS_X] = litCenter;
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(caveFloorWest, neighbors);
+            boolean sawInvisibleLitFace = false;
+            for (int q = 0; q < mesh.quadCount(); q++) {
+                int w0 = mesh.packedQuads()[q * 4];
+                int face = (w0 >>> 20) & 0x7;
+                int tag = (mesh.packedQuads()[q * 4 + 1] >>> 24) & 0xFF;
+                if (face == LodGreedyMesher.FACE_POS_X && tag == 0xEB) {
+                    sawInvisibleLitFace = true;
+                }
+            }
+            assertEquals(true, sawInvisibleLitFace,
+                    "Cave wall bordering adjacent section air with blockLight=11 must emit 0xEB blocklight tag");
+
+            // Verify upward propagation to LOD1 preserves invisible blockLight in parent LOD1 section
+            Field ingF = LodWorldPyramid.class.getDeclaredField("ingestor");
+            ingF.setAccessible(true);
+            Object ing = ingF.get(pyramid);
+            Method applyLit = ing.getClass().getDeclaredMethod(
+                    "applyPopulatedSectionOnIngest",
+                    long.class, int.class, int.class, int.class, long.class,
+                    boolean.class, int[].class, long[].class, int[].class, int[].class, byte[].class);
+            applyLit.setAccessible(true);
+            byte[] blLod0 = new byte[LodSection.VOLUME];
+            blLod0[LodSection.index(0, 4, 6)] = 11;
+            int[] cLod0 = new int[LodSection.VOLUME];
+            long[] uLod0 = new long[LodSection.VOLUME];
+            cLod0[LodSection.index(0, 4, 7)] = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00585858;
+            uLod0[LodSection.index(0, 4, 7)] = 10L;
+            applyLit.invoke(ing, LodWorldPyramid.packKey(0, 0, 0, 0), 0, 0, 0,
+                    LodWorldPyramid.packKey(0, 0, 0, 0), true, cLod0, uLod0, null, null, blLod0);
+
+            LodSection lod1 = pyramid.getSection(1, 0, 0, 0);
+            assertNotNull(lod1);
+            assertEquals(true, lod1.hasBlockLights(), "LOD1 parent must inherit sparse blockLights from LOD0");
+            LodGreedyMesher.SectionMeshData lod1Mesh = LodGreedyMesher.mesh(lod1);
+            boolean sawLod1Lit = false;
+            for (int q = 0; q < lod1Mesh.quadCount(); q++) {
+                int tag = (lod1Mesh.packedQuads()[q * 4 + 1] >>> 24) & 0xFF;
+                if (tag == 0xEB) {
+                    sawLod1Lit = true;
+                }
+            }
+            assertEquals(true, sawLod1Lit, "LOD1 cave wall bordering downsampled blockLight=11 must emit 0xEB");
+            assertEquals(true, litCenter.hasBlockLights(), "Lit section must retain sparse blockLights");
+            assertEquals(false, caveFloorWest.hasBlockLights(), "Unlit section must keep null blockLights");
+        }
+    }
+
 }

@@ -34,6 +34,8 @@ public final class LodGreedyMesher {
         final int[] secBlockIds = new int[LodSection.VOLUME];
         final int[][] planeStorage = new int[6][SIZE * SIZE];
         final int[][] activePlanes = new int[6][];
+        final byte[][] blPlaneStorage = new byte[6][SIZE * SIZE];
+        final byte[][] activeBlPlanes = new byte[6][];
         final byte[] blockLight = new byte[LodSection.VOLUME];
         final short[] bfsQueue = new short[LodSection.VOLUME];
         final QuadOut out = new QuadOut();
@@ -43,6 +45,7 @@ public final class LodGreedyMesher {
             out.reset();
             modelOut.reset();
             Arrays.fill(activePlanes, null);
+            Arrays.fill(activeBlPlanes, null);
         }
     }
 
@@ -99,6 +102,7 @@ public final class LodGreedyMesher {
         scratch.reset();
 
         int[][] neighborPlanes = extractNeighborPlanes(neighbors, scratch);
+        byte[][] neighborBlockLightPlanes = extractNeighborBlockLightPlanes(neighbors, scratch);
         int[] maskColor = scratch.maskColor;
         long[] maskUv = scratch.maskUv;
         byte[] maskAtten = scratch.maskAtten;
@@ -151,26 +155,33 @@ public final class LodGreedyMesher {
         }
 
         byte[] sectionBlockLight = null;
-        if (hasEmissive || hasAnyNeighborEmissive(neighborPlanes)) {
-            computeSectionBlockLight(lodLevel, secColors, neighborPlanes, scratch.blockLight, scratch.bfsQueue);
+        boolean hasBakedBlockLight = section.hasBlockLights();
+        if (hasBakedBlockLight) {
+            section.extractBlockLightsToScratch(scratch.blockLight);
+            sectionBlockLight = scratch.blockLight;
+        }
+        if (hasEmissive || hasAnyNeighborEmissive(neighborPlanes) || neighborBlockLightPlanes != null) {
+            computeSectionBlockLight(
+                    lodLevel, secColors, neighborPlanes, neighborBlockLightPlanes,
+                    scratch.blockLight, scratch.bfsQueue, !hasBakedBlockLight);
             sectionBlockLight = scratch.blockLight;
         }
 
         // Pass 1: Standard full cubes (solid opaque >= 0xF0 except water)
         meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, 0, 0,
                 sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
-                sectionBlockLight, maskColor, maskUv, maskAtten, out);
+                sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, out);
 
         // Pass 2: Thin layers (0.125), half slabs (0.5), and 1/16th partial / exact BakedQuad models in lod0
         if (hasThin) {
             meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_THIN, 1,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
-                    sectionBlockLight, maskColor, maskUv, maskAtten, out);
+                    sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, out);
         }
         if (hasSlab) {
             meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_SLAB, 2,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
-                    sectionBlockLight, maskColor, maskUv, maskAtten, out);
+                    sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, out);
         }
         if (hasPartial && lodLevel == 0) {
             emitPartialBoxQuads(secColors, secUvs, secSubBoxes, secBlockIds, hasBlockIds, neighborPlanes,
@@ -189,7 +200,7 @@ public final class LodGreedyMesher {
         if (hasWater) {
             meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_WATER, 0,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
-                    null, maskColor, maskUv, maskAtten, out);
+                    null, null, maskColor, maskUv, maskAtten, out);
         }
 
         return new SectionMeshData(
@@ -218,6 +229,27 @@ public final class LodGreedyMesher {
         return planes;
     }
 
+    @Nullable
+    private static byte[][] extractNeighborBlockLightPlanes(@Nullable LodSection[] neighbors, MesherScratch scratch) {
+        if (neighbors == null) {
+            return null;
+        }
+        byte[][] planes = scratch.activeBlPlanes;
+        boolean any = false;
+        for (int face = 0; face < 6; face++) {
+            LodSection adj = face < neighbors.length ? neighbors[face] : null;
+            if (adj == null || adj.isEmpty() || !adj.hasBlockLights()) {
+                planes[face] = null;
+                continue;
+            }
+            byte[] plane = scratch.blPlaneStorage[face];
+            adj.extractBlockLightBoundarySlice(face, plane);
+            planes[face] = plane;
+            any = true;
+        }
+        return any ? planes : null;
+    }
+
     private static void meshBoxPass(
             int lodLevel,
             int[] secColors,
@@ -229,6 +261,7 @@ public final class LodGreedyMesher {
             @Nullable long[] caveCoveredMask,
             long neighborBorderCaveMask,
             @Nullable byte[] sectionBlockLight,
+            @Nullable byte[][] neighborBlockLightPlanes,
             int[] maskColor,
             long[] maskUv,
             byte[] maskAtten,
@@ -315,7 +348,9 @@ public final class LodGreedyMesher {
                                     ? ((LodSection.TAG_CAVE_OPAQUE << 24) | 0x626266)
                                     : color;
                             if (sectionBlockLight != null && !LodSection.isEmissiveTag((resolvedColor >>> 24) & 0xFF)) {
-                                int faceBl = sampleFaceBlockLight(lodLevel, secColors, neighborPlanes, sectionBlockLight, x, y, z, face, slice, boundarySlice, u, v);
+                                int faceBl = sampleFaceBlockLight(
+                                        lodLevel, secColors, neighborPlanes, neighborBlockLightPlanes,
+                                        sectionBlockLight, x, y, z, face, slice, boundarySlice, u, v);
                                 int bl = (targetTag != 0)
                                         ? Math.max(sectionBlockLight[idx] & 0xFF, faceBl)
                                         : faceBl;
@@ -560,19 +595,61 @@ public final class LodGreedyMesher {
             int lodLevel,
             int[] secColors,
             @Nullable int[][] neighborPlanes,
+            @Nullable byte[][] neighborBlockLightPlanes,
             byte[] blockLight,
-            short[] queue
+            short[] queue,
+            boolean clearFirst
     ) {
-        Arrays.fill(blockLight, (byte) 0);
+        if (clearFirst) {
+            Arrays.fill(blockLight, (byte) 0);
+        }
         int head = 0;
         int tail = 0;
         int step = Math.min(8, 1 << Math.min(3, lodLevel));
 
+        if (!clearFirst) {
+            for (int i = 0; i < LodSection.VOLUME; i++) {
+                if ((blockLight[i] & 0xFF) > step && !isLightBlockingCube(secColors[i])) {
+                    queue[tail++] = (short) i;
+                }
+            }
+        }
+
         for (int i = 0; i < LodSection.VOLUME; i++) {
             int c = secColors[i];
             if (c != 0 && c != LodSection.SOLID_INTERIOR_SENTINEL && LodSection.isEmissiveTag((c >>> 24) & 0xFF)) {
-                blockLight[i] = 15;
-                queue[tail++] = (short) i;
+                if ((blockLight[i] & 0xFF) < 15) {
+                    blockLight[i] = 15;
+                    queue[tail++] = (short) i;
+                }
+            }
+        }
+
+        if (neighborBlockLightPlanes != null && step < 15) {
+            for (int face = 0; face < 6; face++) {
+                byte[] blPlane = neighborBlockLightPlanes[face];
+                if (blPlane == null) {
+                    continue;
+                }
+                int slice = (face == FACE_POS_X || face == FACE_POS_Y || face == FACE_POS_Z) ? (SIZE - 1) : 0;
+                for (int v = 0; v < SIZE; v++) {
+                    int row = v * SIZE;
+                    for (int u = 0; u < SIZE; u++) {
+                        int nbl = blPlane[row + u] & 0xFF;
+                        if (nbl <= step) {
+                            continue;
+                        }
+                        int boundaryLight = nbl - step;
+                        int x = mapX(face, slice, u, v);
+                        int y = mapY(face, slice, u, v);
+                        int z = mapZ(face, slice, u, v);
+                        int idx = LodSection.index(x, y, z);
+                        if (!isLightBlockingCube(secColors[idx]) && (blockLight[idx] & 0xFF) < boundaryLight) {
+                            blockLight[idx] = (byte) boundaryLight;
+                            queue[tail++] = (short) idx;
+                        }
+                    }
+                }
             }
         }
 
@@ -663,6 +740,7 @@ public final class LodGreedyMesher {
             int lodLevel,
             int[] secColors,
             @Nullable int[][] neighborPlanes,
+            @Nullable byte[][] neighborBlockLightPlanes,
             byte[] blockLight,
             int x,
             int y,
@@ -673,17 +751,24 @@ public final class LodGreedyMesher {
             int u,
             int v
     ) {
+        int selfBl = blockLight[LodSection.index(x, y, z)] & 0xFF;
         if (slice != boundarySlice) {
             int nx = x + normalX(face);
             int ny = y + normalY(face);
             int nz = z + normalZ(face);
-            return blockLight[LodSection.index(nx, ny, nz)] & 0xFF;
+            return Math.max(selfBl, blockLight[LodSection.index(nx, ny, nz)] & 0xFF);
         }
         int step = Math.min(8, 1 << Math.min(3, lodLevel));
+        if (neighborBlockLightPlanes != null && neighborBlockLightPlanes[face] != null) {
+            int adjBl = neighborBlockLightPlanes[face][v * SIZE + u] & 0xFF;
+            if (adjBl > 0) {
+                return Math.max(selfBl, adjBl);
+            }
+        }
         if (neighborPlanes != null && neighborPlanes[face] != null) {
             int adj = neighborPlanes[face][v * SIZE + u];
             if (adj != 0 && adj != LodSection.SOLID_INTERIOR_SENTINEL && LodSection.isEmissiveTag((adj >>> 24) & 0xFF)) {
-                return Math.max(1, 15 - step);
+                return Math.max(selfBl, Math.max(1, 15 - step));
             }
         }
         int best = 0;
@@ -703,7 +788,7 @@ public final class LodGreedyMesher {
                 best = Math.max(best, blockLight[idx] & 0xFF);
             }
         }
-        return Math.max(0, best - step);
+        return Math.max(selfBl, Math.max(0, best - step));
     }
 
     private static int readNeighborColor(int[] secColors, int[][] neighborPlanes, int x, int y, int z, int face) {

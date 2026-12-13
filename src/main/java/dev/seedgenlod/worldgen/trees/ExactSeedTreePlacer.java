@@ -383,14 +383,13 @@ public final class ExactSeedTreePlacer {
         }
         StructureManager activeStructures = customStructureManager != null
                 ? customStructureManager
-                : new SeedTerrainGenerator.NoOpStructureManager(seed);
+                : new SeedTerrainGenerator.NoOpStructureManager(seed, registries);
         genLevel.setDecorationWriteFilter(true, centerSurfaceYs);
         try {
             generator.applyBiomeDecoration(genLevel, carrier, activeStructures);
         } catch (Throwable t) {
-            customDecoratorFailed = true;
             if (LOGGED_ERRORS.incrementAndGet() <= 5) {
-                SeedgenLodMod.LOGGER.warn("Custom ChunkGenerator.applyBiomeDecoration failed; falling back to DecorationFeatureSequence", t);
+                SeedgenLodMod.LOGGER.warn("Custom ChunkGenerator.applyBiomeDecoration failed on chunk ({}, {})", cx, cz, t);
             }
         } finally {
             genLevel.setDecorationWriteFilter(false, null);

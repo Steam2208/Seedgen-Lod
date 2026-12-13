@@ -81,6 +81,8 @@ public final class LodSection implements AutoCloseable {
     private int[] curveModelQuads = null;
     @Nullable
     private Map<Long, int[]> curveQuadsBySource = null;
+    @Nullable
+    private byte[] blockLights = null;
 
     private int nonEmptyCount = 0;
     private final long[] refinedCols = new long[4]; // 256 bits, 1 per (x, z) column
@@ -968,6 +970,84 @@ public final class LodSection implements AutoCloseable {
      * Extracts a single 16x16 boundary face slice (only visits the 16 bricks touching that face).
      * Face index matches LodGreedyMesher: 0:+X(x=0), 1:-X(x=15), 2:+Y(y=0), 3:-Y(y=15), 4:+Z(z=0), 5:-Z(z=15).
      */
+    public synchronized boolean hasBlockLights() {
+        return blockLights != null;
+    }
+
+    public synchronized void setBlockLightGrid(@Nullable byte[] src) {
+        boolean any = false;
+        if (src != null) {
+            for (int i = 0; i < VOLUME; i++) {
+                if ((src[i] & 0xFF) > 0) {
+                    any = true;
+                    break;
+                }
+            }
+        }
+        if (!any) {
+            if (this.blockLights != null) {
+                this.blockLights = null;
+                this.dirtyMesh = true;
+            }
+            return;
+        }
+        if (this.blockLights == null) {
+            this.blockLights = new byte[VOLUME];
+        }
+        System.arraycopy(src, 0, this.blockLights, 0, VOLUME);
+        this.dirtyMesh = true;
+    }
+
+    public synchronized boolean matchesBlockLights(@Nullable byte[] src) {
+        if (this.blockLights == null) {
+            if (src == null) return true;
+            for (int i = 0; i < VOLUME; i++) {
+                if ((src[i] & 0xFF) > 0) return false;
+            }
+            return true;
+        }
+        if (src == null) {
+            return false;
+        }
+        return Arrays.equals(this.blockLights, src);
+    }
+
+    public synchronized void extractBlockLightsToScratch(byte[] outBlockLights) {
+        if (this.blockLights != null) {
+            System.arraycopy(this.blockLights, 0, outBlockLights, 0, VOLUME);
+        } else {
+            Arrays.fill(outBlockLights, (byte) 0);
+        }
+    }
+
+    public synchronized void extractBlockLightBoundarySlice(int face, byte[] outPlane256) {
+        byte[] bl = this.blockLights;
+        if (bl == null) {
+            Arrays.fill(outPlane256, (byte) 0);
+            return;
+        }
+        int fixed = (face == 0 || face == 2 || face == 4) ? 0 : 15;
+        for (int v = 0; v < SIZE; v++) {
+            int rowBase = v * SIZE;
+            for (int u = 0; u < SIZE; u++) {
+                int x = switch (face) {
+                    case 0, 1 -> fixed;
+                    default -> u;
+                };
+                int y = switch (face) {
+                    case 2, 3 -> fixed;
+                    default -> v;
+                };
+                int z = switch (face) {
+                    case 0, 1 -> u;
+                    case 2, 3 -> v;
+                    default -> fixed;
+                };
+                outPlane256[rowBase + u] = bl[index(x, y, z)];
+            }
+        }
+    }
+
     public synchronized void extractBoundarySlice(int face, int[] outPlane256) {
         int[] stagedColors = denseStaging != null ? denseStaging.colors : null;
         long rootAddr = 0L;
@@ -1029,6 +1109,7 @@ public final class LodSection implements AutoCloseable {
         hasBlockIds = false;
         curveModelQuads = null;
         curveQuadsBySource = null;
+        blockLights = null;
         nonEmptyCount = 0;
         dirtyMesh = true;
         dirtyDisk = true;
@@ -1038,6 +1119,7 @@ public final class LodSection implements AutoCloseable {
     public synchronized void close() {
         closed = true;
         denseStaging = null;
+        blockLights = null;
         releaseAllNativeLocked();
         nonEmptyCount = 0;
         hasSubBoxes = false;

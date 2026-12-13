@@ -372,6 +372,7 @@ final class LodColumnIngestor {
                 if (level == 0) {
                     sec.fillFromArrayDeferred(secData.colors(), secData.uvs(), secData.subBoxes(), secData.blockIds(), true);
                     sec.collapseInterior();
+                    sec.setBlockLightGrid(secData.blockLights());
                     sec.setOriginFlags(LodSection.ORIGIN_SEEDGEN);
                     changed = true;
                 } else {
@@ -558,15 +559,36 @@ final class LodColumnIngestor {
             @Nullable int[] subBoxes,
             @Nullable int[] blockIds
     ) {
+        return applyPopulatedSectionOnIngest(
+                key0, chunkX, sy, chunkZ, lod0ColKey, fromRealClientChunk,
+                colors, uvs, subBoxes, blockIds, null
+        );
+    }
+
+    boolean applyPopulatedSectionOnIngest(
+            long key0,
+            int chunkX,
+            int sy,
+            int chunkZ,
+            long lod0ColKey,
+            boolean fromRealClientChunk,
+            int[] colors,
+            long[] uvs,
+            @Nullable int[] subBoxes,
+            @Nullable int[] blockIds,
+            @Nullable byte[] blockLights
+    ) {
         LodSection existing = pyramid.getInternalSection(key0);
         if (fromRealClientChunk && existing != null
-                && existing.matchesVoxels(colors, uvs, subBoxes, blockIds)) {
+                && existing.matchesVoxels(colors, uvs, subBoxes, blockIds)
+                && existing.matchesBlockLights(blockLights)) {
             return false;
         }
         LodSection lod0 = existing != null ? existing
                 : pyramid.getOrCreateInternalSection(key0, 0, chunkX, sy, chunkZ);
         synchronized (lod0) {
             lod0.fillFromArray(colors, uvs, subBoxes, blockIds);
+            lod0.setBlockLightGrid(blockLights);
             if (fromRealClientChunk) {
                 lod0.setOriginFlags(LodSection.ORIGIN_AUTHORED);
                 lod0.incrementRevision();
@@ -625,6 +647,22 @@ final class LodColumnIngestor {
             @Nullable DataLayer[] skyLightSections,
             @Nullable byte[][][] neighborBorderOpenSky
     ) {
+        ingestSectionsInternal(
+                pos, minSectionY, chunkSections, curveData, fromRealClientChunk,
+                skyLightSections, neighborBorderOpenSky, null
+        );
+    }
+
+    void ingestSectionsInternal(
+            ChunkPos pos,
+            int minSectionY,
+            LevelChunkSection[] chunkSections,
+            CreateTrackCompat.CurvedTrackData curveData,
+            boolean fromRealClientChunk,
+            @Nullable DataLayer[] skyLightSections,
+            @Nullable byte[][][] neighborBorderOpenSky,
+            @Nullable DataLayer[] blockLightSections
+    ) {
         long chunkKey = pos.toLong();
         if (!fromRealClientChunk && pyramid.isChunkAuthoredInternal(chunkKey)) {
             // Do not overwrite real player-explored/built chunks with seedgen data
@@ -641,6 +679,7 @@ final class LodColumnIngestor {
         long[] uvBuffer = ws.secUvs;
         int[] subBoxBuffer = ws.secSubBoxes;
         int[] blockIdBuffer = ws.secBlockIds;
+        byte[] blockLightBuffer = ws.secBlockLights;
         BlockState[] stateGrid = ws.stateGrid;
         boolean[] opaqueMask = ws.opaqueMask;
         int[] caveSolidCover = ws.caveSolidCover;
@@ -689,6 +728,9 @@ final class LodColumnIngestor {
             // Pass 2 (top-to-bottom): collapse buried interior blocks and tag underground cave shells
             boolean anyVisible = false;
             boolean anyModel = false;
+            boolean anyBlockLight = false;
+            DataLayer curBlockLight = (blockLightSections != null && i < blockLightSections.length)
+                    ? blockLightSections[i] : null;
             int baseWorldY = sy << 4;
             for (int y = 15; y >= 0; y--) {
                 int yOffset = y << 8;
@@ -708,6 +750,12 @@ final class LodColumnIngestor {
                         } else if (caveSolidCover[col] >= 2) {
                             passedCaveRoof[col] = true;
                         }
+                        int emit = state.getLightEmission();
+                        int cellBl = (curBlockLight != null && !opaqueMask[idx])
+                                ? curBlockLight.get(x, y, z) : 0;
+                        if (emit > cellBl) {
+                            cellBl = emit;
+                        }
                         if (state.isAir()
                                 || (!curveData.tiltedPositions().isEmpty()
                                         && curveData.tiltedPositions().contains(
@@ -716,6 +764,8 @@ final class LodColumnIngestor {
                             uvBuffer[idx] = 0L;
                             subBoxBuffer[idx] = 0;
                             blockIdBuffer[idx] = 0;
+                            blockLightBuffer[idx] = (byte) cellBl;
+                            if (cellBl > 0) anyBlockLight = true;
                             continue;
                         }
                         if (x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15
@@ -727,6 +777,7 @@ final class LodColumnIngestor {
                             uvBuffer[idx] = 0L;
                             subBoxBuffer[idx] = 0;
                             blockIdBuffer[idx] = 0;
+                            blockLightBuffer[idx] = 0;
                             continue;
                         }
                         Holder<Biome> biomeHolder = chunkSection.getNoiseBiome(x >> 2, y >> 2, z >> 2);
@@ -760,6 +811,16 @@ final class LodColumnIngestor {
                                 color = (LodSection.TAG_CAVE_OPAQUE << 24) | (color & 0x00FFFFFF);
                             }
                         }
+                        if (color != 0 && blockLightSections != null && opaqueMask[idx]
+                                && !LodSection.isEmissiveTag((color >>> 24) & 0xFF)) {
+                            int adjBl = sampleMaxAdjacentSkyLight(
+                                    i, x, y, z, idx, opaqueMask, chunkSections, blockLightSections, null);
+                            if (adjBl > cellBl) {
+                                cellBl = adjBl;
+                            }
+                        }
+                        blockLightBuffer[idx] = (byte) Math.max(0, Math.min(15, cellBl));
+                        if (cellBl > 0) anyBlockLight = true;
                         buffer[idx] = color;
                         uvBuffer[idx] = atlasUv;
                         subBoxBuffer[idx] = color != 0 ? BlockVisualResolver.resolveSubBox(state) : 0;
@@ -785,7 +846,8 @@ final class LodColumnIngestor {
             anyVisibleInChunk = true;
             if (applyPopulatedSectionOnIngest(
                     key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk,
-                    buffer, uvBuffer, subBoxBuffer, anyModel ? blockIdBuffer : null)) {
+                    buffer, uvBuffer, subBoxBuffer, anyModel ? blockIdBuffer : null,
+                    anyBlockLight ? blockLightBuffer : null)) {
                 anySectionChanged = true;
             }
         }

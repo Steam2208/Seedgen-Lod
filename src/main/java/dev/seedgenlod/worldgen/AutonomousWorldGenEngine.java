@@ -143,14 +143,25 @@ public final class AutonomousWorldGenEngine {
             int[] colors,
             long[] uvs,
             @Nullable int[] subBoxes,
-            @Nullable int[] blockIds
+            @Nullable int[] blockIds,
+            @Nullable byte[] blockLights
     ) {
         public GeneratedSectionData(int sy, int[] colors, long[] uvs) {
-            this(sy, colors, uvs, null, null);
+            this(sy, colors, uvs, null, null, null);
         }
 
         public GeneratedSectionData(int sy, int[] colors, long[] uvs, @Nullable int[] subBoxes) {
-            this(sy, colors, uvs, subBoxes, null);
+            this(sy, colors, uvs, subBoxes, null, null);
+        }
+
+        public GeneratedSectionData(
+                int sy,
+                int[] colors,
+                long[] uvs,
+                @Nullable int[] subBoxes,
+                @Nullable int[] blockIds
+        ) {
+            this(sy, colors, uvs, subBoxes, blockIds, null);
         }
     }
 

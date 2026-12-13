@@ -258,6 +258,27 @@ final class LodVoxelDownsampler {
         return interiorCount >= 2 ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
     }
 
+    static byte downsampleBlockLightBoxArray(
+            byte[] childBlockLights,
+            int bx,
+            int by,
+            int bz,
+            int dyCount
+    ) {
+        int maxBl = 0;
+        for (int dy = 0; dy < dyCount; dy++) {
+            int yBase = ((by + dy) << 8) | bx;
+            for (int dz = 0; dz < 2; dz++) {
+                int i0 = yBase | ((bz + dz) << 4);
+                int bl0 = childBlockLights[i0] & 0xFF;
+                int bl1 = childBlockLights[i0 | 1] & 0xFF;
+                if (bl0 > maxBl) maxBl = bl0;
+                if (bl1 > maxBl) maxBl = bl1;
+            }
+        }
+        return (byte) maxBl;
+    }
+
     static long downsampleUvBoxArray(int[] childColors, long[] childUvs, int bx, int by, int bz, int dyCount) {
         long[] candidates = UV_VOTE_SCRATCH.get();
         int opaqueN = 0;
