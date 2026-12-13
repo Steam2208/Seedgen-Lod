@@ -16,6 +16,7 @@ final class LodPyramidScratch {
     final int[] secSubBoxes = new int[LodSection.VOLUME];
     final int[] secBlockIds = new int[LodSection.VOLUME];
     final byte[] secBlockLights = new byte[LodSection.VOLUME];
+    final byte[] secSkyLights = new byte[LodSection.VOLUME];
     final BlockState[] stateGrid = new BlockState[LodSection.VOLUME];
     final boolean[] opaqueMask = new boolean[LodSection.VOLUME];
     final int[] caveSolidCover = new int[256];
@@ -25,11 +26,13 @@ final class LodPyramidScratch {
     final int[] childColors = new int[LodSection.VOLUME];
     final long[] childUvs = new long[LodSection.VOLUME];
     final byte[] childBlockLights = new byte[LodSection.VOLUME];
+    final byte[] childSkyLights = new byte[LodSection.VOLUME];
     final int[] parentColors = new int[LodSection.VOLUME];
     final long[] parentUvs = new long[LodSection.VOLUME];
     final int[] parentSubBoxes = new int[LodSection.VOLUME];
     final int[] parentBlockIds = new int[LodSection.VOLUME];
     final byte[] parentBlockLights = new byte[LodSection.VOLUME];
+    final byte[] parentSkyLights = new byte[LodSection.VOLUME];
     final int[] sampledColors = new int[LodSection.VOLUME];
     final long[] sampledUvs = new long[LodSection.VOLUME];
 

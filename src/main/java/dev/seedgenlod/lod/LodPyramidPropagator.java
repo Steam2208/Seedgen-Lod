@@ -28,6 +28,8 @@ final class LodPyramidPropagator {
         int[] pBids = ws.parentBlockIds;
         byte[] childLights = ws.childBlockLights;
         byte[] pLights = ws.parentBlockLights;
+        byte[] childSkyLights = ws.childSkyLights;
+        byte[] pSkyLights = ws.parentSkyLights;
 
         while (currentLevel < LodWorldPyramid.MAX_LOD_LEVEL) {
             int parentLevel = currentLevel + 1;
@@ -43,12 +45,17 @@ final class LodPyramidPropagator {
             int dyStep = compressY ? 2 : 1;
 
             boolean childHasLights;
+            boolean childHasSky;
             synchronized (current) {
                 Arrays.fill(childUvs, 0L);
                 current.extractToScratch(childColors, childUvs, null, null);
                 childHasLights = current.hasBlockLights();
                 if (childHasLights) {
                     current.extractBlockLightsToScratch(childLights);
+                }
+                childHasSky = current.hasSkyLights();
+                if (childHasSky) {
+                    current.extractSkyLightsToScratch(childSkyLights);
                 }
             }
 
@@ -57,6 +64,7 @@ final class LodPyramidPropagator {
 
             boolean anyChanged = false;
             boolean lightsChanged = false;
+            boolean skyChanged = false;
             boolean borderChanged = false;
             boolean refinedAdded = false;
             synchronized (parent) {
@@ -64,6 +72,8 @@ final class LodPyramidPropagator {
                 boolean hasBid = parent.hasBlockIds();
                 boolean parentHasLights = parent.hasBlockLights();
                 boolean processLights = childHasLights || parentHasLights;
+                boolean parentHasSky = parent.hasSkyLights();
+                boolean processSky = childHasSky || parentHasSky;
                 Arrays.fill(pUvs, 0L);
                 if (hasSub) Arrays.fill(pSubs, 0);
                 if (hasBid) Arrays.fill(pBids, 0);
@@ -76,6 +86,16 @@ final class LodPyramidPropagator {
                     }
                     if (!childHasLights) {
                         Arrays.fill(childLights, (byte) 0);
+                    }
+                }
+                if (processSky) {
+                    if (parentHasSky) {
+                        parent.extractSkyLightsToScratch(pSkyLights);
+                    } else {
+                        Arrays.fill(pSkyLights, (byte) 15);
+                    }
+                    if (!childHasSky) {
+                        Arrays.fill(childSkyLights, (byte) 15);
                     }
                 }
 
@@ -125,6 +145,17 @@ final class LodPyramidPropagator {
                                     }
                                 }
                             }
+                            if (processSky) {
+                                byte sl = LodVoxelDownsampler.downsampleSkyLightBoxArray(
+                                        childColors, childSkyLights, downsampled, cx, cy, cz, dyStep);
+                                if (pSkyLights[pIdx] != sl) {
+                                    pSkyLights[pIdx] = sl;
+                                    skyChanged = true;
+                                    if (xzBorder || py == 0 || py == 15) {
+                                        borderChanged = true;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -134,9 +165,12 @@ final class LodPyramidPropagator {
                 if (lightsChanged) {
                     parent.setBlockLightGrid(pLights);
                 }
+                if (skyChanged) {
+                    parent.setSkyLightGrid(pSkyLights);
+                }
             }
 
-            if (anyChanged || lightsChanged) {
+            if (anyChanged || lightsChanged || skyChanged) {
                 pyramid.markSectionMeshDirty(parentKey);
                 if (borderChanged) {
                     pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
@@ -213,13 +247,19 @@ final class LodPyramidPropagator {
         int vy0 = Math.floorMod(childSy, sY) * vyCount;
 
         boolean anyChanged = false;
+        boolean skyChanged = false;
+        byte[] pSkyLights = ws.parentSkyLights;
         synchronized (parent) {
             boolean hasSub = parent.hasSubBoxes();
             boolean hasBid = parent.hasBlockIds();
+            boolean parentHasSky = parent.hasSkyLights();
             Arrays.fill(pUvs, 0L);
             if (hasSub) Arrays.fill(pSubs, 0);
             if (hasBid) Arrays.fill(pBids, 0);
             parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+            if (parentHasSky) {
+                parent.extractSkyLightsToScratch(pSkyLights);
+            }
             for (int z = 0; z < boxW; z++) {
                 int pz = pz0 + z;
                 for (int x = 0; x < boxW; x++) {
@@ -234,14 +274,21 @@ final class LodPyramidPropagator {
                             if (hasBid) pBids[pIdx] = 0;
                             anyChanged = true;
                         }
+                        if (parentHasSky && pSkyLights[pIdx] != 15) {
+                            pSkyLights[pIdx] = 15;
+                            skyChanged = true;
+                        }
                     }
                 }
             }
             if (anyChanged) {
                 parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
             }
+            if (skyChanged) {
+                parent.setSkyLightGrid(pSkyLights);
+            }
         }
-        if (anyChanged) {
+        if (anyChanged || skyChanged) {
             pyramid.markSectionMeshDirty(parentKey);
             pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
             pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
@@ -270,6 +317,9 @@ final class LodPyramidPropagator {
         long[] pUvs = ws.parentUvs;
         int[] pSubs = ws.parentSubBoxes;
         int[] pBids = ws.parentBlockIds;
+        byte[] childSkyLights = ws.childSkyLights;
+        byte[] sampledSky = ws.secSkyLights;
+        byte[] pSkyLights = ws.parentSkyLights;
 
         while (currentLevel < LodWorldPyramid.MAX_LOD_LEVEL) {
             int parentLevel = currentLevel + 1;
@@ -287,9 +337,16 @@ final class LodPyramidPropagator {
             int cX0 = boxX0 >> 1;
             int cZ0 = boxZ0 >> 1;
             int cW = Math.max(1, boxW >> 1);
+            boolean childHasSky;
             synchronized (current) {
                 Arrays.fill(childUvs, 0L);
                 current.extractToScratch(childColors, childUvs, null, null);
+                childHasSky = current.hasSkyLights();
+                if (childHasSky) {
+                    current.extractSkyLightsToScratch(childSkyLights);
+                } else {
+                    Arrays.fill(childSkyLights, (byte) 15);
+                }
             }
             int ptr = 0;
             for (int dz = 0; dz < cW; dz++) {
@@ -300,8 +357,13 @@ final class LodPyramidPropagator {
                         int cy = y * dyStep;
                         sampledUvs[ptr] = LodVoxelDownsampler.downsampleUvBoxArray(
                                 childColors, childUvs, cx, cy, cz, dyStep);
-                        sampledColors[ptr] = LodVoxelDownsampler.downsampleBoxArray(
+                        int downsampled = LodVoxelDownsampler.downsampleBoxArray(
                                 childColors, cx, cy, cz, dyStep);
+                        sampledColors[ptr] = downsampled;
+                        if (childHasSky) {
+                            sampledSky[ptr] = LodVoxelDownsampler.downsampleSkyLightBoxArray(
+                                    childColors, childSkyLights, downsampled, cx, cy, cz, dyStep);
+                        }
                         ptr++;
                     }
                 }
@@ -310,14 +372,24 @@ final class LodPyramidPropagator {
             long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
             LodSection parent = pyramid.getOrCreateInternalSection(parentKey, parentLevel, psx, psy, psz);
             boolean anyChanged = false;
+            boolean skyChanged = false;
             boolean borderChanged = false;
             synchronized (parent) {
                 boolean hasSub = parent.hasSubBoxes();
                 boolean hasBid = parent.hasBlockIds();
+                boolean parentHasSky = parent.hasSkyLights();
+                boolean processSky = childHasSky || parentHasSky;
                 Arrays.fill(pUvs, 0L);
                 if (hasSub) Arrays.fill(pSubs, 0);
                 if (hasBid) Arrays.fill(pBids, 0);
                 parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                if (processSky) {
+                    if (parentHasSky) {
+                        parent.extractSkyLightsToScratch(pSkyLights);
+                    } else {
+                        Arrays.fill(pSkyLights, (byte) 15);
+                    }
+                }
 
                 ptr = 0;
                 for (int dz = 0; dz < cW; dz++) {
@@ -332,6 +404,7 @@ final class LodPyramidPropagator {
                         for (int y = 0; y < yCount; y++) {
                             int colVal = sampledColors[ptr];
                             long uvVal = sampledUvs[ptr];
+                            byte slVal = childHasSky ? sampledSky[ptr] : (byte) 15;
                             ptr++;
                             int py = octY + y;
                             int pIdx = LodSection.index(px, py, pz);
@@ -348,15 +421,25 @@ final class LodPyramidPropagator {
                                     }
                                 }
                             }
+                            if (processSky && pSkyLights[pIdx] != slVal) {
+                                pSkyLights[pIdx] = slVal;
+                                skyChanged = true;
+                                if (xzBorder || py == 0 || py == 15) {
+                                    borderChanged = true;
+                                }
+                            }
                         }
                     }
                 }
                 if (anyChanged) {
                     parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
                 }
+                if (skyChanged) {
+                    parent.setSkyLightGrid(pSkyLights);
+                }
             }
 
-            if (anyChanged) {
+            if (anyChanged || skyChanged) {
                 pyramid.markSectionMeshDirty(parentKey);
                 if (borderChanged) {
                     pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);

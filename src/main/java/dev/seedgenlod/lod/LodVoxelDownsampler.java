@@ -49,6 +49,7 @@ final class LodVoxelDownsampler {
         int caveOpaqueWeightSum = 0;
         int emissiveOpaqueWeightSum = 0;
         int lavaWeightSum = 0;
+        int foliageOpaqueWeightSum = 0;
         double opaqueR = 0.0, opaqueG = 0.0, opaqueB = 0.0;
         int interiorCount = 0;
 
@@ -104,6 +105,8 @@ final class LodVoxelDownsampler {
                             lavaWeightSum += sliceWeight;
                         } else if (a == LodSection.TAG_EMISSIVE_OPAQUE) {
                             emissiveOpaqueWeightSum += sliceWeight;
+                        } else if (a == LodSection.TAG_FOLIAGE_OPAQUE) {
+                            foliageOpaqueWeightSum += sliceWeight;
                         }
                         opaqueR += lr * sliceWeight;
                         opaqueG += lg * sliceWeight;
@@ -229,6 +232,8 @@ final class LodVoxelDownsampler {
                 outTag = LodSection.TAG_EMISSIVE_OPAQUE;
             } else if (caveOpaqueWeightSum * 2 >= opaqueWeightSum) {
                 outTag = LodSection.TAG_CAVE_OPAQUE;
+            } else if (foliageOpaqueWeightSum * 2 >= opaqueWeightSum) {
+                outTag = LodSection.TAG_FOLIAGE_OPAQUE;
             } else {
                 outTag = LodSection.TAG_OPAQUE;
             }
@@ -277,6 +282,39 @@ final class LodVoxelDownsampler {
             }
         }
         return (byte) maxBl;
+    }
+
+    static byte downsampleSkyLightBoxArray(
+            int[] childColors,
+            byte[] childSkyLights,
+            int downsampledColor,
+            int bx,
+            int by,
+            int bz,
+            int dyCount
+    ) {
+        if (LodSkyLightSolver.getColorLightAttenuation(downsampledColor) >= 15) {
+            return 0;
+        }
+        int sum = 0;
+        int count = 0;
+        for (int dy = 0; dy < dyCount; dy++) {
+            int yBase = ((by + dy) << 8) | bx;
+            for (int dz = 0; dz < 2; dz++) {
+                int i0 = yBase | ((bz + dz) << 4);
+                for (int dx = 0; dx < 2; dx++) {
+                    int idx = i0 | dx;
+                    if (LodSkyLightSolver.getColorLightAttenuation(childColors[idx]) < 15) {
+                        sum += childSkyLights[idx] & 0xFF;
+                        count++;
+                    }
+                }
+            }
+        }
+        if (count == 0) {
+            return 0;
+        }
+        return (byte) Math.max(0, Math.min(15, (sum + (count >> 1)) / count));
     }
 
     static long downsampleUvBoxArray(int[] childColors, long[] childUvs, int bx, int by, int bz, int dyCount) {
