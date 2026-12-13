@@ -42,7 +42,6 @@ final class DhShaderBridge {
     private static MethodHandle glFbAddDepthHandle;
     private static MethodHandle glFbBindHandle;
     private static MethodHandle glFbGetStatusHandle;
-    private static MethodHandle glFbDestroyHandle;
     private static MethodHandle getCapturedGbufferProjHandle;
     private static Object capturedRenderingStateInstance;
 
@@ -168,7 +167,6 @@ final class DhShaderBridge {
         glFbAddDepthHandle = ReflectLookup.findVirtual(fbClass, "addDepthAttachment", int.class);
         glFbBindHandle = ReflectLookup.findVirtual(fbClass, "bind");
         glFbGetStatusHandle = ReflectLookup.findVirtual(fbClass, "getStatus");
-        glFbDestroyHandle = ReflectLookup.findVirtual(fbClass, "destroy");
 
         capturedRenderingStateInstance = ReflectLookup.readStaticField(crsClass, "INSTANCE");
         getCapturedGbufferProjHandle = ReflectLookup.findVirtual(crsClass, "getGbufferProjection");
@@ -177,7 +175,7 @@ final class DhShaderBridge {
                 && getDhShadowShaderHandle != null && createDhFbHandle != null
                 && createDhShadowFbHandle != null && hasShadowRenderTargetsHandle != null
                 && glFbAddDepthHandle != null && glFbBindHandle != null
-                && glFbGetStatusHandle != null && glFbDestroyHandle != null
+                && glFbGetStatusHandle != null
                 && capturedRenderingStateInstance != null && getCapturedGbufferProjHandle != null;
         if (!reflectionOk) {
             SeedgenLodMod.LOGGER.warn("Failed to resolve Iris DH framebuffer reflection handles");
@@ -241,16 +239,6 @@ final class DhShaderBridge {
     static synchronized void clearPipeline() {
         lastPackIncompatible = false;
         clearPipelineObjectsOnly();
-    }
-
-    static void destroyFb(@Nullable Object fb) {
-        if (fb == null || glFbDestroyHandle == null) {
-            return;
-        }
-        try {
-            glFbDestroyHandle.invoke(fb);
-        } catch (Throwable ignored) {
-        }
     }
 
     static boolean ensureDepthTextures(int w, int h) {
@@ -392,9 +380,9 @@ final class DhShaderBridge {
             translucentProgram.destroy();
             translucentProgram = null;
         }
-        destroyFb(dhTerrainFramebuffer);
+        // Iris RenderTargets/ShadowRenderTargets own createDHFramebuffer instances in ownedFramebuffers
+        // and destroy them during IrisRenderingPipeline.destroy(); releasing early causes double-destroy crashes.
         dhTerrainFramebuffer = null;
-        destroyFb(dhWaterFramebuffer);
         dhWaterFramebuffer = null;
         DhDepthMaskPass.destroyAll();
     }

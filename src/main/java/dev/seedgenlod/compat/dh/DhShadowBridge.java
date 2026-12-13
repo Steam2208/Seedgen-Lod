@@ -91,7 +91,7 @@ final class DhShadowBridge {
             shadowProgram.destroy();
             shadowProgram = null;
         }
-        DhShaderBridge.destroyFb(dhShadowFramebuffer);
+        // Owned by Iris ShadowRenderTargets.ownedFramebuffers; destroyed after DHCompat.clearPipeline().
         dhShadowFramebuffer = null;
     }
 
