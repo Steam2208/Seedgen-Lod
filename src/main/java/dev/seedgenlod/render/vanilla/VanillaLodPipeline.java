@@ -401,3 +401,4 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         initialized = false;
     }
 }
+

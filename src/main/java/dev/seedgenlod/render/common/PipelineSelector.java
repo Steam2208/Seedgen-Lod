@@ -50,3 +50,4 @@ public final class PipelineSelector {
         return new Selection(Mode.VANILLA_FALLBACK, vanillaPipeline, false);
     }
 }
+

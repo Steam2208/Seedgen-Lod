@@ -31,3 +31,4 @@ public interface LodRenderPipeline {
     default void destroy() {
     }
 }
+

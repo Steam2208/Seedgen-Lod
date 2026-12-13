@@ -37,3 +37,4 @@ public record FrameContext(
         void accept(int depthTex, int width, int height);
     }
 }
+

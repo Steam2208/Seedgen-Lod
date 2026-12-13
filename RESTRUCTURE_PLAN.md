@@ -43,7 +43,7 @@ client/      events, commands, ui, config
 | Точка входа | `SeedgenLodMod` | ✅ | — |
 | Шейдеры (ресурсы) | `shaders/{common,vanilla,iris,dh,shadow}` | ✅ | шаг 1 |
 | Compat: Distant Horizons | `compat/dh/` (`DhCompatPipeline`, `SeedgenDhCompatBridge`, `SeedgenDhShaderProgram`, `dh/mixin`) | 🟡 в мосте ещё смешаны макросы/шейдеры/тени | шаги 13 |
-| Compat: Iris | `compat/iris/` (+ `iris/mixin`), `IrisLodRenderer` реализует `LodRenderPipeline` без DH | 🟡 в `IrisCompat` ещё смешаны reflection/TAA/shadow | шаги 9e, 13 |
+| Compat: Iris | `compat/iris/` (+ `iris/mixin`), `IrisLodRenderer` + `IrisDepthStage` (`LodRenderPipeline`, без DH и теней) | 🟡 в `IrisCompat` ещё смешаны reflection/TAA/shadow | шаг 13 |
 | Compat: Create / Railways / ReTerraForged | `compat/*Compat` | 🟡 | шаг 5 |
 | Compat: общие | `CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` | 🟡 | шаг 5 |
 | Mixin-ы | по подсистемам, плагин на мод | ✅ (остался `mixin/ClientLevelBlockUpdateMixin`) | — |
@@ -51,8 +51,8 @@ client/      events, commands, ui, config
 | Bake | `bake/` | 🟡 (`NoiseGraphCompiler` 68 КБ) | шаг 10 |
 | Визуал блоков | `visual/`, `visual/client/` | ✅ | — |
 | LOD данные | `lod/` | 🟡 | шаг 10 |
-| Рендер без шейдеров | `render/vanilla/VanillaLodPipeline` (`LodRenderPipeline`) + оркестратор `LodRenderer` (внутри ещё cull/Hi-Z) | 🟡 | шаг 9e |
-| Рендер с шейдерами (Iris) | `compat/iris/IrisLodRenderer` (`LodRenderPipeline`, без DH и теней) | 🟡 | шаг 9e, 13 |
+| Рендер без шейдеров | `render/vanilla/VanillaLodPipeline` + оркестратор `LodRenderer` | ✅ (cull/Hi-Z вынесены в `render/common`) | — |
+| Рендер с шейдерами (Iris) | `compat/iris/IrisLodRenderer` + `IrisDepthStage` (`LodRenderPipeline`) | ✅ (остался `IrisCompat` в шаге 13) | — |
 | Общие GPU-части | `render/common/` | ✅ | — |
 | Тени | `render/shadow/` (`ShadowPipeline`, `ShadowResources`, `TerrainSunShadowClipmap`, `RealChunkSunShadowOverlay`) | ✅ (без обратных зависимостей на `compat/iris`) | — |
 | UI / команды / события | `client/SeedgenLodClient`, `Config`, `ServerConfig` | 🔴 | шаг 11 |
@@ -72,7 +72,7 @@ client/      events, commands, ui, config
 - [x] **8. Пакет `visual/`** — `visual/` (`BlockVisualResolver`, `BlockColorResolver`, `BakedQuadTemplate`, `BlockPalette`, `BiomeColorMap`, `BlockShapeKind`) и `visual/client` (клиентские `BakedModelQuadCache`, `ClientVisualBake`). В `bake/` остались `BakedCacheStorage`, `BakedFingerprint`, `BakedTemplate`, `FeatureSandboxBaker`, `NoiseGraphCompiler`, `WorldBakeManager`.
 
 ### Фаза B. Разрезание крупных файлов и контракты
-- [ ] **9. Рендер-пайплайны** (крупный шаг; **9a–9d выполнены**: 9a карта в `docs/RENDER_DEPENDENCY_MAP.md`; 9b `LodViewMath`/`DepthRangeMath` `7bfc968` + `FrameState` `7ec5be8`; 9c `ShadowResources` + `GlStateSnapshot` `311c5dd` + `ShadowPipeline`/`RealChunkSunShadowOverlay` `ff9490a`; 9d-1 `ExpandedQuadArena` + `DhCompatPipeline` без DH в `IrisLodRenderer` `89fea5b`; 9d-2 `FrameContext` + `LodRenderPipeline` + `PipelineSelector` + `VanillaLodPipeline`. Остался **9e**: вынести cull/Hi-Z из `LodRenderer` в `render/common` и при необходимости разрезать `IrisLodRenderer` depth-stage).
+- [x] **9. Рендер-пайплайны** — выполнен целиком: 9a карта `docs/RENDER_DEPENDENCY_MAP.md`; 9b `LodViewMath`/`DepthRangeMath` (`7bfc968`) + `FrameState` (`7ec5be8`); 9c `ShadowResources`/`GlStateSnapshot` (`311c5dd`) + `ShadowPipeline`/`RealChunkSunShadowOverlay` (`ff9490a`); 9d-1 `ExpandedQuadArena` + `DhCompatPipeline` (`89fea5b`); 9d-2 `FrameContext` + `LodRenderPipeline` + `PipelineSelector` + `VanillaLodPipeline` (`b35ea18`); 9e `FrustumHiZStage` (`render/common`) + `IrisDepthStage` (`compat/iris`).
 - [ ] **10. Разрезать god-классы данных и генерации**: `LodWorldPyramid` (116 КБ), `AutonomousWorldGenEngine` (133 КБ), `SeedTerrainGenerator` (56 КБ), `LodRegionStorage` (44 КБ), `NoiseGraphCompiler` (68 КБ).
 - [ ] **11. Клиент**: разрезать `SeedgenLodClient` на `events`, `commands`, `ui`; `Config`/`ServerConfig` → `core` или `client/config`.
 - [ ] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).

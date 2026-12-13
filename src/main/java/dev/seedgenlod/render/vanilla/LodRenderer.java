@@ -3,13 +3,13 @@ package dev.seedgenlod.render.vanilla;
 import dev.seedgenlod.render.common.ExpandedQuadArena;
 import dev.seedgenlod.render.common.FrameContext;
 import dev.seedgenlod.render.common.FrameState;
+import dev.seedgenlod.render.common.FrustumHiZStage;
 import dev.seedgenlod.render.common.LodViewMath;
 import dev.seedgenlod.render.common.PipelineSelector;
 import dev.seedgenlod.render.common.ProjectionMath;
 import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodMeshWorker;
-import dev.seedgenlod.render.common.LodShaderProgram;
 import dev.seedgenlod.render.shadow.ShadowPipeline;
 import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
@@ -37,17 +37,6 @@ import org.joml.Vector4f;
 
 import javax.annotation.Nullable;
 import org.lwjgl.opengl.GL;
-import org.lwjgl.opengl.GL11C;
-import org.lwjgl.opengl.GL12C;
-import org.lwjgl.opengl.GL13C;
-import org.lwjgl.opengl.GL15C;
-import org.lwjgl.opengl.GL20C;
-import org.lwjgl.opengl.GL30C;
-import org.lwjgl.opengl.GL42C;
-import org.lwjgl.opengl.GL43C;
-import org.lwjgl.system.MemoryUtil;
-
-import java.nio.FloatBuffer;
 
 /**
  * GPU-driven LOD renderer using Compute Shader frustum + Hi-Z occlusion culling and Multi-Draw Indirect.
@@ -58,32 +47,20 @@ public final class LodRenderer {
 
     private final LodMeshWorker meshWorker;
     private LodGpuArena arena;
-    private LodShaderProgram cullShader;
-    private LodShaderProgram hiZShader;
     private boolean initialized = false;
     private boolean supported = true;
 
     private final Matrix4f extProj = new Matrix4f();
     private final Matrix4f viewProj = new Matrix4f();
-    private final Matrix4f prevViewProj = new Matrix4f();
     private final Matrix4f shadowViewProjScratch = new Matrix4f();
-    private Vec3 prevCamPos = Vec3.ZERO;
     private float prevProjM11 = LodViewMath.BASE_TAN_HALF_FOV_M11;
     private final Vector4f[] frustumPlanes = new Vector4f[6];
     private final Vector4f[] shadowFrustumPlanes = new Vector4f[6];
-    private final FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
     @Nullable
     private static volatile LodRenderer activeInstance;
 
-    private int hiZTex = 0;
-    private int hiZWidth = 0;
-    private int hiZHeight = 0;
-    private int hiZMipCount = 0;
-    private int hiZSrcW = 0;
-    private int hiZSrcH = 0;
-    private boolean hiZValid = false;
-
     private final LodGpuProfiler gpuProfiler = new LodGpuProfiler();
+    private final FrustumHiZStage frustumHiZStage = new FrustumHiZStage();
 
     private final float[] cachedFogColor = new float[] {0.72f, 0.84f, 1.0f, 1.0f};
 
@@ -138,7 +115,7 @@ public final class LodRenderer {
             @Nullable org.joml.Matrix4fc shadowModelView,
             Vec3 camPos
     ) {
-        if (!initialized || !supported || arena == null || cullShader == null
+        if (!initialized || !supported || arena == null || !frustumHiZStage.isReady()
                 || shadowProj == null || shadowModelView == null
                 || !Config.SPEC.isLoaded() || !Config.SEEDGEN_ENABLED.get()
                 || !SeedgenDhCompatBridge.hasShadowProgram()) {
@@ -151,7 +128,7 @@ public final class LodRenderer {
         shadowViewProjScratch.set(shadowProj).mul(shadowModelView);
         extractFrustumPlanes(shadowViewProjScratch, shadowFrustumPlanes);
         float maxShadowDist = Math.max(384.0f, Math.min(1024.0f, Config.LOD_DISTANCE_CHUNKS.get() * 16.0f));
-        runFrustumCullComputeForPlanes(camPos, 0.0f, maxShadowDist, sectionCount, shadowFrustumPlanes, false);
+        frustumHiZStage.runFrustumCullForPlanes(arena, camPos, 0.0f, maxShadowDist, sectionCount, shadowFrustumPlanes, false, 1.0f);
         dhCompatPipeline.renderShadowPass(
                 arena, expandedQuadArena, shadowProj, shadowModelView, camPos, maxShadowDist, shadowPipeline.getClipmap());
     }
@@ -256,15 +233,13 @@ public final class LodRenderer {
         int sectionCount = arena.getSectionCount();
         if (sectionCount == 0) {
             vanillaPipeline.resetFallbackDraws();
-            hiZValid = false;
+            frustumHiZStage.invalidateHiZ();
             return;
         }
 
         Camera camera = event.getCamera();
         Vec3 camPos = camera.getPosition();
-        if (camPos.distanceToSqr(prevCamPos) > 576.0) {
-            hiZValid = false;
-        }
+        frustumHiZStage.invalidateIfMovedFar(camPos);
 
         int lodDistChunks = Config.LOD_DISTANCE_CHUNKS.get();
         float maxLodDistBlocks = lodDistChunks * 16.0f;
@@ -305,7 +280,7 @@ public final class LodRenderer {
         Matrix4f vanillaProj = event.getProjectionMatrix();
         if (Math.abs(vanillaProj.m11() - prevProjM11) > 0.25f) {
             // Sudden FOV jumps (Spyglass / Zoom mod) invalidate prior-frame Hi-Z perspective alignment
-            hiZValid = false;
+            frustumHiZStage.invalidateHiZ();
         }
         prevProjM11 = vanillaProj.m11();
         float nearPlane = undergroundCam ? 1.0f : LodViewMath.computeAdaptiveLodNearPlane(vanillaCutoffBlocks, maxLodDistBlocks);
@@ -369,7 +344,11 @@ public final class LodRenderer {
         );
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CUT, System.nanoTime() - cpuCutStartNs);
         long cpuCullStartNs = System.nanoTime();
-        runFrustumCullCompute(camPos, vanillaCutoffBlocks, maxLodDistBlocks, sectionCount);
+        boolean allowHiZ = selection.mode() != PipelineSelector.Mode.DH_COMPAT;
+        float hiZRenderScale = shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f;
+        frustumHiZStage.runFrustumCull(
+                arena, gpuProfiler, camPos, vanillaCutoffBlocks, maxLodDistBlocks,
+                sectionCount, frustumPlanes, allowHiZ, hiZRenderScale);
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CULL, System.nanoTime() - cpuCullStartNs);
         if (!sunShadowsUpdatedThisFrame) {
             updateSunShadowsForFrame(mc.level, camPos, shaderActive);
@@ -403,7 +382,7 @@ public final class LodRenderer {
                 sectionCount,
                 gpuProfiler,
                 shadowPipeline.getClipmap(),
-                (depthTex, w, h) -> buildHiZPyramid(depthTex, w, h, viewProj, camPos)
+                (depthTex, w, h) -> frustumHiZStage.buildHiZPyramid(gpuProfiler, depthTex, w, h, viewProj, camPos)
         );
 
         long cpuDrawStartNs = System.nanoTime();
@@ -490,157 +469,13 @@ public final class LodRenderer {
         cutoutSelectionThisFrame = null;
         cutoutRenderedThisFrame = false;
         sunShadowsUpdatedThisFrame = false;
-        hiZValid = false;
+        frustumHiZStage.invalidateHiZ();
         gpuProfiler.resetStats();
         FrameState.setUniversalGbufferActive(false);
     }
 
     public LodGpuProfiler getGpuProfiler() {
         return gpuProfiler;
-    }
-
-    private void runFrustumCullCompute(
-            Vec3 camPos, float vanillaCutoffBlocks, float maxLodDistBlocks, int sectionCount
-    ) {
-        gpuProfiler.beginPass(LodGpuProfiler.Pass.CULL);
-        runFrustumCullComputeForPlanes(camPos, vanillaCutoffBlocks, maxLodDistBlocks, sectionCount, frustumPlanes, true);
-        gpuProfiler.endPass();
-        gpuProfiler.recordCounterReadback(arena.getDrawCounterSsbo());
-    }
-
-    private void runFrustumCullComputeForPlanes(
-            Vec3 camPos,
-            float vanillaCutoffBlocks,
-            float maxLodDistBlocks,
-            int sectionCount,
-            Vector4f[] planes,
-            boolean allowHiZ
-    ) {
-        arena.resetDrawCounter();
-        arena.bindStorageBuffers();
-
-        cullShader.bind();
-        GL20C.glUniform1i(cullShader.getUniformLocation("u_SectionCount"), sectionCount);
-        GL20C.glUniform3f(cullShader.getUniformLocation("u_CameraPos"), (float) camPos.x, (float) camPos.y, (float) camPos.z);
-        for (int i = 0; i < 6; i++) {
-            Vector4f p = planes[i];
-            GL20C.glUniform4f(cullShader.getUniformLocation("u_FrustumPlanes[" + i + "]"), p.x, p.y, p.z, p.w);
-        }
-        GL20C.glUniform1f(cullShader.getUniformLocation("u_VanillaCutoffSq"), vanillaCutoffBlocks);
-        GL20C.glUniform1f(cullShader.getUniformLocation("u_MaxLodDistSq"), maxLodDistBlocks);
-
-        boolean useHiZ = allowHiZ && hiZValid && hiZTex != 0 && hiZShader != null
-                && (cutoutSelectionThisFrame == null || cutoutSelectionThisFrame.mode() != PipelineSelector.Mode.DH_COMPAT);
-        GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZEnabled"), useHiZ ? 1 : 0);
-        if (useHiZ) {
-            uploadMat4(cullShader.getUniformLocation("u_PrevViewProj"), prevViewProj);
-            GL20C.glUniform3f(cullShader.getUniformLocation("u_PrevCameraPos"),
-                    (float) prevCamPos.x, (float) prevCamPos.y, (float) prevCamPos.z);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hiZTex);
-            GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZTex"), 3);
-            GL20C.glUniform2i(cullShader.getUniformLocation("u_HiZSize"), hiZWidth, hiZHeight);
-            GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZMaxLevel"), Math.max(0, hiZMipCount - 1));
-            float hiZRenderScale = IrisCompat.isShaderPackInUse() ? IrisCompat.getActiveTaaRenderScale() : 1.0f;
-            GL20C.glUniform1f(cullShader.getUniformLocation("u_HiZRenderScale"), hiZRenderScale);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        }
-
-        int groups = (sectionCount + 63) / 64;
-        GL43C.glDispatchCompute(groups, 1, 1);
-        GL42C.glMemoryBarrier(GL42C.GL_COMMAND_BARRIER_BIT | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
-        LodShaderProgram.unbind();
-    }
-
-    private void buildHiZPyramid(int depthTex, int srcW, int srcH, Matrix4f vp, Vec3 camPos) {
-        if (hiZShader == null || depthTex <= 0 || srcW < 4 || srcH < 4) {
-            return;
-        }
-        if (!ensureHiZTarget(srcW, srcH)) {
-            return;
-        }
-        gpuProfiler.beginPass(LodGpuProfiler.Pass.HIZ);
-        GL42C.glMemoryBarrier(GL42C.GL_ALL_BARRIER_BITS);
-
-        int prevActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-
-        hiZShader.bind();
-        GL20C.glUniform1i(hiZShader.getUniformLocation("u_DepthSrc"), 0);
-
-        // Mip 0: copy & downsample full-res opaque depth to half-res R32F Hi-Z base
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, depthTex);
-        GL42C.glBindImageTexture(0, hiZTex, 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R32F);
-        GL20C.glUniform1i(hiZShader.getUniformLocation("u_Pass"), 0);
-        GL20C.glUniform1i(hiZShader.getUniformLocation("u_SrcMip"), 0);
-        GL20C.glUniform2i(hiZShader.getUniformLocation("u_SrcSize"), srcW, srcH);
-        GL20C.glUniform2i(hiZShader.getUniformLocation("u_DstSize"), hiZWidth, hiZHeight);
-        GL43C.glDispatchCompute((hiZWidth + 7) / 8, (hiZHeight + 7) / 8, 1);
-        GL42C.glMemoryBarrier(GL42C.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL42C.GL_TEXTURE_FETCH_BARRIER_BIT);
-
-        // Mip 1..N-1: MAX downsample pyramid
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hiZTex);
-        GL20C.glUniform1i(hiZShader.getUniformLocation("u_Pass"), 1);
-        int prevW = hiZWidth;
-        int prevH = hiZHeight;
-        for (int mip = 1; mip < hiZMipCount; mip++) {
-            int dstW = Math.max(1, prevW >> 1);
-            int dstH = Math.max(1, prevH >> 1);
-            GL42C.glBindImageTexture(0, hiZTex, mip, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R32F);
-            GL20C.glUniform1i(hiZShader.getUniformLocation("u_SrcMip"), mip - 1);
-            GL20C.glUniform2i(hiZShader.getUniformLocation("u_SrcSize"), prevW, prevH);
-            GL20C.glUniform2i(hiZShader.getUniformLocation("u_DstSize"), dstW, dstH);
-            GL43C.glDispatchCompute((dstW + 7) / 8, (dstH + 7) / 8, 1);
-            GL42C.glMemoryBarrier(GL42C.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL42C.GL_TEXTURE_FETCH_BARRIER_BIT);
-            prevW = dstW;
-            prevH = dstH;
-        }
-        LodShaderProgram.unbind();
-
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex0);
-        GL13C.glActiveTexture(prevActive);
-        gpuProfiler.endPass();
-
-        prevViewProj.set(vp);
-        prevCamPos = camPos;
-        hiZValid = true;
-    }
-
-    private boolean ensureHiZTarget(int srcW, int srcH) {
-        if (hiZTex != 0 && hiZSrcW == srcW && hiZSrcH == srcH) {
-            return true;
-        }
-        if (hiZTex != 0) {
-            GL11C.glDeleteTextures(hiZTex);
-            hiZTex = 0;
-        }
-        hiZSrcW = srcW;
-        hiZSrcH = srcH;
-        // Power-of-two Hi-Z dimensions guarantee exact texel alignment across all mip levels without NPOT drift.
-        hiZWidth = Math.max(1, Integer.highestOneBit(srcW) >> 1);
-        hiZHeight = Math.max(1, Integer.highestOneBit(srcH) >> 1);
-        hiZMipCount = 1 + (int) Math.floor(Math.log(Math.max(hiZWidth, hiZHeight)) / Math.log(2.0));
-
-        hiZTex = GL11C.glGenTextures();
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hiZTex);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST_MIPMAP_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_S, GL12C.GL_CLAMP_TO_EDGE);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_T, GL12C.GL_CLAMP_TO_EDGE);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL12C.GL_TEXTURE_BASE_LEVEL, 0);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL12C.GL_TEXTURE_MAX_LEVEL, Math.max(0, hiZMipCount - 1));
-        int w = hiZWidth;
-        int h = hiZHeight;
-        for (int mip = 0; mip < hiZMipCount; mip++) {
-            GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, mip, GL30C.GL_R32F, w, h, 0,
-                    GL11C.GL_RED, GL11C.GL_FLOAT, 0L);
-            w = Math.max(1, w >> 1);
-            h = Math.max(1, h >> 1);
-        }
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
-        hiZValid = false;
-        return true;
     }
 
     public int getGpuSectionCount() {
@@ -665,8 +500,7 @@ public final class LodRenderer {
         try {
             arena = new LodGpuArena();
             gpuProfiler.init();
-            cullShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/common/cull.comp");
-            hiZShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/common/hiz_downsample.comp");
+            frustumHiZStage.init();
             SeedgenLodMod.LOGGER.info("Seedgen LOD GPU renderer initialized (OpenGL 4.6 indirect count: {})",
                     GL.getCapabilities().OpenGL46);
         } catch (Exception e) {
@@ -698,13 +532,6 @@ public final class LodRenderer {
     private static boolean isVanillaChunkReady(LevelChunk chunk) {
         return chunk != null && !(chunk instanceof EmptyLevelChunk) && chunk.isLightCorrect();
     }
-
-    private void uploadMat4(int location, Matrix4f mat) {
-        mat4Scratch.clear();
-        mat.get(mat4Scratch);
-        GL20C.glUniformMatrix4fv(location, false, mat4Scratch);
-    }
-
 
     private static void extractFrustumPlanes(Matrix4f m, Vector4f[] planes) {
         // Gribb-Hartmann frustum plane extraction from column-major Matrix4f

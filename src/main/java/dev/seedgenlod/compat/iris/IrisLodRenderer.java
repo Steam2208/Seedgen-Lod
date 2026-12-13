@@ -28,7 +28,6 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11C;
-import org.lwjgl.opengl.GL12C;
 import org.lwjgl.opengl.GL13C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
@@ -58,28 +57,13 @@ public final class IrisLodRenderer implements LodRenderPipeline {
 
     private LodShaderProgram expandTerrainShader;
     private LodShaderProgram expandModelShader;
-    private LodShaderProgram depthMaskShader;
-    private LodShaderProgram depthTransferShader;
+    private final IrisDepthStage depthStage = new IrisDepthStage();
 
     private int terrainVaoOpaque = 0;
     private int terrainVaoWater = 0;
     private int builtOpaqueVersion = -1;
     private int builtWaterVersion = -1;
     private VertexFormat builtTerrainFormat = null;
-    private int emptyFsVao = 0;
-
-    private int lodDepthFbo = 0;
-    private int lodDepthTex = 0;
-    private int lodSolidDepthTex = 0;
-    private int postLodOpaqueDepthTex = 0;
-    private int vanillaRealDepthTex = 0;
-    private int transferFbo = 0;
-    private int attachedTransferDepthTex = 0;
-    private int depthWidth = 0;
-    private int depthHeight = 0;
-    private int irisDepthFormat = 0;
-    private int lastIrisDepthTexId = 0;
-    private int lastIrisNoHandDepthTexId = 0;
 
     private final Matrix4f frameExtProj = new Matrix4f();
     private final Matrix4f frameVanillaViewProj = new Matrix4f();
@@ -181,7 +165,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         }
 
         int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
-        if (dims[0] <= 0 || dims[1] <= 0 || dims[2] <= 0 || !ensureDepthTargets(dims[0], dims[1], dims[2])) {
+        if (dims[0] <= 0 || dims[1] <= 0 || dims[2] <= 0 || !depthStage.ensureTargets(dims[0], dims[1], dims[2])) {
             return false;
         }
 
@@ -191,8 +175,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         frameLodHorizon = lodHorizon;
         frameVanillaViewProj.set(vanillaProj).mul(modelView);
         frameCamPos = camPos;
-        lastIrisDepthTexId = irisDepthTex;
-        lastIrisNoHandDepthTexId = IrisCompat.getIrisNoHandDepthTextureId();
+        depthStage.setIrisDepthHistory(irisDepthTex, IrisCompat.getIrisNoHandDepthTextureId());
         Minecraft mc = Minecraft.getInstance();
         int vanillaBlocks = mc.gameRenderer != null ? Math.max(16, Math.round(mc.gameRenderer.getRenderDistance())) : 192;
         boolean extendFog = Config.SPEC.isLoaded() && Config.SEEDGEN_ENABLED.get() && Config.PUSH_VANILLA_FOG.get();
@@ -200,17 +183,13 @@ public final class IrisLodRenderer implements LodRenderPipeline {
 
         GlStateSnapshot saved = GlStateSnapshot.capture();
         try {
-            GL43C.glCopyImageSubData(
-                    irisDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
-                    vanillaRealDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
-                    dims[0], dims[1], 1
-            );
+            depthStage.snapshotVanillaRealDepth(irisDepthTex, dims[0], dims[1]);
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
             expandQuads(arena, expandedArena, camPos, terrainFormat, sunShadowClipmap);
             if (profiler != null) profiler.endPass();
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.DEPTH);
-            runDepthMaskPass(0, irisDepthTex, 0, 0);
+            depthStage.runMaskPass(0, irisDepthTex, 0, 0, frameLodNear, frameLodFar);
             if (profiler != null) profiler.endPass();
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.OPAQUE);
@@ -223,36 +202,16 @@ public final class IrisLodRenderer implements LodRenderPipeline {
                 return false;
             }
 
-            GL43C.glCopyImageSubData(
-                    lodDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
-                    lodSolidDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
-                    dims[0], dims[1], 1
-            );
+            depthStage.snapshotSolidLodDepth(dims[0], dims[1]);
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.DEPTH);
-            runDepthTransferPass(irisDepthTex, dims[0], dims[1], frameLodNear, frameLodFar);
-            int noTranslucentsDepthTex = IrisCompat.getIrisNoTranslucentsDepthTextureId();
-            if (noTranslucentsDepthTex > 0
-                    && noTranslucentsDepthTex != irisDepthTex
-                    && GL11C.glIsTexture(noTranslucentsDepthTex)) {
-                int[] ntDims = GlTextureUtils.queryTexture2DInfo(noTranslucentsDepthTex);
-                if (ntDims[0] == dims[0] && ntDims[1] == dims[1] && ntDims[2] == dims[2]) {
-                    GL43C.glCopyImageSubData(
-                            irisDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
-                            noTranslucentsDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
-                            dims[0], dims[1], 1
-                    );
-                }
-            }
-            GL43C.glCopyImageSubData(
-                    irisDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
-                    postLodOpaqueDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
-                    dims[0], dims[1], 1
-            );
+            depthStage.runTransferPass(irisDepthTex, dims[0], dims[1], frameLodNear, frameLodFar, frameLodHorizon);
+            depthStage.syncPostOpaqueDepthTargets(
+                    irisDepthTex, IrisCompat.getIrisNoTranslucentsDepthTextureId(), dims[0], dims[1], dims[2]);
             if (profiler != null) profiler.endPass();
 
             if (hiZConsumer != null) {
-                hiZConsumer.accept(lodSolidDepthTex, dims[0], dims[1]);
+                hiZConsumer.accept(depthStage.getLodSolidDepthTex(), dims[0], dims[1]);
             }
             return true;
         } finally {
@@ -266,7 +225,8 @@ public final class IrisLodRenderer implements LodRenderPipeline {
             Matrix4f modelView,
             LodGpuProfiler profiler
     ) {
-        if (!supported || !initialized || depthWidth <= 0 || depthHeight <= 0 || postLodOpaqueDepthTex == 0) {
+        if (!supported || !initialized || depthStage.getDepthWidth() <= 0 || depthStage.getDepthHeight() <= 0
+                || depthStage.getPostLodOpaqueDepthTex() == 0) {
             return;
         }
         ShaderInstance waterShader = IrisCompat.getTerrainTranslucentShader();
@@ -278,19 +238,17 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         syncVaos(expandedArena, terrainFormat);
 
         int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
-        if (dims[0] != depthWidth || dims[1] != depthHeight) {
+        if (dims[0] != depthStage.getDepthWidth() || dims[1] != depthStage.getDepthHeight()) {
             return;
         }
-        lastIrisDepthTexId = irisDepthTex;
-        int noHandTex = IrisCompat.getIrisNoHandDepthTextureId();
-        if (noHandTex > 0) {
-            lastIrisNoHandDepthTexId = noHandTex;
-        }
+        depthStage.updateIrisDepthHistory(irisDepthTex, IrisCompat.getIrisNoHandDepthTextureId());
 
         GlStateSnapshot saved = GlStateSnapshot.capture();
         try {
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.DEPTH);
-            runDepthMaskPass(1, irisDepthTex, postLodOpaqueDepthTex, lodSolidDepthTex);
+            depthStage.runMaskPass(
+                    1, irisDepthTex, depthStage.getPostLodOpaqueDepthTex(), depthStage.getLodSolidDepthTex(),
+                    frameLodNear, frameLodFar);
             if (profiler != null) profiler.endPass();
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.WATER);
@@ -302,7 +260,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
             if (rendered) {
                 float vanFar = Minecraft.getInstance().gameRenderer.getDepthFar();
                 if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.DEPTH);
-                runDepthTransferPass(irisDepthTex, dims[0], dims[1], 0.05f, vanFar);
+                depthStage.runTransferPass(irisDepthTex, dims[0], dims[1], 0.05f, vanFar, frameLodHorizon);
                 if (profiler != null) profiler.endPass();
             }
         } finally {
@@ -311,14 +269,15 @@ public final class IrisLodRenderer implements LodRenderPipeline {
     }
 
     public boolean isReadyForRealChunkShadowOverlay() {
-        return supported && initialized && vanillaRealDepthTex != 0 && depthWidth > 0 && depthHeight > 0;
+        return supported && initialized && depthStage.getVanillaRealDepthTex() != 0
+                && depthStage.getDepthWidth() > 0 && depthStage.getDepthHeight() > 0;
     }
 
-    public int getVanillaRealDepthTex() { return vanillaRealDepthTex; }
-    public int getDepthWidth() { return depthWidth; }
-    public int getDepthHeight() { return depthHeight; }
-    public int getLastIrisDepthTexId() { return lastIrisDepthTexId; }
-    public int getLastIrisNoHandDepthTexId() { return lastIrisNoHandDepthTexId; }
+    public int getVanillaRealDepthTex() { return depthStage.getVanillaRealDepthTex(); }
+    public int getDepthWidth() { return depthStage.getDepthWidth(); }
+    public int getDepthHeight() { return depthStage.getDepthHeight(); }
+    public int getLastIrisDepthTexId() { return depthStage.getLastIrisDepthTexId(); }
+    public int getLastIrisNoHandDepthTexId() { return depthStage.getLastIrisNoHandDepthTexId(); }
     public Matrix4f getFrameVanillaViewProj() { return frameVanillaViewProj; }
     public Vec3 getFrameCamPos() { return frameCamPos; }
 
@@ -408,45 +367,6 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         arena.bindStorageBuffers();
     }
 
-    private void runDepthMaskPass(int mode, int vanDepthTex, int vanSolidTex, int prevLodSolidTex) {
-        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, lodDepthFbo);
-        GL11C.glViewport(0, 0, depthWidth, depthHeight);
-        RenderSystem.disableScissor();
-        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
-        RenderSystem.colorMask(false, false, false, false);
-        RenderSystem.disableBlend();
-        RenderSystem.disableCull();
-        RenderSystem.enableDepthTest();
-        RenderSystem.depthFunc(GL11C.GL_ALWAYS);
-        RenderSystem.depthMask(true);
-
-        depthMaskShader.bind();
-        GL20C.glUniform1i(depthMaskShader.getUniformLocation("u_Mode"), mode);
-        GL20C.glUniform1f(depthMaskShader.getUniformLocation("u_LodNear"), frameLodNear);
-        GL20C.glUniform1f(depthMaskShader.getUniformLocation("u_LodFar"), frameLodFar);
-        GL20C.glUniform1f(depthMaskShader.getUniformLocation("u_VanNear"), 0.05f);
-        GL20C.glUniform1f(depthMaskShader.getUniformLocation("u_VanFar"), Minecraft.getInstance().gameRenderer.getDepthFar());
-
-        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-        RenderSystem.bindTexture(vanDepthTex);
-        GL20C.glUniform1i(depthMaskShader.getUniformLocation("u_VanillaDepth"), 0);
-
-        RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
-        RenderSystem.bindTexture(vanSolidTex);
-        GL20C.glUniform1i(depthMaskShader.getUniformLocation("u_VanillaSolidDepth"), 1);
-
-        RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
-        RenderSystem.bindTexture(prevLodSolidTex);
-        GL20C.glUniform1i(depthMaskShader.getUniformLocation("u_PrevLodSolidDepth"), 2);
-
-        GL30C.glBindVertexArray(emptyFsVao);
-        GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
-        GL30C.glBindVertexArray(0);
-        LodShaderProgram.unbind();
-        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-        RenderSystem.colorMask(true, true, true, true);
-    }
-
     private boolean drawThroughIrisShader(
             ShaderInstance shader,
             VertexFormat terrainFormat,
@@ -510,7 +430,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
             if (prevStencilName != 0) {
                 GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_STENCIL_ATTACHMENT, GL11C.GL_TEXTURE_2D, 0, 0);
             }
-            GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, lodDepthTex, 0);
+            GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, depthStage.getLodDepthTex(), 0);
             swapped = true;
 
             if (GL30C.glCheckFramebufferStatus(GL30C.GL_DRAW_FRAMEBUFFER) != GL30C.GL_FRAMEBUFFER_COMPLETE) {
@@ -557,52 +477,6 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         }
     }
 
-    private void runDepthTransferPass(int irisDepthTex, int width, int height, float srcNear, float srcFar) {
-        if (transferFbo == 0) {
-            transferFbo = GL30C.glGenFramebuffers();
-            attachedTransferDepthTex = 0;
-        }
-        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, transferFbo);
-        if (attachedTransferDepthTex != irisDepthTex) {
-            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, irisDepthTex, 0);
-            GL11C.glDrawBuffer(GL11C.GL_NONE);
-            GL11C.glReadBuffer(GL11C.GL_NONE);
-            attachedTransferDepthTex = irisDepthTex;
-        }
-        if (GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) != GL30C.GL_FRAMEBUFFER_COMPLETE) {
-            return;
-        }
-
-        Minecraft mc = Minecraft.getInstance();
-        float vanFar = mc.gameRenderer.getDepthFar();
-
-        GL11C.glViewport(0, 0, width, height);
-        RenderSystem.disableScissor();
-        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
-        RenderSystem.colorMask(false, false, false, false);
-        RenderSystem.disableBlend();
-        RenderSystem.disableCull();
-        RenderSystem.enableDepthTest();
-        RenderSystem.depthFunc(GL11C.GL_LEQUAL);
-        RenderSystem.depthMask(true);
-
-        depthTransferShader.bind();
-        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-        RenderSystem.bindTexture(lodDepthTex);
-        GL20C.glUniform1i(depthTransferShader.getUniformLocation("u_LodDepth"), 0);
-        GL20C.glUniform1f(depthTransferShader.getUniformLocation("u_LodNear"), srcNear);
-        GL20C.glUniform1f(depthTransferShader.getUniformLocation("u_LodFar"), srcFar);
-        GL20C.glUniform1f(depthTransferShader.getUniformLocation("u_VanNear"), 0.05f);
-        GL20C.glUniform1f(depthTransferShader.getUniformLocation("u_VanFar"), vanFar);
-        GL20C.glUniform1f(depthTransferShader.getUniformLocation("u_LodHorizon"), frameLodHorizon);
-
-        GL30C.glBindVertexArray(emptyFsVao);
-        GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
-        GL30C.glBindVertexArray(0);
-        LodShaderProgram.unbind();
-        RenderSystem.colorMask(true, true, true, true);
-    }
-
     private boolean ensureReady(ExpandedQuadArena expandedArena) {
         if (!supported || !expandedArena.ensureReady()) {
             return false;
@@ -625,15 +499,9 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         try {
             expandTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp");
             expandModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/iris/expand_iris_model.comp");
-            depthMaskShader = LodShaderProgram.createGraphics(
-                    "/assets/seedgenlod/shaders/common/fullscreen.vert",
-                    "/assets/seedgenlod/shaders/iris/iris_depth_mask.frag");
-            depthTransferShader = LodShaderProgram.createGraphics(
-                    "/assets/seedgenlod/shaders/common/fullscreen.vert",
-                    "/assets/seedgenlod/shaders/iris/iris_depth_transfer.frag");
+            depthStage.init();
 
             syncVaos(expandedArena, terrainFormat);
-            emptyFsVao = GL30C.glGenVertexArrays();
 
             SeedgenLodMod.LOGGER.info(
                     "Iris universal G-buffer LOD bridge initialized (opaque={}..{} quads, water={}..{} quads)",
@@ -680,91 +548,12 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         return vao;
     }
 
-    private boolean ensureDepthTargets(int w, int h, int irisFmt) {
-        if (lodDepthFbo != 0 && w == depthWidth && h == depthHeight && irisFmt == irisDepthFormat) {
-            return true;
-        }
-        releaseDepthTargets();
-        lodDepthTex = createDepth32fTexture(w, h);
-        lodSolidDepthTex = createDepth32fTexture(w, h);
-        postLodOpaqueDepthTex = createMatchingDepthTexture(w, h, irisFmt);
-        vanillaRealDepthTex = createMatchingDepthTexture(w, h, irisFmt);
-        lodDepthFbo = GL30C.glGenFramebuffers();
-        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, lodDepthFbo);
-        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, lodDepthTex, 0);
-        GL11C.glDrawBuffer(GL11C.GL_NONE);
-        GL11C.glReadBuffer(GL11C.GL_NONE);
-        boolean ok = GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) == GL30C.GL_FRAMEBUFFER_COMPLETE;
-        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, 0);
-        if (!ok) {
-            releaseDepthTargets();
-            return false;
-        }
-        depthWidth = w;
-        depthHeight = h;
-        irisDepthFormat = irisFmt;
-        return true;
-    }
-
-    private static int createMatchingDepthTexture(int w, int h, int internalFormat) {
-        boolean depthStencil24 = internalFormat == GL30C.GL_DEPTH24_STENCIL8;
-        boolean depthStencil32f = internalFormat == GL30C.GL_DEPTH32F_STENCIL8;
-        int uploadFmt = (depthStencil24 || depthStencil32f) ? GL30C.GL_DEPTH_STENCIL : GL11C.GL_DEPTH_COMPONENT;
-        int uploadType = depthStencil24 ? GL30C.GL_UNSIGNED_INT_24_8
-                : (depthStencil32f ? GL30C.GL_FLOAT_32_UNSIGNED_INT_24_8_REV
-                : (internalFormat == GL30C.GL_DEPTH_COMPONENT32F ? GL11C.GL_FLOAT : GL11C.GL_UNSIGNED_INT));
-        int tex = GL11C.glGenTextures();
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, tex);
-        GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, internalFormat, w, h, 0, uploadFmt, uploadType, 0L);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_S, GL12C.GL_CLAMP_TO_EDGE);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_T, GL12C.GL_CLAMP_TO_EDGE);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, org.lwjgl.opengl.GL14C.GL_TEXTURE_COMPARE_MODE, GL11C.GL_NONE);
-        if (depthStencil24 || depthStencil32f) {
-            GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL43C.GL_DEPTH_STENCIL_TEXTURE_MODE, GL11C.GL_DEPTH_COMPONENT);
-        }
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
-        return tex;
-    }
-
-    private static int createDepth32fTexture(int w, int h) {
-        int tex = GL11C.glGenTextures();
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, tex);
-        GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_DEPTH_COMPONENT32F, w, h, 0,
-                GL11C.GL_DEPTH_COMPONENT, GL11C.GL_FLOAT, 0L);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_S, GL12C.GL_CLAMP_TO_EDGE);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_T, GL12C.GL_CLAMP_TO_EDGE);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
-        return tex;
-    }
-
-    private void releaseDepthTargets() {
-        if (lodDepthFbo != 0) { GL30C.glDeleteFramebuffers(lodDepthFbo); lodDepthFbo = 0; }
-        if (lodDepthTex != 0) { GL11C.glDeleteTextures(lodDepthTex); lodDepthTex = 0; }
-        if (lodSolidDepthTex != 0) { GL11C.glDeleteTextures(lodSolidDepthTex); lodSolidDepthTex = 0; }
-        if (postLodOpaqueDepthTex != 0) { GL11C.glDeleteTextures(postLodOpaqueDepthTex); postLodOpaqueDepthTex = 0; }
-        if (vanillaRealDepthTex != 0) { GL11C.glDeleteTextures(vanillaRealDepthTex); vanillaRealDepthTex = 0; }
-        if (transferFbo != 0) { GL30C.glDeleteFramebuffers(transferFbo); transferFbo = 0; }
-        attachedTransferDepthTex = 0;
-        depthWidth = 0;
-        depthHeight = 0;
-        irisDepthFormat = 0;
-        lastIrisDepthTexId = 0;
-        lastIrisNoHandDepthTexId = 0;
-    }
-
     public void destroy() {
-        releaseDepthTargets();
+        depthStage.destroy();
         if (expandTerrainShader != null) { expandTerrainShader.destroy(); expandTerrainShader = null; }
         if (expandModelShader != null) { expandModelShader.destroy(); expandModelShader = null; }
-        if (depthMaskShader != null) { depthMaskShader.destroy(); depthMaskShader = null; }
-        if (depthTransferShader != null) { depthTransferShader.destroy(); depthTransferShader = null; }
         if (terrainVaoOpaque != 0) { GL30C.glDeleteVertexArrays(terrainVaoOpaque); terrainVaoOpaque = 0; }
         if (terrainVaoWater != 0) { GL30C.glDeleteVertexArrays(terrainVaoWater); terrainVaoWater = 0; }
-        if (emptyFsVao != 0) { GL30C.glDeleteVertexArrays(emptyFsVao); emptyFsVao = 0; }
         builtOpaqueVersion = -1;
         builtWaterVersion = -1;
         builtTerrainFormat = null;
