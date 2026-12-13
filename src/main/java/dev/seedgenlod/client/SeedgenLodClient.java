@@ -6,6 +6,7 @@ import dev.seedgenlod.bake.WorldBakeManager;
 import dev.seedgenlod.client.commands.SeedlodClientCommands;
 import dev.seedgenlod.client.events.ClientLifecycleHandler;
 import dev.seedgenlod.client.ui.DiagnosticOverlayRenderer;
+import dev.seedgenlod.client.ui.SeedgenConfigScreen;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.render.common.LodMeshWorker;
 import dev.seedgenlod.render.vanilla.LodRenderer;
@@ -18,7 +19,6 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
-import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.common.NeoForge;
 
@@ -39,7 +39,10 @@ public final class SeedgenLodClient {
     public SeedgenLodClient(IEventBus modEventBus, ModContainer modContainer) {
         instance = this;
         modContainer.registerConfig(ModConfig.Type.CLIENT, Config.SPEC);
-        modContainer.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+        modContainer.registerExtensionPoint(
+                IConfigScreenFactory.class,
+                (container, parent) -> new SeedgenConfigScreen(parent)
+        );
 
         this.worldBakeManager = new WorldBakeManager(Minecraft.getInstance().gameDirectory.toPath());
         this.clientVisualBake = new ClientVisualBake(worldBakeManager.getCacheStorage());
