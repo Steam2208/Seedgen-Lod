@@ -547,3 +547,4 @@ final class DetailLodChunkGenerator {
         return state.is(BlockTags.LOGS);
     }
 }
+

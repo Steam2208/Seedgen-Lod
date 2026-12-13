@@ -243,3 +243,4 @@ final class CoarseCanopyModel {
         return BakedTemplate.fromBlocks(list);
     }
 }
+

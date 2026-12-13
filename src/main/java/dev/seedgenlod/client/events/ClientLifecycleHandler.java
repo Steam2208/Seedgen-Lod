@@ -214,3 +214,4 @@ public final class ClientLifecycleHandler {
                 snap, fromRealClientChunk, () -> worldEpoch.get() == epoch));
     }
 }
+

@@ -800,3 +800,4 @@ final class LodColumnIngestor {
         }
     }
 }
+

@@ -177,3 +177,4 @@ public final class DiagnosticOverlayRenderer {
                 hit.lodLevel(), hit.stepN(), hit.sx(), hit.sy(), hit.sz(), hit.distanceBlocks());
     }
 }
+

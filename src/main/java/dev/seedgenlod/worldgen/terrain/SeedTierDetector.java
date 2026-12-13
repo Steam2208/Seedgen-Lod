@@ -124,3 +124,4 @@ final class SeedTierDetector {
         return dimension == Level.OVERWORLD || dimension == Level.NETHER || dimension == Level.END;
     }
 }
+

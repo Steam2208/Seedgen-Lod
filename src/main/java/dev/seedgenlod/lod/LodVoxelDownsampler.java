@@ -361,3 +361,4 @@ final class LodVoxelDownsampler {
                 || (z < 15 && passedCaveRoof[col + 16]);
     }
 }
+

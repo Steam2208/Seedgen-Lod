@@ -42,3 +42,4 @@ final class LodPyramidScratch {
         return INSTANCE.get();
     }
 }
+

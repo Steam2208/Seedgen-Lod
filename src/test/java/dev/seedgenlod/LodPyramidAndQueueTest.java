@@ -1,0 +1,1471 @@
+package dev.seedgenlod;
+
+import dev.seedgenlod.render.common.LodViewMath;
+
+import dev.seedgenlod.render.common.DepthRangeMath;
+
+import dev.seedgenlod.render.common.ProjectionMath;
+
+import dev.seedgenlod.bake.BakedCacheStorage;
+import dev.seedgenlod.bake.BakedFingerprint;
+import dev.seedgenlod.bake.BakedTemplate;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BlockShapeKind;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.create.CreateTrackCompat;
+import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
+import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
+import dev.seedgenlod.compat.railways.RailwayCompat;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
+import dev.seedgenlod.lod.LodRegionStorage;
+import dev.seedgenlod.lod.LodSection;
+import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.lod.SvdagBrickPool;
+import dev.seedgenlod.memory.OffHeapSlabArena;
+import dev.seedgenlod.memory.OffHeapTracker;
+import dev.seedgenlod.compat.iris.IrisLodRenderer;
+import dev.seedgenlod.render.common.LodGreedyMesher;
+import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.structure.BoxOctree;
+import dev.seedgenlod.structure.TemplatePoolDeduplicator;
+import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
+import dev.seedgenlod.worldgen.context.ZeroLockPrng;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.BooleanOp;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.fail;
+
+
+final class LodPyramidAndQueueTest {
+
+    @Test
+    void packKeyRoundTripsNegativeAndPositiveCoords() {
+        int[][] samples = {
+                {0, 0, 0, 0},
+                {0, -1, -4, -1},
+                {1, -512, 19, 1023},
+                {4, -8192, -3, 8191}
+        };
+        for (int[] s : samples) {
+            long key = LodWorldPyramid.packKey(s[0], s[1], s[2], s[3]);
+            assertEquals(s[0], LodWorldPyramid.unpackLevel(key));
+            assertEquals(s[1], LodWorldPyramid.unpackSx(key));
+            assertEquals(s[2], LodWorldPyramid.unpackSy(key));
+            assertEquals(s[3], LodWorldPyramid.unpackSz(key));
+        }
+    }
+
+    @Test
+    void raycastTargetIdentifiesActiveLodRingAndSection() {
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        // Place a solid block inside LOD0 sector (2, 4, 0) -> world X=[32..47], Y=[64..79], Z=[0..15]
+        LodSection sec0 = pyramid.getOrCreateSection(0, 2, 4, 0);
+        sec0.set(8, 5, 8, 0xFF44AA44, 0L);
+
+        // Camera at (0, 69, 8) looking +X should hit LOD0 (N=1) at X=40 -> distance 40m
+        LodWorldPyramid.RaycastTarget hit0 = pyramid.raycastTarget(0.0, 69.0, 8.0, 1.0, 0.0, 0.0, 0.0, 2000.0);
+        assertNotNull(hit0);
+        assertEquals(0, hit0.lodLevel());
+        assertEquals(1, hit0.stepN());
+        assertEquals(2, hit0.sx());
+        assertEquals(4, hit0.sy());
+        assertEquals(0, hit0.sz());
+
+        // Far section in LOD2 (chebDist 896..2048, scaleXZ=4, scaleY=4 -> 64m/sec): sector (16, 1, 0) covers Y=[64..127]
+        LodSection sec2 = pyramid.getOrCreateSection(2, 16, 1, 0);
+        sec2.set(2, 1, 2, 0xFF338833, 0L);
+        LodWorldPyramid.RaycastTarget hit2 = pyramid.raycastTarget(0.0, 69.0, 8.0, 1.0, 0.0, 0.0, 900.0, 2000.0);
+        assertNotNull(hit2);
+        assertEquals(2, hit2.lodLevel());
+        assertEquals(4, hit2.stepN());
+        assertEquals(16, hit2.sx());
+        assertEquals(1, hit2.sy());
+        assertEquals(0, hit2.sz());
+
+        assertNull(pyramid.raycastTarget(0.0, 69.0, 8.0, -1.0, 0.0, 0.0, 0.0, 2000.0));
+    }
+
+    @Test
+    void offHeapTrackerAccountingStaysNonNegative() {
+        long baseline = OffHeapTracker.getAllocatedBytes();
+        OffHeapTracker.recordAlloc(4096L);
+        assertEquals(baseline + 4096L, OffHeapTracker.getAllocatedBytes());
+        OffHeapTracker.recordFree(4096L);
+        assertEquals(baseline, OffHeapTracker.getAllocatedBytes());
+    }
+
+    @Test
+    void partialPropagateUpwardDoesNotEraseOrBlockCoarseColumns() {
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+
+        // 1. Pre-populate coarse LOD2 (0, 4, 0) with grass ground at ly=0..3
+        int coarseGrass = 0xFF64B245;
+        int[] coarseColors = new int[LodSection.VOLUME];
+        long[] coarseUvs = new long[LodSection.VOLUME];
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                for (int y = 0; y < 4; y++) {
+                    int idx = LodSection.index(x, y, z);
+                    coarseColors[idx] = coarseGrass;
+                    coarseUvs[idx] = 42L;
+                }
+            }
+        }
+        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                2, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(1, coarseColors, coarseUvs))
+        ));
+
+        // 2. Single LOD0 chunk (0, 4, 0) arrives and propagates up (0 -> 1 -> 2), touching ONLY 1/16 of LOD2 (sy=1)
+        int detailGrass = 0xFF70C050;
+        int[] detailColors = new int[LodSection.VOLUME];
+        long[] detailUvs = new long[LodSection.VOLUME];
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                for (int y = 0; y < 4; y++) {
+                    int idx = LodSection.index(x, y, z);
+                    detailColors[idx] = detailGrass;
+                    detailUvs[idx] = 77L;
+                }
+            }
+        }
+        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, detailColors, detailUvs))
+        ));
+
+        LodSection lod2 = pyramid.getSection(LodWorldPyramid.packKey(2, 0, 1, 0));
+        assertNotNull(lod2);
+        // Column (0,0) must have propagated LOD0 data, while sibling columns in that quadrant MUST keep coarse data!
+        assertEquals(detailGrass, lod2.get(0, 0, 0));
+        assertEquals(coarseGrass, lod2.get(4, 0, 0));
+        assertEquals(coarseGrass, lod2.get(0, 0, 4));
+        assertEquals(coarseGrass, lod2.get(15, 0, 15));
+
+        // 3. Partial LOD1 (sy=2, octant y=0..7) must ALSO accept coarse LOD1 fill for remaining 3/4 columns
+        LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
+        assertNotNull(lod1);
+        assertEquals(0, lod1.get(8, 0, 8));
+        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                1, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(2, coarseColors, coarseUvs))
+        ));
+        assertEquals(detailGrass, lod1.get(0, 0, 0)); // refined LOD0 column preserved
+        assertEquals(coarseGrass, lod1.get(8, 0, 8)); // previously empty quadrant filled!
+    }
+
+    @Test
+    void lodRegionStorageRoundTripsSubBoxesAndEmptyColumns(@TempDir Path tempDir) {
+        assertFalse(IrisCompat.isShaderPackInUse());
+
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir)) {
+            int subBox = BlockVisualResolver.packSubBox(0, 0, 0, 16, 1, 16);
+            LodSection sec = new LodSection(0, 12, 4, -5);
+            sec.set(2, 3, 4, (LodSection.TAG_PARTIAL << 24) | 0x00AABBCC, 1234L, subBox);
+            sec.set(5, 6, 7, (LodSection.TAG_WATER << 24) | 0x003F76E4, 5678L, 0);
+
+            storage.saveColumn(0, 12, -5, List.of(sec));
+            List<LodSection> reloaded = storage.loadColumn(0, 12, -5);
+            assertEquals(1, reloaded.size());
+            LodSection loadedSec = reloaded.get(0);
+            assertEquals((LodSection.TAG_PARTIAL << 24) | 0x00AABBCC, loadedSec.get(2, 3, 4));
+            assertEquals(subBox, loadedSec.getSubBox(2, 3, 4));
+            assertEquals((LodSection.TAG_WATER << 24) | 0x003F76E4, loadedSec.get(5, 6, 7));
+            loadedSec.close();
+            sec.close();
+
+            // Saving an empty section list (all mountain carved away) must overwrite prior cached column as empty
+            storage.saveColumn(0, 12, -5, List.of());
+            List<LodSection> emptyReload = storage.loadColumn(0, 12, -5);
+            assertEquals(0, emptyReload.size());
+        }
+    }
+
+    @Test
+    void downsamplePreservesSingleColumnTreeTrunksAtLod1() {
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        int logColor = (LodSection.TAG_OPAQUE << 24) | 0x006B4F2B;
+        for (int y = 1; y <= 4; y++) {
+            colors[LodSection.index(4, y, 4)] = logColor;
+            uvs[LodSection.index(4, y, 4)] = 42L;
+        }
+        AutonomousWorldGenEngine.GeneratedSectionData secData =
+                new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null);
+        AutonomousWorldGenEngine.GeneratedLodColumn col =
+                new AutonomousWorldGenEngine.GeneratedLodColumn(0, 0, 0, List.of(secData));
+
+        pyramid.ingestAutonomousColumn(col);
+        LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
+        assertFalse(lod1 == null, "LOD1 section should be propagated from LOD0");
+        assertEquals(logColor, lod1.get(2, 1, 2));
+    }
+
+    @Test
+    void downsampleNeverTurnsInteriorCliffUnderSnowIntoSkyHole() {
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+
+        // Simulate sloped snowy cliff in LOD0: (0, y=5, 0) has snow plate, while (1, y=5, 0) is buried interior rock
+        int snowThin = (LodSection.TAG_THIN << 24) | 0x00FFFFFF;
+        colors[LodSection.index(0, 4, 0)] = (LodSection.TAG_OPAQUE << 24) | 0x00707070;
+        colors[LodSection.index(0, 5, 0)] = snowThin;
+        colors[LodSection.index(1, 5, 0)] = LodSection.SOLID_INTERIOR_SENTINEL;
+        colors[LodSection.index(0, 5, 1)] = LodSection.SOLID_INTERIOR_SENTINEL;
+        colors[LodSection.index(1, 5, 1)] = LodSection.SOLID_INTERIOR_SENTINEL;
+
+        AutonomousWorldGenEngine.GeneratedSectionData secData =
+                new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null);
+        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(0, 0, 0, List.of(secData)));
+
+        LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
+        int cell = lod1.get(0, 2, 0);
+        assertEquals(LodSection.TAG_OPAQUE, (cell >>> 24) & 0xFF,
+                "Partially interior cliff box next to snow must materialize as solid opaque stone, not thin snow or sentinel");
+    }
+
+    @Test
+    void lodRegionStorageRoundTripsBlockIdsAndCurveQuads(@TempDir Path tempDir) {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodSection sec = new LodSection(0, 2, 4, -1)) {
+            sec.set(1, 2, 3, (LodSection.TAG_PARTIAL << 24) | 0x00FFFFFF, 0L,
+                    BlockVisualResolver.packSubBox(0, 0, 0, 16, 1, 16), 4242);
+            int[] curveQuad = new int[BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD];
+            BakedQuadTemplate.packQuad(
+                    curveQuad, 0,
+                    4.0f, 5.0f, 6.0f, 0.125f, 0.25f,
+                    5.0f, 5.0f, 6.0f, 0.375f, 0.25f,
+                    5.0f, 5.5f, 7.0f, 0.375f, 0.75f,
+                    4.0f, 5.5f, 7.0f, 0.125f, 0.75f,
+                    0xFFE0E0E0, 0
+            );
+            sec.setCurveModelQuads(curveQuad);
+
+            storage.saveColumn(0, 2, -1, List.of(sec));
+            List<LodSection> loaded = storage.loadColumn(0, 2, -1);
+            assertNotNull(loaded);
+            assertEquals(1, loaded.size());
+
+            LodSection copy = loaded.get(0);
+            assertEquals(4242, copy.getBlockId(1, 2, 3));
+            assertNotNull(copy.getCurveModelQuads());
+            assertEquals(BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD, copy.getCurveModelQuads().length);
+            assertEquals(4.0f, Float.intBitsToFloat(copy.getCurveModelQuads()[0]), 1e-6f);
+            assertEquals(0xFFE0E0E0, copy.getCurveModelQuads()[20]);
+            copy.close();
+        }
+    }
+
+    @Test
+    void curveQuadsMergeAcrossSourcesAndAutonomousBlockIdsPersist() {
+        LodSection sec = new LodSection(0, 1, 4, 1);
+        int[] qA = new int[BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD];
+        int[] qB = new int[BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD];
+        BakedQuadTemplate.packQuad(qA, 0, 1, 2, 3, 0, 0, 2, 2, 3, 1, 0, 2, 3, 3, 1, 1, 1, 3, 3, 0, 1, -1, 0);
+        BakedQuadTemplate.packQuad(qB, 0, 4, 5, 6, 0, 0, 5, 5, 6, 1, 0, 5, 6, 6, 1, 1, 4, 6, 6, 0, 1, -2, 0);
+
+        assertEquals(true, sec.setCurveModelQuadsForSource(10L, qA));
+        assertEquals(true, sec.setCurveModelQuadsForSource(20L, qB));
+        assertNotNull(sec.getCurveModelQuads());
+        assertEquals(2 * BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD, sec.getCurveModelQuads().length);
+
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        int[] blockIds = new int[LodSection.VOLUME];
+        int idx = LodSection.index(2, 3, 4);
+        colors[idx] = (LodSection.TAG_PARTIAL << 24) | 0x00FFFFFF;
+        blockIds[idx] = 999;
+        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                0, 3, 3,
+                List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null, blockIds))
+        ));
+        LodSection autoSec = pyramid.getSection(0, 3, 4, 3);
+        assertNotNull(autoSec);
+        assertEquals(999, autoSec.getBlockId(2, 3, 4));
+    }
+
+    @Test
+    void lodRegionStorageRejectsMismatchedContentStamp(@TempDir Path tempDir) {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodSection sec = new LodSection(2, 4, 4, -2)) {
+            storage.setExpectedContentStamp(0x1111222233334444L);
+            sec.set(1, 1, 1, 0xFF449933, 0x0001000200030004L);
+            storage.saveColumn(2, 4, -2, List.of(sec));
+
+            List<LodSection> ok = storage.loadColumn(2, 4, -2);
+            assertNotNull(ok);
+            ok.forEach(LodSection::close);
+            storage.setExpectedContentStamp(0x5555666677778888L);
+            assertNull(storage.loadColumn(2, 4, -2), "Changed atlas/palette stamp must invalidate stale .sreg cache");
+        }
+    }
+
+    @Test
+    void evictDistantFineLodsQueuesGpuReclamationAndKeepsCoarseRings() {
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        colors[LodSection.index(2, 4, 2)] = 0xFF55AA44;
+
+        // Ingest distant LOD0 chunk at (40, 0), clean up dirty flags so eviction can run
+        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                0, 40, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+        ));
+        LodSection farLod0 = pyramid.getSection(0, 40, 4, 0);
+        assertNotNull(farLod0);
+        farLod0.clearDirtyDisk();
+        farLod0.clearDirtyMesh();
+
+        // LOD7 section at the far horizon must remain loaded
+        LodSection horizonLod7 = pyramid.getOrCreateSection(7, 5, 0, 0);
+        horizonLod7.set(1, 1, 1, 0xFF337744, 0L);
+        horizonLod7.clearDirtyDisk();
+        horizonLod7.clearDirtyMesh();
+
+        var evicted = pyramid.evictDistantFineLods(0, 0, 20);
+        assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, 40, 0, 0)));
+        assertNull(pyramid.getSection(0, 40, 4, 0));
+        assertNotNull(pyramid.getSection(7, 5, 0, 0), "Coarse LOD7 must stay resident");
+
+        List<Long> gpuEvicted = new java.util.ArrayList<>();
+        pyramid.drainGpuEvictions(16, gpuEvicted::add);
+        assertEquals(true, gpuEvicted.contains(LodWorldPyramid.packKey(0, 40, 4, 0)));
+    }
+
+    @Test
+    void propagateUpwardCoversLevelsZeroToSevenWithoutHoles() {
+        assertEquals(7, LodWorldPyramid.MAX_LOD_LEVEL);
+        assertEquals(128, LodWorldPyramid.scaleXZ(7));
+        assertEquals(128, LodWorldPyramid.scaleY(7));
+
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        colors[LodSection.index(4, 4, 4)] = 0xFF44AA44;
+        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+        ));
+        // Cubic sy=4 at LOD0 -> sy=2 (LOD1) -> sy=1 (LOD2) -> sy=0 (LOD3..LOD7)
+        assertNotNull(pyramid.getSection(1, 0, 2, 0));
+        assertNotNull(pyramid.getSection(2, 0, 1, 0));
+        assertNotNull(pyramid.getSection(3, 0, 0, 0));
+        assertNotNull(pyramid.getSection(5, 0, 0, 0));
+        LodSection sec7 = pyramid.getSection(7, 0, 0, 0);
+        assertNotNull(sec7);
+        assertEquals(false, sec7.isEmpty(), "LOD7 section should receive propagated surface voxel");
+    }
+
+    @Test
+    void emptyDiskColumnNeverSuppressesSeedgenAndMissingColumnsSelfHeal(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setStorage(storage);
+
+            storage.saveColumn(0, 3, -2, List.of());
+            assertFalse(pyramid.tryLoadColumnFromDisk(0, 3, -2),
+                    "0-section disk cache entry must return false so Seedgen regenerates instead of leaving holes");
+
+            LodSection sec = pyramid.getOrCreateSection(0, 0, 4, 0);
+            sec.set(0, 0, 0, 0xFF668844, 0L);
+            assertEquals(true, pyramid.hasAnyNonEmptySection(0, 0, 0));
+            assertFalse(pyramid.hasAnyNonEmptySection(0, 1, 0));
+
+            List<Long> missing = pyramid.findMissingNearColumns(0, 0, 0, 1, 16);
+            assertEquals(8, missing.size(), "3x3 ring minus populated center (0,0) should report 8 missing columns");
+            assertFalse(missing.contains(LodWorldPyramid.packKey(0, 0, 0, 0)));
+        }
+    }
+
+    @Test
+    void spiralQueueForceEnqueuePriorityHealsKnownMissingColumns() {
+        dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, Integer.MAX_VALUE);
+        long targetTask = LodWorldPyramid.packKey(0, 5, 0, -3);
+        queue.markCompleted(net.minecraft.world.level.ChunkPos.asLong(5, -3));
+
+        assertEquals(true, queue.forceEnqueuePriority(targetTask),
+                "Self-healing must be able to re-queue a previously known column missing from RAM");
+        assertFalse(queue.forceEnqueuePriority(targetTask),
+                "Re-queuing the same missing column twice while already pending must be deduplicated");
+
+        long[] batch = new long[4];
+        int polled = queue.pollBatch(batch, batch.length);
+        assertEquals(true, polled > 0 && batch[0] == targetTask,
+                "Priority healed column must be polled immediately at the head of the batch");
+    }
+
+    @Test
+    void cacheSanitizerAndContentStampIsolateUnicodeNamesAndWorldSeeds() {
+        String a = LodRegionStorage.sanitize("sp:Новый мир");
+        String b = LodRegionStorage.sanitize("sp:Мир новый");
+        assertNotEquals(a, b, "Distinct Unicode world names of identical length must not collide");
+
+        long s1 = LodRegionStorage.combineContentStamp(0x123456789ABCDEF0L, 2456698507506656303L);
+        long s2 = LodRegionStorage.combineContentStamp(0x123456789ABCDEF0L, 5255757991045094612L);
+        assertNotEquals(s1, s2, "Distinct world seeds must produce distinct .slod content stamps");
+    }
+
+    @Test
+    void resolveDimensionCacheDirUsesWorldSaveFolderForSingleplayerAndGlobalDirForServers(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        java.nio.file.Path worldDir = tempDir.resolve("saves").resolve("Новый мир");
+        java.nio.file.Path spCache = LodRegionStorage.resolveDimensionCacheDir(worldDir, "ignored", "minecraft:overworld");
+        assertEquals(worldDir.resolve("seedgenlod_cache").resolve(LodRegionStorage.sanitize("minecraft:overworld")), spCache,
+                "Singleplayer LOD cache must live inside the world save folder like Distant Horizons");
+
+        java.nio.file.Path spWorld2 = tempDir.resolve("saves").resolve("Новый мир (1)");
+        java.nio.file.Path spCache2 = LodRegionStorage.resolveDimensionCacheDir(spWorld2, "ignored", "minecraft:overworld");
+        assertNotEquals(spCache, spCache2, "Two saves must resolve to separate world-local cache directories");
+    }
+
+    @Test
+    void spiralQueueRefinesApproachedRingsWithoutResettingOuterProgress() {
+        dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 256);
+
+        // Drain initial batches so queue advances into outer rings
+        long[] batch = new long[512];
+        for (int i = 0; i < 8; i++) {
+            queue.pollBatch(batch, batch.length);
+        }
+
+        // Approach chunks at x = 28 (previously outside LOD0, inside LOD1/2): recenterIfMoved must prioritize LOD0 near x=28
+        queue.recenterIfMoved(20, 0, 256);
+        int polled = queue.pollBatch(batch, 64);
+        assertEquals(true, polled > 0);
+        boolean sawApproachedLod0 = false;
+        for (int i = 0; i < polled; i++) {
+            if (LodWorldPyramid.unpackLevel(batch[i]) == 0 && LodWorldPyramid.unpackSx(batch[i]) >= 20) {
+                sawApproachedLod0 = true;
+                break;
+            }
+        }
+        assertEquals(true, sawApproachedLod0,
+                "Moving toward distant chunks must enqueue LOD0 refinement at the approached coordinates");
+    }
+
+    @Test
+    void coarseCanopyLayersCoverLod1To4AndStaySurfaceOnlyOnLod5Plus() {
+        assertEquals(0, AutonomousWorldGenEngine.computeCoarseCanopyLayers(0, 1));
+        assertEquals(1, AutonomousWorldGenEngine.computeCoarseCanopyLayers(1, LodWorldPyramid.scaleY(1)));
+        assertEquals(1, AutonomousWorldGenEngine.computeCoarseCanopyLayers(2, LodWorldPyramid.scaleY(2)));
+        assertEquals(1, AutonomousWorldGenEngine.computeCoarseCanopyLayers(3, LodWorldPyramid.scaleY(3)));
+        assertEquals(1, AutonomousWorldGenEngine.computeCoarseCanopyLayers(4, LodWorldPyramid.scaleY(4)));
+        assertEquals(0, AutonomousWorldGenEngine.computeCoarseCanopyLayers(5, LodWorldPyramid.scaleY(5)));
+        assertEquals(0, AutonomousWorldGenEngine.computeCoarseCanopyLayers(7, LodWorldPyramid.scaleY(7)));
+    }
+
+    @Test
+    void spiralQueuePreservesProgressAcrossFrequentSmallMoves() {
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 256);
+        long[] batch = new long[128];
+        int initialKnown = queue.getKnownCount();
+        assertEquals(0, initialKnown);
+
+        int n1 = queue.pollBatch(batch, 128);
+        assertEquals(128, n1);
+        int knownAfterPoll = queue.getKnownCount();
+
+        // Moving 5 chunks must refine nearby perimeter without wiping pending progress or shrinking knownTasks
+        queue.recenterIfMoved(5, 0, 256);
+        assertEquals(true, queue.getKnownCount() >= knownAfterPoll,
+                "Small movement recenter must not discard already-queued ring progress");
+
+        // Drain remainder of LOD0 (2401 total around new center plus previously polled inner chunks)
+        // and verify it includes newly approached x=29 before advancing to coarse ring 1+
+        boolean sawExtendedX = false;
+        for (int iter = 0; iter < 30; iter++) {
+            int polled = queue.pollBatch(batch, 128);
+            if (polled == 0) {
+                break;
+            }
+            for (int i = 0; i < polled; i++) {
+                if (LodWorldPyramid.unpackLevel(batch[i]) == 0 && LodWorldPyramid.unpackSx(batch[i]) == 29) {
+                    sawExtendedX = true;
+                }
+            }
+        }
+        assertEquals(true, sawExtendedX, "Moving 5 chunks must cover newly approached x=29 in LOD0");
+    }
+
+    @Test
+    void pyramidDirtyMeshAndDiskFlushWorkFairlyAcrossNegativeZ(@TempDir Path tempDir) {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setStorage(storage);
+            pyramid.setPriorityCenterChunk(0, 0);
+
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            colors[0] = (LodSection.TAG_OPAQUE << 24) | 0x0055AA44;
+            uvs[0] = 1L;
+
+            // Populate autonomous LOD0 columns across x=[-16..16], z=[-16..16]
+            for (int z = -16; z <= 16; z++) {
+                for (int x = -16; x <= 16; x++) {
+                    pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                            0, x, z,
+                            List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null, null)),
+                            java.util.Map.of()
+                    ));
+                }
+            }
+
+            // Nearest dirty mesh keys must cluster near (0,0), not at x=-16
+            var drained = pyramid.drainDirtyMeshKeys(32);
+            assertEquals(32, drained.size());
+            for (long key : drained) {
+                int sx = LodWorldPyramid.unpackSx(key);
+                int sz = LodWorldPyramid.unpackSz(key);
+                assertEquals(true, Math.max(Math.abs(sx), Math.abs(sz)) <= 4,
+                        "Dirty mesh drain must prioritize sections nearest player instead of sweeping x=-16 first");
+            }
+
+            // Flush batch must fairly save negative-Z columns rather than starving behind ConcurrentHashMap z>=0 buckets
+            pyramid.flushDirtyBatch(64);
+            boolean sawNegZOnDisk = false;
+            for (int z = -16; z < 0; z++) {
+                for (int x = -16; x <= 16; x++) {
+                    if (storage.hasColumn(0, x, z)) {
+                        sawNegZOnDisk = true;
+                        break;
+                    }
+                }
+                if (sawNegZOnDisk) break;
+            }
+            assertEquals(true, sawNegZOnDisk, "FIFO dirty disk flush must save negative-Z autonomous columns fairly");
+        }
+    }
+
+    @Test
+    void evictDistantFineLodsIsAtomicPerColumn() {
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        LodSection cleanBottom = pyramid.getOrCreateSection(0, 50, -2, 0);
+        cleanBottom.set(0, 0, 0, (LodSection.TAG_OPAQUE << 24) | 0x00888888, 1L);
+        cleanBottom.clearDirtyMesh();
+        cleanBottom.clearDirtyDisk();
+
+        LodSection dirtyTop = pyramid.getOrCreateSection(0, 50, 4, 0);
+        dirtyTop.set(0, 0, 0, (LodSection.TAG_OPAQUE << 24) | 0x0044AA44, 1L);
+        // dirtyTop still has dirtyMesh = true and dirtyDisk = true
+
+        var evictedWhileDirty = pyramid.evictDistantFineLods(0, 0, 30);
+        assertEquals(0, evictedWhileDirty.size(), "Must never evict bottom section while top section of same column is dirty");
+        assertNotNull(pyramid.getSection(0, 50, -2, 0));
+
+        dirtyTop.clearDirtyMesh();
+        dirtyTop.clearDirtyDisk();
+        var evictedAfterClean = pyramid.evictDistantFineLods(0, 0, 30);
+        assertEquals(true, evictedAfterClean.contains(LodWorldPyramid.packKey(0, 50, 0, 0)));
+        assertEquals(false, pyramid.hasAnyNonEmptySection(0, 50, 0));
+    }
+
+    @Test
+    void flyingAwayRetainsAndPropagatesCoarseLayersBehindPlayerWithoutDonutHoles() {
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        colors[LodSection.index(2, 4, 2)] = (LodSection.TAG_OPAQUE << 24) | 0x00448833;
+        uvs[LodSection.index(2, 4, 2)] = 1L;
+
+        // Coarse LOD2 (scaleY=4) column at sy=1 (world y=64..127) generated at (sx=10, sz=10)
+        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                2, 10, 10, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(1, colors, uvs))
+        ));
+        // Coarse propagation must immediately populate LOD3..LOD7 above (10,10) without marking LOD0-refined
+        LodSection lod3 = pyramid.getSection(3, 5, 0, 5);
+        assertNotNull(lod3, "Coarse LOD2 must propagate upward to LOD3");
+        assertEquals(false, lod3.isColumnRefined(2, 2), "Coarse propagation must not block later LOD0 refinement");
+        assertNotNull(pyramid.getSection(4, 2, 0, 2), "Coarse LOD2 must populate LOD4 behind player");
+
+        // Clean flags and simulate player flying 200 chunks away -> LOD2 (dist > 80) evicts safely while LOD4 stays!
+        for (int lvl = 2; lvl <= 3; lvl++) {
+            int s = 1 << (lvl - 2);
+            LodSection sec = pyramid.getSection(lvl, 10 / s, lvl == 2 ? 1 : 0, 10 / s);
+            if (sec != null) {
+                sec.clearDirtyDisk();
+                sec.clearDirtyMesh();
+            }
+        }
+        var evicted = pyramid.evictDistantFineLods(0, -200, 30);
+        assertEquals(true, evicted.contains(LodWorldPyramid.packKey(2, 10, 0, 10)));
+        assertNull(pyramid.getSection(2, 10, 1, 10), "Fine LOD2 far behind player should reclaim RAM");
+        assertNotNull(pyramid.getSection(4, 2, 0, 2), "Coarse LOD4 must stay resident to render terrain behind player");
+
+        // All spiral rings must cover down to distance 0 so flying away leaves zero inner donut holes
+        for (int k = 0; k <= LodWorldPyramid.MAX_LOD_LEVEL; k++) {
+            assertEquals(0, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMinChunks(k),
+                    "Ring " + k + " must have minChunks=0 to prevent behind-player donut gaps");
+        }
+        pyramid.close();
+    }
+
+    @Test
+    void offHeapSlabArenaAllocatesCoalescesAndClosesWithoutLeaks() {
+        long baselineAlloc = OffHeapTracker.getAllocatedBytes();
+        long baselineUsed = OffHeapTracker.getUsedBytes();
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(true)) {
+            int count = 200;
+            long[] handles = new long[count];
+            for (int i = 0; i < count; i++) {
+                int req = (i % 4 == 0) ? 32768 : (i % 3 == 0 ? 4096 : 128);
+                handles[i] = arena.alloc(req);
+                assertEquals(true, OffHeapSlabArena.isValidHandle(handles[i]));
+                long addr = arena.addressOf(handles[i]);
+                assertEquals(true, addr != 0L);
+                org.lwjgl.system.MemoryUtil.memPutInt(addr, 0xCAFE0000 + i);
+            }
+            assertEquals(true, arena.getLiveSlabCount() >= 1);
+            assertEquals(true, arena.getReservedBytes() >= OffHeapSlabArena.SLAB_BYTES);
+            for (int i = 0; i < count; i++) {
+                long addr = arena.addressOf(handles[i]);
+                assertEquals(0xCAFE0000 + i, org.lwjgl.system.MemoryUtil.memGetInt(addr));
+                arena.free(handles[i]);
+            }
+            assertEquals(0L, arena.getUsedBytes(), "All freed buddy blocks must coalesce back cleanly");
+            assertEquals(1, arena.getLiveSlabCount(), "Idle overflow slabs should be reclaimed leaving 1 warm slab");
+            // Verify large 64KB block fits seamlessly after buddy coalescing
+            long coalesced = arena.alloc(OffHeapSlabArena.MAX_BLOCK_BYTES);
+            assertEquals(true, OffHeapSlabArena.isValidHandle(coalesced));
+            arena.free(coalesced);
+        }
+        assertEquals(baselineAlloc, OffHeapTracker.getAllocatedBytes(), "Arena close must leak zero off-heap slab bytes");
+        assertEquals(baselineUsed, OffHeapTracker.getUsedBytes(), "Arena close must release all used block tracking");
+    }
+
+    @Test
+    void svdagDeduplicatesIdenticalBricksAndCollapsesInteriorRock() {
+        long hitsBefore = OffHeapTracker.getSvdagDedupHits();
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, true);
+             LodWorldPyramid pyramid = new LodWorldPyramid(pool)) {
+            int[] solidColors = new int[LodSection.VOLUME];
+            long[] solidUvs = new long[LodSection.VOLUME];
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D;
+            Arrays.fill(solidColors, stone);
+            Arrays.fill(solidUvs, 0x0002000300040005L);
+
+            LodSection secA = pyramid.getOrCreateSection(0, 0, 4, 0);
+            secA.fillFromArray(solidColors, solidUvs);
+            assertEquals(true, secA.collapseInterior(), "16x16x16 solid stone must collapse buried (1..14)^3 rock");
+            assertEquals(LodSection.SOLID_INTERIOR_SENTINEL, secA.get(8, 8, 8));
+            assertEquals(stone, secA.get(0, 0, 0), "Outer shell voxel must remain stone for neighbor visibility");
+
+            LodSection secB = pyramid.getOrCreateSection(0, 1, 4, 0);
+            secB.fillFromArray(solidColors, solidUvs);
+            secB.collapseInterior();
+
+            assertEquals(true, OffHeapTracker.getSvdagDedupHits() > hitsBefore,
+                    "Identical SVDAG outer bricks between sections must deduplicate via ref-count");
+
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(secA);
+            assertEquals(true, mesh.quadCount() >= 6, "Collapsed interior section must still emit full outer shell");
+        }
+    }
+
+    @Test
+    void packedZstdRegionStorageCompactsAcrossLodsAndPreservesAuthoredMeta(@TempDir Path tempDir) throws Exception {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+
+            LodSection sec0 = new LodSection(pool, 0, 4, 4, -3);
+            sec0.set(1, 2, 3, (LodSection.TAG_OPAQUE << 24) | 0x0033AA44, 111L);
+            LodSection sec2 = new LodSection(pool, 2, 1, 2, -1); // same 512x512 region r.0.-1.sreg
+            sec2.set(4, 5, 6, (LodSection.TAG_WATER << 24) | 0x002255CC, 222L);
+            LodSection sec7 = new LodSection(pool, 7, 0, 0, -1); // super-column mapped into same container logic
+
+            sec7.set(2, 1, 2, (LodSection.TAG_OPAQUE << 24) | 0x00887766, 333L);
+
+            // Repeated overwrites of large section should exceed compaction threshold (>256 KB dead space)
+            for (int iter = 0; iter < 65; iter++) {
+                sec0.set(10, 10, 10, (LodSection.TAG_OPAQUE << 24) | (0x00101010 + iter), 1000L + iter);
+                // Populate mixed noise pattern so Zstd payload > 4KB to cross compaction bytes quickly
+                int[] noisyColors = new int[LodSection.VOLUME];
+                long[] noisyUvs = new long[LodSection.VOLUME];
+                for (int i = 0; i < LodSection.VOLUME; i++) {
+                    noisyColors[i] = (LodSection.TAG_OPAQUE << 24) | (((i * 0x9E3779B9 + iter) ^ (i >> 3)) & 0x00FFFFFF);
+                    noisyUvs[i] = ((long) i << 16) ^ iter;
+                }
+                sec0.fillFromArray(noisyColors, noisyUvs);
+                storage.saveColumn(0, 4, -3, List.of(sec0), LodSection.ORIGIN_AUTHORED, 10L + iter);
+            }
+            storage.saveColumn(2, 1, -1, List.of(sec2), LodSection.ORIGIN_SEEDGEN, 1L);
+            storage.saveColumn(7, 0, -1, List.of(sec7), LodSection.ORIGIN_GENERATED, 2L);
+
+            assertEquals(true, Files.exists(storage.getRegionFilePath(0, 4, -3)),
+                    "LOD0 column must live inside packed .sreg region file");
+            assertEquals(storage.getRegionFilePath(0, 4, -3), storage.getRegionFilePath(2, 1, -1),
+                    "Overlying LOD0 and LOD2 columns must share one unified .sreg region file");
+            assertEquals(true, storage.getCompactionCount() >= 1L,
+                    "Overwriting columns repeatedly must trigger automatic dead-space compaction");
+
+            LodRegionStorage.LoadedColumn loaded0 = storage.loadColumnWithMeta(0, 4, -3, pool);
+            assertNotNull(loaded0);
+            assertEquals(LodSection.ORIGIN_AUTHORED, loaded0.originFlags());
+            assertEquals(74L, loaded0.revision());
+            assertEquals(1, loaded0.sections().size());
+            loaded0.sections().forEach(LodSection::close);
+
+            LodRegionStorage.LoadedColumn loaded2 = storage.loadColumnWithMeta(2, 1, -1, pool);
+            assertNotNull(loaded2);
+            assertEquals((LodSection.TAG_WATER << 24) | 0x002255CC, loaded2.sections().get(0).get(4, 5, 6));
+            loaded2.sections().forEach(LodSection::close);
+
+            sec0.close();
+            sec2.close();
+            sec7.close();
+        }
+    }
+
+    @Test
+    void authoredColumnPersistsThroughFlushEvictionAndReloadWithoutRevertingToSeedgen(@TempDir Path tempDir) {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setStorage(storage);
+
+            int sx = 50;
+            int sz = 50;
+            LodSection authoredSec = pyramid.getOrCreateSection(0, sx, 4, sz);
+            int goldBuild = (LodSection.TAG_OPAQUE << 24) | 0x00FFD700;
+            authoredSec.set(3, 5, 3, goldBuild, 777L);
+            authoredSec.setOriginFlags(LodSection.ORIGIN_AUTHORED);
+            authoredSec.setRevision(5L);
+            authoredSec.clearDirtyMesh();
+
+            // Must NOT evict while dirtyDisk is true!
+            assertEquals(0, pyramid.evictDistantFineLods(0, 0, 30).size(),
+                    "Dirty AUTHORED chunk must never evict before disk flush");
+
+            // Flush to Zstd .sreg region DB, then evict from off-heap RAM
+            pyramid.flushDirtyBatch(16);
+            assertFalse(authoredSec.isDirtyDisk());
+            var evicted = pyramid.evictDistantFineLods(0, 0, 30);
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, sx, 0, sz)));
+            assertNull(pyramid.getSection(0, sx, 4, sz));
+
+            // Returning player loads column from .sreg -> gold build & ORIGIN_AUTHORED protection restored
+            assertEquals(true, pyramid.tryLoadColumnFromDisk(0, sx, sz));
+            LodSection reloaded = pyramid.getSection(0, sx, 4, sz);
+            assertNotNull(reloaded);
+            assertEquals(goldBuild, reloaded.get(3, 5, 3));
+            assertEquals(LodSection.ORIGIN_AUTHORED, reloaded.getOriginFlags());
+            assertEquals(5L, reloaded.getRevision());
+
+            // Seedgen attempt for same chunk must be rejected because ORIGIN_AUTHORED was restored on reload
+            int[] seedColors = new int[LodSection.VOLUME];
+            long[] seedUvs = new long[LodSection.VOLUME];
+            seedColors[LodSection.index(3, 5, 3)] = (LodSection.TAG_OPAQUE << 24) | 0x00222222;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, sx, sz, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, seedColors, seedUvs))
+            ));
+            assertEquals(goldBuild, reloaded.get(3, 5, 3), "Seedgen must never overwrite restored AUTHORED chunk");
+        }
+    }
+
+    @Test
+    void linearSrgbDownsamplingPreservesPhysicalBrightnessAndDominantUv() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+
+            long grassUv = 0x1111222233334444L;
+            long stoneUv = 0x5555666677778888L;
+            // Fill a 2x1x2 box at (0..1, 0, 0..1) and (0..1, 1, 0..1) for LOD0 -> LOD1:
+            // Note scaleY(0) == scaleY(1) == 1, so downsample visits dyCount=1 at each y slice!
+            // Mix bright white (255) and very dark (16) -> linear mean (~186) stays physically accurate vs muddy sRGB (135)
+            colors[LodSection.index(0, 2, 0)] = 0xFFFFFFFF;
+            uvs[LodSection.index(0, 2, 0)] = stoneUv;
+            colors[LodSection.index(1, 2, 0)] = 0xFF101010;
+            uvs[LodSection.index(1, 2, 0)] = grassUv;
+            colors[LodSection.index(0, 2, 1)] = 0xFF101010;
+            uvs[LodSection.index(0, 2, 1)] = grassUv;
+            colors[LodSection.index(1, 2, 1)] = 0xFFFFFFFF;
+            uvs[LodSection.index(1, 2, 1)] = grassUv;
+
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+            ));
+
+            // With cubic LOD1 (scaleY=2), LOD0 sy=4 (y=2) downsamples into LOD1 sy=2 (y=1) with dyCount=2
+            LodSection lod1 = pyramid.getSection(1, 0, 2, 0);
+            assertNotNull(lod1);
+            int downColor = lod1.get(0, 1, 0);
+            int r = (downColor >>> 16) & 0xFF;
+            assertEquals(true, r >= 180 && r <= 195,
+                    "Linear sRGB mipping of white+black must stay physically ~186, got " + r);
+            assertEquals(grassUv, lod1.getAtlasUv(0, 1, 0),
+                    "Majority-vote downsampleUvBox must choose dominant grassUv (3/4) over first stoneUv (1/4)");
+        }
+    }
+
+    @Test
+    void drainDirtyMeshKeysPrioritizesNearShellsWithoutFullSort() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setPriorityCenterChunk(0, 0);
+            LodSection far = pyramid.getOrCreateSection(0, 200, 4, 200);
+            far.set(0, 0, 0, 0xFF337744, 1L);
+            LodSection near = pyramid.getOrCreateSection(0, 2, 4, -2);
+            near.set(0, 0, 0, 0xFF448855, 1L);
+            pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, 200, 4, 200));
+            pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, 2, 4, -2));
+
+            var drained = pyramid.drainDirtyMeshKeys(1);
+            assertEquals(1, drained.size());
+            assertEquals(true, drained.contains(LodWorldPyramid.packKey(0, 2, 4, -2)),
+                    "Near-camera dirty key must always drain before far keys");
+        }
+    }
+
+    @Test
+    void evictDistantFineLodsRequiresPerQuadrantRefinementAndCleanParentMesh() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // Create LOD1 parent (25, 2, 25) populated ONLY in quadrant (0, 0) (chunks 50, 50)
+            LodSection parentLod1 = pyramid.getOrCreateSection(1, 25, 2, 25);
+            parentLod1.set(0, 0, 0, 0xFF448844, 1L);
+            parentLod1.markColumnRefined(1, 1);
+            parentLod1.clearDirtyMesh();
+            parentLod1.clearDirtyDisk();
+
+            // Child (51, 51) sits in quadrant (1, 1) of parent (25, 25), NOT yet refined in parent!
+            LodSection unpropagatedChild = pyramid.getOrCreateSection(0, 51, 4, 51);
+            unpropagatedChild.set(2, 2, 2, 0xFF88AA44, 2L);
+            unpropagatedChild.clearDirtyMesh();
+            unpropagatedChild.clearDirtyDisk();
+
+            // Evicting child (51, 51) must detect quadrant (1,1) is unrefined even though parent hasAnyNonEmptySection == true,
+            // propagate (51, 51) into parent quadrant (1,1), queue parent for remeshing, and reclaim child RAM/VRAM cleanly.
+            var evicted = pyramid.evictDistantFineLods(0, 0, 30);
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, 51, 0, 51)));
+            assertNull(pyramid.getSection(0, 51, 4, 51));
+            assertEquals(0xFF88AA44, parentLod1.get(9, 1, 9), "Quadrant (1,1) must be propagated into parent LOD1");
+            assertEquals(true, parentLod1.isDirtyMesh(), "Parent LOD1 must be queued for remeshing");
+        }
+    }
+
+    @Test
+    void partialQuadrantCoarseHealingAndCleanParentEvictionPreventStripHoles() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // Populate LOD1 parent quadrant (0, 0) via a refined child section at (1, 120, 0) -> parent LOD2 (2, 60, 0),
+            // leaving quadrant (1, 0) = (1, 121, 0) in LOD2 empty.
+            int[] cA = new int[LodSection.VOLUME];
+            java.util.Arrays.fill(cA, 0xFF448822);
+            LodSection lod1A = pyramid.getOrCreateSection(1, 120, 2, 0);
+            lod1A.fillFromArray(cA, new long[LodSection.VOLUME]);
+            lod1A.markColumnRefined(2, 2);
+            lod1A.clearDirtyDisk();
+            lod1A.clearDirtyMesh();
+
+            int[] cB = new int[LodSection.VOLUME];
+            java.util.Arrays.fill(cB, 0xFF337722);
+            LodSection lod1B = pyramid.getOrCreateSection(1, 121, 2, 0);
+            lod1B.fillFromArray(cB, new long[LodSection.VOLUME]);
+            lod1B.clearDirtyDisk();
+            lod1B.clearDirtyMesh();
+
+            // Pre-populate only quadrant (0, 0) in LOD2 (60, 1, 0)
+            LodSection lod2 = pyramid.getOrCreateSection(2, 60, 1, 0);
+            for (int z = 0; z < 8; z++) {
+                for (int x = 0; x < 8; x++) {
+                    lod2.set(x, 2, z, 0xFF448822, 0L);
+                }
+            }
+            lod2.clearDirtyDisk();
+            lod2.clearDirtyMesh();
+
+            // Partial LOD2 must NOT be considered fully covered by findMissingNearColumns
+            assertFalse(pyramid.hasAllFourQuadrantsContent(2, 60, 0));
+            List<Long> missingLod2 = pyramid.findMissingNearColumns(2, 60, 0, 0, 8);
+            assertEquals(1, missingLod2.size());
+
+            // Eviction with requireCleanParent=true must detect that quadrant (1, 0) in LOD2 is missing,
+            // propagate lod1B upward (dirtying lod2), and keep lod1B until lod2 finishes meshing!
+            var firstPass = pyramid.evictDistantFineLods(0, 0, 30, true);
+            assertEquals(false, firstPass.contains(LodWorldPyramid.packKey(1, 121, 0, 0)));
+            assertEquals(true, pyramid.hasQuadrantContent(2, 60, 0, 121, 0));
+            assertEquals(true, lod2.isDirtyMesh());
+
+            // Once LodMeshWorker finishes meshing lod2 (clearDirtyMesh), next eviction pass reclaims lod1B cleanly
+            lod2.clearDirtyMesh();
+            var secondPass = pyramid.evictDistantFineLods(0, 0, 30, true);
+            assertEquals(true, secondPass.contains(LodWorldPyramid.packKey(1, 121, 0, 0)));
+        }
+    }
+
+    @Test
+    void lod3TreesPreserveSparseBiomesAndMultiHeightCrownRelief() {
+        float savannaCov = AutonomousWorldGenEngine.resolveCoarseTargetCoverage("minecraft:savanna", 0.9f);
+        assertEquals(true, savannaCov >= 0.20f && savannaCov <= 0.40f,
+                "Sparse savanna biomes must remain vegetated past LOD2->LOD3: " + savannaCov);
+
+        float fallbackSavannaCov = AutonomousWorldGenEngine.resolveCoarseTargetCoverage("minecraft:savanna", -1.0f);
+        assertEquals(true, fallbackSavannaCov >= 0.20f);
+
+        int savannaHits = 0;
+        for (int z = 0; z < 256; z += 8) {
+            for (int x = 0; x < 256; x += 8) {
+                if (AutonomousWorldGenEngine.sampleClusteredForestExcess(12345L, x, z, 8, 3, savannaCov) > 0.0f) {
+                    savannaHits++;
+                }
+            }
+        }
+        assertEquals(true, savannaHits > 20 && savannaHits < 600,
+                "LOD3 savanna must scatter distinct trees without dropping to zero: " + savannaHits);
+
+        assertEquals(1, AutonomousWorldGenEngine.computeLod3CanopyVoxelHeight(0.15f, 0.2f));
+        assertEquals(2, AutonomousWorldGenEngine.computeLod3CanopyVoxelHeight(0.45f, 0.5f));
+        assertEquals(3, AutonomousWorldGenEngine.computeLod3CanopyVoxelHeight(0.75f, 0.8f));
+    }
+
+    @Test
+    void demandQueueAndSafeGpuConfirmedEviction() {
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 256);
+        long[] init = new long[16];
+        queue.pollBatch(init, 16);
+
+        long demandKey = LodWorldPyramid.packKey(3, 8, 0, 2);
+        assertEquals(true, queue.enqueueDemandPriority(demandKey));
+        assertEquals(false, queue.enqueueDemandPriority(demandKey));
+        long[] next = new long[4];
+        int polled = queue.pollBatch(next, 4);
+        assertEquals(true, polled > 0 && next[0] == demandKey, "Demand deficits must drain ahead of background spirals");
+
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+            int[] voxels = new int[LodSection.VOLUME];
+            java.util.Arrays.fill(voxels, 0xFF559933);
+            LodSection child = pyramid.getOrCreateSection(0, 80, 4, 0);
+            child.fillFromArray(voxels, new long[LodSection.VOLUME]);
+            child.clearDirtyDisk();
+            child.clearDirtyMesh();
+
+            LodSection parent = pyramid.getOrCreateSection(1, 40, 2, 0);
+            parent.fillFromArray(voxels, new long[LodSection.VOLUME]);
+            parent.markColumnRefined(0, 0);
+            parent.clearDirtyDisk();
+            parent.clearDirtyMesh();
+
+            // Parent is clean in RAM, NOT yet gpuReady in LodQuadTree -> eviction must wait!
+            var blocked = pyramid.evictDistantFineLods(0, 0, 30, true, qt::isColumnGpuReady);
+            assertEquals(0, blocked.size(), "Fine child must not be evicted before parent is confirmed GPU-ready");
+
+            // Confirm parent GPU-ready -> now eviction succeeds cleanly!
+            qt.setColumnGpuReady(1, 40, 0, true);
+            var evicted = pyramid.evictDistantFineLods(0, 0, 30, true, qt::isColumnGpuReady);
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, 80, 0, 0)));
+        }
+    }
+
+    @Test
+    void stage8SpiralQueueMinAltitudeLodSuppressesLowRings() {
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 256);
+        queue.setMinAltitudeLod(2);
+        assertEquals(2, queue.getMinAltitudeLod());
+
+        // Demand-driven spyglass/Quadtree overrides still enqueue LOD0 even when minAltitudeLod > 0
+        long demandLod0 = LodWorldPyramid.packKey(0, 120, 0, 0);
+        assertEquals(true, queue.enqueueDemandPriority(demandLod0, 512));
+        long[] polled = new long[4];
+        int n = queue.pollBatch(polled, 4);
+        assertEquals(true, n > 0 && polled[0] == demandLod0);
+    }
+
+    @Test
+    void concurrentClearAndIngestDoesNotClosePoolMidSection() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            var epoch = new java.util.concurrent.atomic.AtomicLong(1L);
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            java.util.Arrays.fill(colors, 0xFF448833);
+
+            var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                var errors = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
+                var f1 = pool.submit(() -> {
+                    for (int i = 0; i < 40; i++) {
+                        try {
+                            long e = epoch.get();
+                            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                                    2, i & 7, 0,
+                                    List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+                            ));
+                            assertEquals(false, e < 0L);
+                        } catch (Throwable t) {
+                            errors.add(t);
+                        }
+                    }
+                });
+                var f2 = pool.submit(() -> {
+                    for (int i = 0; i < 15; i++) {
+                        try {
+                            epoch.incrementAndGet();
+                            pyramid.clear();
+                            Thread.sleep(2);
+                        } catch (Throwable t) {
+                            errors.add(t);
+                        }
+                    }
+                });
+                f1.get();
+                f2.get();
+                assertEquals(0, errors.size(), "Concurrent clear() + ingest must never throw SvdagBrickPool closed / UAF: " + errors);
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    void tryLoadColumnFromDiskMergesSavedQuadrantsBeneathPartialSpawnPropagation(@TempDir Path tempDir) {
+        int diskColor = (LodSection.TAG_OPAQUE << 24) | 0x0044AA55;
+        int spawnColor = (LodSection.TAG_OPAQUE << 24) | 0x00FFCC11;
+
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir)) {
+            try (LodWorldPyramid session1 = new LodWorldPyramid()) {
+                session1.setStorage(storage);
+                int[] fullColors = new int[LodSection.VOLUME];
+                long[] fullUvs = new long[LodSection.VOLUME];
+                for (int z = 0; z < LodSection.SIZE; z++) {
+                    for (int x = 0; x < LodSection.SIZE; x++) {
+                        fullColors[LodSection.index(x, 4, z)] = diskColor;
+                    }
+                }
+                session1.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                        1, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, fullColors, fullUvs))
+                ));
+                assertEquals(true, session1.hasAllFourQuadrantsContent(1, 0, 0));
+                session1.flushDirtyBatch(16);
+                session1.setStorage(null); // Detach without closing shared storage
+            }
+
+            try (LodRegionStorage reopen = new LodRegionStorage(tempDir);
+                 LodWorldPyramid session2 = new LodWorldPyramid()) {
+                session2.setStorage(reopen);
+                assertEquals(true, session2.hasColumnInDiskCache(1, 0, 0));
+
+                // Spawn chunk (0, 0, 0) propagates upward into LOD1 (1, 0, 0) quadrant (0, 0) only
+                LodSection spawnSec = session2.getOrCreateSection(0, 0, 4, 0);
+                for (int z = 0; z < LodSection.SIZE; z++) {
+                    for (int x = 0; x < LodSection.SIZE; x++) {
+                        spawnSec.set(x, 8, z, spawnColor, 1L);
+                    }
+                }
+                LodSection partialCoarse = session2.getOrCreateSection(1, 0, 4, 0);
+                for (int z = 0; z < 8; z++) {
+                    for (int x = 0; x < 8; x++) {
+                        partialCoarse.set(x, 4, z, spawnColor, 1L);
+                        partialCoarse.markColumnRefined(x, z);
+                    }
+                }
+                assertEquals(true, session2.hasAnyNonEmptySection(1, 0, 0));
+                assertEquals(false, session2.hasAllFourQuadrantsContent(1, 0, 0));
+
+                // Disk load must succeed despite partial coarse section in RAM
+                assertEquals(true, session2.tryLoadColumnFromDisk(1, 0, 0));
+                assertEquals(true, session2.hasAllFourQuadrantsContent(1, 0, 0),
+                        "Disk merge must restore the 3 unrefined quadrants beneath spawn propagation");
+                assertEquals(spawnColor, partialCoarse.get(2, 4, 2),
+                        "Refined spawn quadrant must never be overwritten by older disk cache");
+                assertEquals(diskColor, partialCoarse.get(10, 4, 2),
+                        "Missing quadrant (+X) must be restored from .sreg disk cache");
+                assertEquals(diskColor, partialCoarse.get(2, 4, 10),
+                        "Missing quadrant (+Z) must be restored from .sreg disk cache");
+                assertEquals(diskColor, partialCoarse.get(10, 4, 10),
+                        "Missing quadrant (+X,+Z) must be restored from .sreg disk cache");
+                assertEquals(false, partialCoarse.hasQuadrantContent(0, 0) && partialCoarse.get(10, 4, 2) == 0);
+            }
+        }
+    }
+
+    @Test
+    void findSavedNearColumnsAndSpiralQueuePrioritizesDiskPreloadWithoutBlockingDemand(@TempDir Path tempDir) {
+        int blockColor = (LodSection.TAG_OPAQUE << 24) | 0x003388BB;
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setStorage(storage);
+
+            // Populate only LOD0 (0, 2, 0) and LOD2 (2, 0, 0) on disk; keep neighbors absent
+            LodSection sec0 = new LodSection(pyramid.getBrickPool(), 0, 2, 4, 0);
+            sec0.set(1, 1, 1, blockColor, 0L);
+            storage.saveColumn(0, 2, 0, List.of(sec0), LodSection.ORIGIN_SEEDGEN, 1L);
+            sec0.close();
+
+            LodSection sec2 = new LodSection(pyramid.getBrickPool(), 2, 0, 4, 0);
+            sec2.set(1, 1, 1, blockColor, 0L);
+            storage.saveColumn(2, 0, 0, List.of(sec2), LodSection.ORIGIN_SEEDGEN, 1L);
+            sec2.close();
+
+            List<Long> found = pyramid.findSavedNearColumnsForPreload(0, 0, 0, 3, 64, 64);
+            assertEquals(2, found.size(), "Must return strictly the .sreg-cached columns, skipping uncached neighbors");
+            assertEquals(LodWorldPyramid.packKey(2, 0, 0, 0), found.get(0), "Coarsest LOD2 must precede LOD0");
+            assertEquals(LodWorldPyramid.packKey(0, 2, 0, 0), found.get(1));
+
+            dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+            queue.reset(0, 0, 64);
+            long demandRoot = LodWorldPyramid.packKey(7, 0, 0, 0);
+            assertEquals(true, queue.enqueueDemandPriority(demandRoot));
+            assertEquals(2, queue.enqueueDiskPreloadBatch(found));
+            assertEquals(2, queue.getDiskPreloadPendingCount());
+
+            long[] polled = new long[3];
+            int count = queue.pollBatch(polled, 3);
+            assertEquals(3, count);
+            assertEquals(demandRoot, polled[0], "Quadtree root blocker in demandPending must run before disk preload");
+            assertEquals(found.get(0), polled[1], "Cached LOD2 disk preload must drain before cold procedural spiral");
+            assertEquals(found.get(1), polled[2], "Cached LOD0 disk preload must drain before cold procedural spiral");
+
+            // High-altitude mode skips fine LOD<minAltitudeLod preloads cleanly
+            queue.enqueueDiskPreloadBatch(List.of(
+                    LodWorldPyramid.packKey(0, 3, 0, 0),
+                    LodWorldPyramid.packKey(2, 1, 0, 0)
+            ));
+            queue.setMinAltitudeLod(2);
+            assertEquals(1, queue.getDiskPreloadPendingCount(),
+                    "Altitude degrade must prune <minAltitudeLod columns from disk preload queue");
+        }
+    }
+
+    @Test
+    void lod0IngestClearsStaleFloatingMacroStructureSectionsInParentLods() {
+        int wallColor = (LodSection.TAG_OPAQUE << 24) | 0x00AA7744;
+        int roofColor = (LodSection.TAG_OPAQUE << 24) | 0x00CC9966;
+        int grassColor = (LodSection.TAG_OPAQUE << 24) | 0x0044AA33;
+
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // Coarse cubic LOD1 (scaleY=2): sy=2 covers LOD0 sy=4..5, sy=3 covers LOD0 sy=6..7
+            int[] c2 = new int[LodSection.VOLUME];
+            long[] u2 = new long[LodSection.VOLUME];
+            int[] c3 = new int[LodSection.VOLUME];
+            long[] u3 = new long[LodSection.VOLUME];
+            for (int z = 0; z < 8; z++) {
+                for (int x = 0; x < 8; x++) {
+                    for (int y = 0; y < 16; y++) {
+                        c2[LodSection.index(x, y, z)] = wallColor;
+                    }
+                    for (int y = 0; y < 6; y++) {
+                        c3[LodSection.index(x, y, z)] = roofColor;
+                    }
+                }
+            }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    1, 0, 0, List.of(
+                            new AutonomousWorldGenEngine.GeneratedSectionData(2, c2, u2),
+                            new AutonomousWorldGenEngine.GeneratedSectionData(3, c3, u3)
+                    )
+            ));
+            LodSection lod1Sky = pyramid.getSection(1, 0, 3, 0);
+            assertEquals(true, lod1Sky != null && lod1Sky.get(2, 5, 2) == roofColor);
+
+            // Authoritative LOD0 arrives ONLY in sy=4 (world y=64..79); sy=5..7 are pure air
+            int[] d4 = new int[LodSection.VOLUME];
+            long[] du4 = new long[LodSection.VOLUME];
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    d4[LodSection.index(x, 2, z)] = grassColor;
+                }
+            }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, d4, du4))
+            ));
+
+            // Stale floating roof in LOD1 sy=3 & LOD2 sy=1 (LOD0 sy=6) & LOD3 sy=0 must all be cleared
+            assertEquals(0, pyramid.getSection(1, 0, 3, 0).get(2, 5, 2),
+                    "Stale floating macro-roof in LOD1 sy=3 must be cleared when LOD0 is air above sy=4");
+            LodSection lod2Parent = pyramid.getSection(2, 0, 1, 0);
+            assertEquals(true, lod2Parent != null && lod2Parent.get(2, 8, 2) == 0,
+                    "Stale floating macro-roof in LOD2 sy=1 upper Y-half (sy=6..7) must be cleared");
+            LodSection lod3Parent = pyramid.getSection(3, 0, 0, 0);
+            assertEquals(true, lod3Parent != null, "Coarse LOD3 parent remains active");
+            assertEquals(0, lod3Parent.get(1, 12, 1),
+                    "Stale floating macro-roof in LOD3 upper Y-band (sy=6) must also be cleared");
+            assertEquals(grassColor, pyramid.getSection(1, 0, 2, 0).get(2, 1, 2),
+                    "LOD0 ground in sy=4 must propagate cleanly to LOD1 sy=2 (y=1)");
+        }
+    }
+
+    @Test
+    void stage85CubicVoxelsPreserveTopSurfaceAndClearShaderDetail() {
+        for (int level = 0; level <= LodWorldPyramid.MAX_LOD_LEVEL; level++) {
+            assertEquals(1 << level, LodWorldPyramid.scaleY(level),
+                    "LOD" + level + " must use isotropic 1:1:1 cubes");
+        }
+        assertEquals(42, LodRegionStorage.FORMAT_VERSION);
+
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            int dirtColor = (LodSection.TAG_OPAQUE << 24) | 0x00885533;
+            int grassColor = (LodSection.TAG_OPAQUE << 24) | 0x0044BB33;
+            long dirtUv = 0x1111222233334444L;
+            long grassUv = 0x9999AAAABBBBCCCCL;
+
+            // Fill y=2 (dy=0) with dirt and y=3 (dy=1, top surface) with bright grass -> downsamples into LOD1 (sy=2, y=1)
+            for (int z = 0; z < 2; z++) {
+                for (int x = 0; x < 2; x++) {
+                    colors[LodSection.index(x, 2, z)] = dirtColor;
+                    uvs[LodSection.index(x, 2, z)] = dirtUv;
+                    colors[LodSection.index(x, 3, z)] = grassColor;
+                    uvs[LodSection.index(x, 3, z)] = grassUv;
+                }
+            }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+            ));
+            LodSection lod1 = pyramid.getSection(1, 0, 2, 0);
+            assertNotNull(lod1);
+            assertEquals(grassUv, lod1.getAtlasUv(0, 1, 0),
+                    "Top-exposed grass UV must win over buried dirt UV when downsampling 2:1 vertically");
+            int mergedColor = lod1.get(0, 1, 0);
+            int mr = (mergedColor >>> 16) & 0xFF;
+            int mg = (mergedColor >>> 8) & 0xFF;
+            assertEquals(true, mg > mr + 20,
+                    "3:1 top-surface weighting must keep hills vibrant green instead of muddy brown (r=" + mr + ", g=" + mg + ")");
+        }
+    }
+
+    @Test
+    void spiralQueuePrioritizesViewConeWhileKeeping96mSafetyRing() {
+        long safetyBehind = LodWorldPyramid.packKey(0, 0, 0, 4);   // 4 chunks behind north look (<= 6 chunk safety ring)
+        long farBehind = LodWorldPyramid.packKey(0, 0, 0, 16);     // 16 chunks behind north look
+        long farAhead = LodWorldPyramid.packKey(0, 0, 0, -16);     // 16 chunks ahead of north look
+
+        assertEquals(true, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
+                safetyBehind, 0, 0, 0.0f, -1.0f, 6.0f, 0.10f),
+                "<=96m behind-camera chunks must stay in the 360-degree safety ring");
+        assertEquals(false, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
+                farBehind, 0, 0, 0.0f, -1.0f, 6.0f, 0.10f),
+                "Chunks >96m strictly behind camera must defer out of the front view cone");
+        assertEquals(true, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.isTaskInFrontOrSafetyRing(
+                farAhead, 0, 0, 0.0f, -1.0f, 6.0f, 0.10f));
+
+        var q = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        q.reset(0, 0, 24);
+        q.setViewConeEnabled(true);
+        q.setLookDirection(0.0f, -1.0f);
+        q.forceEnqueuePriority(farBehind);
+        q.forceEnqueuePriority(farAhead);
+        long[] polled = new long[1];
+        int got = q.pollBatch(polled, 1);
+        assertEquals(1, got);
+        assertEquals(farAhead, polled[0], "View-cone ahead task must be polled before far behind-camera task");
+    }
+
+    @Test
+    void clipmapBulkHeightExtractionMatchesSectionTopSolidAndProtectsUnpackState() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            LodSection sec = pyramid.getOrCreateSection(2, 1, 1, -1); // LOD2 (scaleXZ=4, scaleY=4)
+            sec.set(3, 5, 7, 0xFF448833, 1L); // voxelY = 1*16 + 5 = 21 -> world top = 22 * 4 = 88
+            float[] heights = new float[256];
+            boolean found = pyramid.extractColumnHeightmap256(2, 1, -1, heights);
+            assertEquals(true, found);
+            assertEquals(88.0f, heights[(7 << 4) | 3], 0.01f);
+            assertEquals(true, heights[0] < -1500.0f);
+        }
+    }
+
+    @Test
+    void blockLightPropagatesToNeighboringCaveLodFaces() {
+        try (LodSection sec = new LodSection(0, 0, 0, 0)) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    sec.set(x, 2, z, (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00606060, 10L);
+                }
+            }
+            sec.set(8, 3, 8, (LodSection.TAG_EMISSIVE_OPAQUE << 24) | 0x00FFCC66, 20L);
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec);
+            boolean sawSource = false;
+            boolean sawLitNeighbor = false;
+            boolean sawDarkFar = false;
+            for (int q = 0; q < mesh.quadCount(); q++) {
+                int w0 = mesh.packedQuads()[q * 4];
+                int qx = w0 & 0xF;
+                int qy = (w0 >>> 4) & 0xF;
+                int qz = (w0 >>> 8) & 0xF;
+                int face = (w0 >>> 20) & 0x7;
+                int tag = (mesh.packedQuads()[q * 4 + 1] >>> 24) & 0xFF;
+                if (tag == LodSection.TAG_EMISSIVE_OPAQUE) {
+                    sawSource = true;
+                }
+                if (qy == 2 && face == LodGreedyMesher.FACE_POS_Y && tag >= 0xE1 && tag <= 0xEF) {
+                    sawLitNeighbor = true;
+                }
+                if (qy == 2 && face == LodGreedyMesher.FACE_POS_Y && qx == 0 && qz == 0 && tag == LodSection.TAG_CAVE_OPAQUE) {
+                    sawDarkFar = true;
+                }
+            }
+            assertEquals(true, sawSource, "Emissive source quad must retain TAG_EMISSIVE_OPAQUE");
+            assertEquals(true, sawLitNeighbor, "Floor blocks near emissive source must receive 0xE1..0xEF blockLight tag");
+            assertEquals(true, sawDarkFar, "Distant floor corner beyond attenuation must stay unlit TAG_CAVE_OPAQUE");
+        }
+    }
+
+    @Test
+    void nonFullAndModelBlocksPropagateBlockLight() {
+        try (LodSection sec = new LodSection(0, 0, 0, 0)) {
+            sec.set(8, 3, 8, (LodSection.TAG_EMISSIVE_OPAQUE << 24) | 0x00FFCC66, 20L);
+            // Cross plant right next to emissive (e.g. non-berry cave_vines / grass)
+            sec.set(8, 2, 8, (LodSection.TAG_CROSS << 24) | 0x00448833, 30L);
+            // Thin carpet (TAG_THIN) next to emissive
+            sec.set(9, 3, 8, (LodSection.TAG_THIN << 24) | 0x00557733, 40L);
+            // Slab (TAG_SLAB) next to emissive
+            sec.set(7, 3, 8, (LodSection.TAG_SLAB << 24) | 0x00886644, 50L);
+            // Partial subBox fallback AND BakedQuad model (e.g. azalea) near emissive
+            sec.set(8, 3, 9, (LodSection.TAG_PARTIAL << 24) | 0x00668844, 60L, 0, 0);
+            sec.set(8, 3, 7, (LodSection.TAG_PARTIAL << 24) | 0x00668844, 70L, 0, 123);
+
+            BakedQuadTemplate modelTmpl = new BakedQuadTemplate(
+                    new float[]{
+                            0f, 0.5f, 0f, 0f, 0f,
+                            0f, 0.5f, 1f, 0f, 1f,
+                            1f, 0.5f, 1f, 1f, 1f,
+                            1f, 0.5f, 0f, 1f, 0f
+                    },
+                    new byte[]{-1},
+                    new byte[]{(byte) 255},
+                    new byte[]{0},
+                    true
+            );
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(
+                    sec, null, bid -> (bid == 123) ? modelTmpl : null, null);
+
+            boolean litCross = false;
+            boolean litThin = false;
+            boolean litSlab = false;
+            boolean litPartialSubBox = false;
+            boolean litModelQuad = false;
+
+            for (int q = 0; q < mesh.quadCount(); q++) {
+                int w0 = mesh.packedQuads()[q * 4];
+                int face = (w0 >>> 20) & 0x7;
+                int shape = (w0 >>> 26) & 0x3;
+                int tag = (mesh.packedQuads()[q * 4 + 1] >>> 24) & 0xFF;
+                int bl = (tag >= 0xE1 && tag <= 0xEF) ? (tag & 0xF) : 0;
+                if (face >= 6 && bl >= 13) litCross = true;
+                if (face < 6 && shape == 1 && bl >= 13) litThin = true;
+                if (face < 6 && shape == 2 && bl >= 13) litSlab = true;
+                if (face < 6 && shape == 3 && bl >= 13) litPartialSubBox = true;
+            }
+            for (int mq = 0; mq < mesh.modelQuadCount(); mq++) {
+                int flags = mesh.packedModelQuads()[mq * BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD + 22];
+                if ((flags & 0xF) >= 13 && (flags & 0x1000) == 0) {
+                    litModelQuad = true;
+                }
+            }
+            assertEquals(true, litCross, "Cross plants near emissive source must receive blockLight 0xE1..0xEF");
+            assertEquals(true, litThin, "Thin layers (snow/carpets) near emissive source must receive blockLight");
+            assertEquals(true, litSlab, "Slabs near emissive source must receive blockLight");
+            assertEquals(true, litPartialSubBox, "Partial sub-box blocks near emissive source must receive blockLight");
+            assertEquals(true, litModelQuad, "BakedQuad model blocks (e.g. azalea) near emissive source must encode blockLight in flags bits 0..3");
+        }
+    }
+
+    @Test
+    void lod7CubicOceansPreserveWaterVoxelBelowSeaLevel() {
+        BiomeColorMap biomes = new BiomeColorMap(
+                new String[]{"minecraft:ocean"},
+                new int[]{0xFF91BD59},
+                new int[]{0xFF77AB2F},
+                new int[]{0xFF3F76E4},
+                new float[]{0.8f},
+                new boolean[]{false}
+        );
+        NoiseGraphCompiler.DensitySampler seabedY40 = (wx, wy, wz) -> wy <= 40 ? 1.0 : -1.0;
+        NoiseGraphCompiler.CompiledTerrainEvaluator oceanTerrain = new NoiseGraphCompiler.CompiledTerrainEvaluator(
+                seabedY40, seabedY40, null, null, biomes, -64, 319, 63, 1, 8
+        );
+        AutonomousWorldGenEngine.VoxelVisualMapper mapper = new AutonomousWorldGenEngine.VoxelVisualMapper() {
+            @Override
+            public int resolveColor(int paletteId, int biomeId, int wx, int wz) {
+                if (paletteId == 8 || paletteId == 11) {
+                    return (LodSection.TAG_WATER << 24) | 0x003F76E4;
+                }
+                return (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D;
+            }
+            @Override public long resolveAtlasUv(int paletteId) { return 1L; }
+        };
+        AutonomousWorldGenEngine oceanEngine = AutonomousWorldGenEngine.createHeadlessForTests(
+                42L, oceanTerrain, biomes, mapper
+        );
+        AutonomousWorldGenEngine.GeneratedLodColumn col = oceanEngine.generateCoarseColumn(7, 0, 0);
+        int waterAtSeaVoxel = 0;
+        int seabedBelow = 0;
+        for (AutonomousWorldGenEngine.GeneratedSectionData secData : col.sections()) {
+            if (secData.sy() == 0) {
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        int c = secData.colors()[LodSection.index(lx, 0, lz)];
+                        if (((c >>> 24) & 0xFF) == LodSection.TAG_WATER) {
+                            waterAtSeaVoxel++;
+                        }
+                    }
+                }
+            } else if (secData.sy() == -1) {
+                int c = secData.colors()[LodSection.index(0, 15, 0)];
+                if (((c >>> 24) & 0xFF) == LodSection.TAG_OPAQUE) {
+                    seabedBelow++;
+                }
+            }
+        }
+        assertEquals(256, waterAtSeaVoxel,
+                "All 16x16 columns of submerged LOD7 ocean (y=40 < seaLevel=63) must emit TAG_WATER at sy=0, ly=0");
+        assertEquals(1, seabedBelow,
+                "Submerged LOD7 seabed must sit in the voxel below sea level (sy=-1, ly=15)");
+
+        NoiseGraphCompiler.DensitySampler islandY64 = (wx, wy, wz) -> wy <= 64 ? 1.0 : -1.0;
+        NoiseGraphCompiler.CompiledTerrainEvaluator islandTerrain = new NoiseGraphCompiler.CompiledTerrainEvaluator(
+                islandY64, islandY64, null, null, biomes, -64, 319, 63, 1, 8
+        );
+        AutonomousWorldGenEngine islandEngine = AutonomousWorldGenEngine.createHeadlessForTests(
+                42L, islandTerrain, biomes, mapper
+        );
+        AutonomousWorldGenEngine.GeneratedLodColumn islandCol = islandEngine.generateCoarseColumn(7, 0, 0);
+        int landAtSeaVoxel = 0;
+        for (AutonomousWorldGenEngine.GeneratedSectionData secData : islandCol.sections()) {
+            if (secData.sy() == 0) {
+                int c = secData.colors()[LodSection.index(0, 0, 0)];
+                if (((c >>> 24) & 0xFF) == LodSection.TAG_OPAQUE) {
+                    landAtSeaVoxel++;
+                }
+            }
+        }
+        assertEquals(1, landAtSeaVoxel, "Dry land (y=64 >= seaLevel=63) at LOD7 must remain solid TAG_OPAQUE");
+    }
+
+}

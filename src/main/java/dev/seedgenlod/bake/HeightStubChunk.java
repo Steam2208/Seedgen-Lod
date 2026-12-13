@@ -38,3 +38,4 @@ final class HeightStubChunk extends ProtoChunk {
         return sy;
     }
 }
+

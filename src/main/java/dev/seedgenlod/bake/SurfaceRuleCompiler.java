@@ -267,3 +267,4 @@ final class SurfaceRuleCompiler {
         return new NoiseGraphCompiler.SurfaceRuleSession(ctx, rule, chunk, palette);
     }
 }
+

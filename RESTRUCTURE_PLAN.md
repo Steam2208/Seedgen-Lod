@@ -56,7 +56,7 @@ client/      events, commands, ui, config
 | Общие GPU-части | `render/common/` | ✅ | — |
 | Тени | `render/shadow/` (`ShadowPipeline`, `ShadowResources`, `TerrainSunShadowClipmap`, `RealChunkSunShadowOverlay`) | ✅ (без обратных зависимостей на `compat/iris`) | — |
 | UI / команды / события | `client/SeedgenLodClient` + `client/events/` (`ClientLifecycleHandler`) + `client/commands/` (`SeedlodClientCommands`) + `client/ui/` (`DiagnosticOverlayRenderer`); `Config`/`ServerConfig` оставлены в корне `dev.seedgenlod` | ✅ | шаг 11 выполнен |
-| Тесты | `SeedVerificationTest` (209 КБ) | 🔴 | шаг 12 |
+| Тесты | 6 классов (`WorldgenVerificationTest`, `LodPyramidAndQueueTest`, `LodMesherVerificationTest`, `RenderMathVerificationTest`, `GlslPatchVerificationTest`, `ShaderResourcesVerificationTest`) | ✅ | — |
 | Документация | `ARCHITECTURE_REFERENCE.md` устарел | 🟡 | шаг 13 |
 
 ## Шаги
@@ -80,7 +80,7 @@ client/      events, commands, ui, config
   - [x] `10d` (`NoiseGraphCompiler` → `HeightStubChunk` + `SurfaceRuleCompiler` + `FallbackTerrainProviders` + `KarstCavesSampler` + `NoiseGraphCompiler`) — `7b6a842`
   - [x] `10e` (`AutonomousWorldGenEngine` → `CoarseCanopyModel` + `MacroSurfaceClassifier` + `CoarseCaveCarver` + `CoarseLodColumnGenerator` + `DetailLodChunkGenerator` + координатор `AutonomousWorldGenEngine`)
 - [x] **11. Клиент**: `SeedgenLodClient` разрезан на `client/events/ClientLifecycleHandler`, `client/commands/SeedlodClientCommands`, `client/ui/DiagnosticOverlayRenderer`; `Config`/`ServerConfig` оставлены в корне `dev.seedgenlod` во избежание лишнего импорт-шума по всем модулям.
-- [ ] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
+- [x] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
 - [ ] **13. Compat-слой**: интерфейс `ModCompat`, общий reflection-слой (`MethodHandle`, единое логирование), разрезать `IrisCompat` (reflection / texture access / shadow bridge / TAA) и DH-мост (макросы / шейдеры / тени).
 - [ ] **14. Документация**: заменить `ARCHITECTURE_REFERENCE.md` схемой текущих пайплайнов; обновить таблицу выше.
 

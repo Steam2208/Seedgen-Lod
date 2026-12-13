@@ -1,0 +1,282 @@
+package dev.seedgenlod;
+
+import dev.seedgenlod.render.common.LodViewMath;
+
+import dev.seedgenlod.render.common.DepthRangeMath;
+
+import dev.seedgenlod.render.common.ProjectionMath;
+
+import dev.seedgenlod.bake.BakedCacheStorage;
+import dev.seedgenlod.bake.BakedFingerprint;
+import dev.seedgenlod.bake.BakedTemplate;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BlockShapeKind;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.create.CreateTrackCompat;
+import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
+import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
+import dev.seedgenlod.compat.railways.RailwayCompat;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
+import dev.seedgenlod.lod.LodRegionStorage;
+import dev.seedgenlod.lod.LodSection;
+import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.lod.SvdagBrickPool;
+import dev.seedgenlod.memory.OffHeapSlabArena;
+import dev.seedgenlod.memory.OffHeapTracker;
+import dev.seedgenlod.compat.iris.IrisLodRenderer;
+import dev.seedgenlod.render.common.LodGreedyMesher;
+import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.structure.BoxOctree;
+import dev.seedgenlod.structure.TemplatePoolDeduplicator;
+import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
+import dev.seedgenlod.worldgen.context.ZeroLockPrng;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.BooleanOp;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.fail;
+
+
+final class ShaderResourcesVerificationTest {
+
+    @Test
+    void stage4ShadersHaveMatchingVaryingsAndFeatures() throws Exception {
+        try (var vIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.vert");
+             var fIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var mfIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod_model.frag");
+             var irisIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
+            assertNotNull(vIn);
+            assertNotNull(fIn);
+            assertNotNull(mfIn);
+            assertNotNull(irisIn);
+
+            String vert = new String(vIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String frag = new String(fIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String mfrag = new String(mfIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String iris = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+
+            assertEquals(true, vert.contains("out vec3 v_WorldPos;") && frag.contains("in vec3 v_WorldPos;"));
+            assertEquals(true, vert.contains("flat out float v_LodLevel;") && frag.contains("flat in float v_LodLevel;"));
+            assertEquals(false, vert.contains("seamPad"), "Coplanar tangent seamPad overlaps neighbor faces and causes Z-fighting");
+            assertEquals(true, frag.contains("bayer4x4") && frag.contains("targetMip") && frag.contains("grainStrength"));
+            assertEquals(true, frag.contains("pxPerTexel") && frag.contains("hTile") && frag.contains("seamAo"),
+                    "Fragment shader must use screen-space dFdx/dFdy MIP detail, tile anti-repetition, and voxel seam AO");
+            assertEquals(true, mfrag.contains("dither"));
+            assertEquals(true, iris.contains("grainFactor") && iris.contains("tangentSign = -1.0"));
+            assertEquals(true, iris.contains("u_SolidUv") && iris.contains("texAvg / whiteSample"),
+                    "Iris expand shader must bake solid averaged color on coarse LOD1..LOD7 instead of stretching textures");
+            assertEquals(false, iris.contains("seamPad"), "Iris terrain expand must not overlap coplanar quad edges");
+            assertEquals(true, iris.contains("allocOutputQuads"), "Expand shader must batch atomicAdd reservations");
+            assertEquals(false, iris.contains("maxSub = (scaleXZ <= 2.5) ? 32"),
+                    "Expand shader must not explode coarse water quads into 32x32=1024 subquads");
+        }
+    }
+
+    @Test
+    void cullShaderImplementsUnifiedAtomicTreeCutWithoutStaticRingBoxes() throws Exception {
+        try (var in = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {
+            assertNotNull(in);
+            String cull = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(false, cull.contains("u_RingMin"), "Stage 6 removes static ring box uniforms from cull.comp");
+            assertEquals(true, cull.contains("(metaFlags & 0x10u) == 0u"),
+                    "cull.comp must enforce the unified Quadtree atomic cut bit");
+            assertEquals(true, cull.contains("chebDist > u_MaxLodDistSq"));
+        }
+    }
+
+    @Test
+    void cullShaderUsesHorizontalXzCutoffToPreventHorizontalCliffSlices() throws Exception {
+        try (var in = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {
+            assertNotNull(in, "cull.comp resource must exist");
+            String cull = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, cull.contains("length(centerRel.xz)"),
+                    "cull.comp must evaluate vanilla cutoff in horizontal XZ so vertical cliff sections are not sliced at camera Y");
+            assertEquals(false, cull.contains("shouldDrawLodLevel(sec.drawInfo.z, scaleXZ, radialDist"),
+                    "shouldDrawLodLevel must never compare 3D spherical distance against XZ vanilla cutoff");
+        }
+    }
+
+    @Test
+    void shadersShadeCutoutOpaqueLeavesSolidInsteadOfDiscardingToSky() throws Exception {
+        try (var fragIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var irisIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
+            assertNotNull(fragIn, "lod.frag must exist");
+            assertNotNull(irisIn, "expand_iris_terrain.comp must exist");
+            String frag = new String(fragIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String iris = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+
+            assertEquals(true, frag.contains("isOpaqueCube") && frag.contains("opaqueAvg * 0.56"),
+                    "lod.frag must fill opaque cutout leaf gaps with darkened canopy average instead of X-ray discard");
+            assertEquals(true, frag.contains("if (s.a >= 0.35)"),
+                    "lod.frag must exclude transparent cutout texels when averaging leaf sprites");
+            assertEquals(true, iris.contains("bakeSolidCutout") && iris.contains("if (s0.a >= 0.35)"),
+                    "expand_iris_terrain.comp must neutralize cutout discard on opaque cubes and skip alpha-0 mip grime");
+        }
+    }
+
+    @Test
+    void terrainSunShadowClipmapRaymarchesMountainPenumbraAndBindsToShaders() throws Exception {
+        int gs = 64;
+        float[] heights = new float[gs * gs];
+        Arrays.fill(heights, 64.0f);
+        for (int gz = 10; gz < 54; gz++) {
+            for (int gx = 40; gx <= 44; gx++) {
+                heights[gz * gs + gx] = 190.0f; // Steep eastern mountain wall
+            }
+        }
+        // Sun in East (+X) at moderate elevation
+        float ridgePeakVis = dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
+                heights, gs, 4.0f, 42, 32, 0.90f, 0.42f, 0.0f);
+        float shadowValleyVis = dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
+                heights, gs, 4.0f, 24, 32, 0.90f, 0.42f, 0.0f);
+        assertEquals(true, ridgePeakVis > 0.95f, "Exposed summit must receive full sunlight: " + ridgePeakVis);
+        assertEquals(true, shadowValleyVis <= 0.42f, "Valley west of ridge must sit in mountain shadow: " + shadowValleyVis);
+
+        assertEquals(-1024, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.snapClipmapOrigin(10.0, 2048.0f, 64));
+
+        try (var compIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/terrain_sun_shadow.comp");
+             var fragIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var irisIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
+            assertNotNull(compIn);
+            String comp = new String(compIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String frag = new String(fragIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String iris = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, comp.contains("sampleCascadeHeight") && comp.contains("shadowCeilingY") && comp.contains("rg16f"));
+            assertEquals(true, frag.contains("sampleSunVisibility") && frag.contains("inShadowCone"));
+            assertEquals(true, iris.contains("sampleSunVisibility") && iris.contains("applyIrisSunShadowColor") && iris.contains("inShadowCone"));
+        }
+    }
+
+    @Test
+    void dhBridgeComputeShadersAndContractsArePresent() throws Exception {
+        try (var dhTerrainIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
+             var dhModelIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_model.comp")) {
+            assertNotNull(dhTerrainIn);
+            assertNotNull(dhModelIn);
+            String dhTerrain = new String(dhTerrainIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dhModel = new String(dhModelIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, dhTerrain.contains("u_DhRenderOrigin"));
+            assertEquals(true, dhTerrain.contains("dhNormalIndex"));
+            assertEquals(true, dhTerrain.contains("inferDhMaterialId"));
+            assertEquals(true, dhTerrain.contains("writeDhVertex"));
+            assertEquals(true, dhTerrain.contains("sampleSunVisibility"));
+            assertEquals(true, dhTerrain.contains("(sh.r - 0.24) / 0.76"));
+            assertEquals(true, dhTerrain.contains("smoothstep(sh.g - 1.5, sh.g + 5.0, worldPos.y)"));
+            assertEquals(true, dhTerrain.contains("skip cross-quad foliage"));
+            assertEquals(true, dhModel.contains("u_DhRenderOrigin"));
+            assertEquals(true, dhModel.contains("dominantAxisNormIdx"));
+            assertEquals(true, dhModel.contains("sampleSunVisibility"));
+            assertEquals(true, dhModel.contains("dhLightMeta"));
+            assertEquals(true, dhModel.contains("(sh.r - 0.24) / 0.76"));
+        }
+
+        assertEquals(false, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.isDhModLoaded());
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getRenderDistanceChunks() >= 8);
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getFarPlane() > dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getNearPlane());
+    }
+
+    @Test
+    void dhBridgeNearClipAndCullEdgeGuardsPreventVanillaSeamGapAndFovHoles() throws Exception {
+        dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.updateFrameMatrices(
+                new org.joml.Matrix4f().perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 128.0f),
+                128.0f,
+                2048.0f
+        );
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getNearPlane() <= 12.0f,
+                "DH near plane must stay compact for low vanilla render distances");
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getClipNearDistance() <= 6.0f,
+                "DH near clip distance must not carve a sky gap past 32m vanilla chunks");
+
+        dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.updateFrameMatrices(
+                new org.joml.Matrix4f().perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 128.0f),
+                128.0f,
+                2048.0f,
+                true
+        );
+        assertEquals(1.0f, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getNearPlane(), 1e-6f,
+                "Underground DH near plane must stay at 1.0m to cover unmeshed vanilla ceiling holes");
+        assertEquals(0.5f, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getClipNearDistance(), 1e-6f,
+                "Underground DH clip distance must stay at 0.5m so close cave ceilings never clip to sky");
+
+        try (var cullIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {
+            assertNotNull(cullIn, "cull.comp resource must exist");
+            String cull = new String(cullIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, cull.contains("max(6.0, 4.0 * scaleXZ)"),
+                    "cull.comp must keep generous frustum padding near FOV edges");
+            assertEquals(true, cull.contains("minNdc.x < -0.95 || maxNdc.x > 0.95"),
+                    "cull.comp must skip Hi-Z occlusion near viewport edges");
+        }
+    }
+
+    @Test
+    void deepCaveTagPropagationAndDarkCaveShaderContractsHold() throws Exception {
+        var downsample = dev.seedgenlod.lod.LodWorldPyramid.class.getDeclaredMethod(
+                "downsampleBoxArray", int[].class, int.class, int.class, int.class, int.class);
+        downsample.setAccessible(true);
+        int[] child = new int[LodSection.VOLUME];
+        int caveGrey = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x7D7D7D;
+        child[LodSection.index(0, 0, 0)] = caveGrey;
+        child[LodSection.index(1, 0, 0)] = caveGrey;
+        int outColor = (int) downsample.invoke(null, child, 0, 0, 0, 2);
+        assertEquals(LodSection.TAG_CAVE_OPAQUE, (outColor >>> 24) & 0xFF,
+                "Downsampling cave voxels to coarse LODs must preserve TAG_CAVE_OPAQUE");
+
+        try (var dhIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
+             var irisIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
+            assertNotNull(dhIn);
+            assertNotNull(irisIn);
+            String dhSrc = new String(dhIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String irisSrc = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, dhSrc.contains("skyAtten >= 14u") && dhSrc.contains("? 1u"),
+                    "DH terrain must emit minimal cave skyLight=1 for deep cave voxels");
+            assertEquals(true, dhSrc.contains("skyAtten >= 10u") && dhSrc.contains("vec3(0.88, 0.90, 0.96)"),
+                    "DH terrain must apply subtle cave tint while leaving darkness control to low skyLight");
+            assertEquals(true, irisSrc.contains("skyAtten >= 14u ? 1u") && irisSrc.contains("skyAtten >= 10u"),
+                    "Universal Iris terrain must drop deep cave skyLight to 1 and attenuate cave brightness");
+        }
+
+        String seedTerrainSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/worldgen/terrain/SeedTerrainGenerator.java"));
+        assertEquals(true, seedTerrainSrc.contains("generateCarvedChunk(ChunkPos pos)")
+                        && seedTerrainSrc.contains("chunkGenerator.applyCarvers("),
+                "Custom ChunkGenerators must run applyCarvers so underground caves carve instead of leaving 16x16 solid pillars");
+
+        String seedManagerSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/worldgen/scheduling/SeedgenManager.java"));
+        assertEquals(true, seedManagerSrc.contains("generator.generateCarvedChunkWithOverhangs(chunkPos)"),
+                "Underground cave upgrade must use decorated carved chunk path with overhangs");
+    }
+
+}

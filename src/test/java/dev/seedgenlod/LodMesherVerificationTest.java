@@ -1,0 +1,365 @@
+package dev.seedgenlod;
+
+import dev.seedgenlod.render.common.LodViewMath;
+
+import dev.seedgenlod.render.common.DepthRangeMath;
+
+import dev.seedgenlod.render.common.ProjectionMath;
+
+import dev.seedgenlod.bake.BakedCacheStorage;
+import dev.seedgenlod.bake.BakedFingerprint;
+import dev.seedgenlod.bake.BakedTemplate;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BlockShapeKind;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.create.CreateTrackCompat;
+import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
+import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
+import dev.seedgenlod.compat.railways.RailwayCompat;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
+import dev.seedgenlod.lod.LodRegionStorage;
+import dev.seedgenlod.lod.LodSection;
+import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.lod.SvdagBrickPool;
+import dev.seedgenlod.memory.OffHeapSlabArena;
+import dev.seedgenlod.memory.OffHeapTracker;
+import dev.seedgenlod.compat.iris.IrisLodRenderer;
+import dev.seedgenlod.render.common.LodGreedyMesher;
+import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.structure.BoxOctree;
+import dev.seedgenlod.structure.TemplatePoolDeduplicator;
+import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
+import dev.seedgenlod.worldgen.context.ZeroLockPrng;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.BooleanOp;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.fail;
+
+
+final class LodMesherVerificationTest {
+
+    @Test
+    void greedyMesherCullsSharedBoundaryFacesWithNeighbors() {
+        LodSection secA = new LodSection(0, 0, 0, 0);
+        LodSection secB = new LodSection(0, 1, 0, 0);
+        LodSection secAbove = new LodSection(0, 0, 1, 0);
+        int opaqueWater = 0xFF3F76E4;
+        for (int z = 0; z < 16; z++) {
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 16; x++) {
+                    secA.set(x, y, z, opaqueWater, 100L);
+                    secB.set(x, y, z, opaqueWater, 100L);
+                    secAbove.set(x, y, z, opaqueWater, 100L);
+                }
+            }
+        }
+        LodGreedyMesher.SectionMeshData isolated = LodGreedyMesher.mesh(secA);
+        assertEquals(6, isolated.quadCount());
+
+        // Deep underground/underwater (capped above): shared +X and +Y faces are completely culled
+        LodSection[] cappedNeighbors = new LodSection[6];
+        cappedNeighbors[LodGreedyMesher.FACE_POS_X] = secB;
+        cappedNeighbors[LodGreedyMesher.FACE_POS_Y] = secAbove;
+        LodGreedyMesher.SectionMeshData deepCulled = LodGreedyMesher.mesh(secA, cappedNeighbors);
+        assertEquals(4, deepCulled.quadCount());
+
+        // Surface section (no block above): keeps 3-block top skirt on +X to prevent LOD ring seams, culls bottom 13
+        LodSection[] surfaceNeighbors = new LodSection[6];
+        surfaceNeighbors[LodGreedyMesher.FACE_POS_X] = secB;
+        LodGreedyMesher.SectionMeshData surfaceCulled = LodGreedyMesher.mesh(secA, surfaceNeighbors);
+        assertEquals(6, surfaceCulled.quadCount());
+    }
+
+    @Test
+    void greedyMesherKeepsSolidTopFaceUnderSnowLayerAndCrossPlants() {
+        LodSection sec = new LodSection(0, 0, 4, 0);
+        int opaqueGrass = (LodSection.TAG_OPAQUE << 24) | 0x0064B245;
+        int snowSlab = (LodSection.TAG_THIN << 24) | 0x00FFFFFF;
+        int crossGrass = (LodSection.TAG_CROSS << 24) | 0x0064B245;
+
+        sec.set(4, 5, 4, opaqueGrass, 10L);
+        sec.set(4, 6, 4, snowSlab, 20L);
+        sec.set(8, 5, 8, opaqueGrass, 10L);
+        sec.set(8, 6, 8, crossGrass, 30L);
+
+        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec, null);
+        boolean sawTopAt4 = false;
+        boolean sawTopAt8 = false;
+        int[] quads = mesh.packedQuads();
+        for (int i = 0; i < quads.length; i += 4) {
+            int w0 = quads[i];
+            int qx = w0 & 0xF;
+            int qy = (w0 >>> 4) & 0xF;
+            int qz = (w0 >>> 8) & 0xF;
+            int face = (w0 >>> 20) & 0x7;
+            int shape = (w0 >>> 26) & 0x3;
+            if (shape == 0 && face == LodGreedyMesher.FACE_POS_Y && qy == 5) {
+                if (qx == 4 && qz == 4) sawTopAt4 = true;
+                if (qx == 8 && qz == 8) sawTopAt8 = true;
+            }
+        }
+        assertFalse(!sawTopAt4, "Grass block under snow layer lost its top face");
+        assertFalse(!sawTopAt8, "Grass block under cross plant lost its top face");
+    }
+
+    @Test
+    void greedyMesherTranslucentWaterKeepsRiverbedAndHidesInternalWaterFaces() {
+        LodSection sec = new LodSection(0, 0, 3, 0);
+        int sandBed = (LodSection.TAG_OPAQUE << 24) | 0x00DBD3A0;
+        int water = (LodSection.TAG_WATER << 24) | 0x003F76E4;
+
+        sec.set(6, 4, 6, sandBed, 10L);
+        sec.set(6, 5, 6, water, 20L);
+        sec.set(6, 6, 6, water, 20L);
+
+        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec, null);
+        int riverbedTopIdx = -1;
+        int waterTopIdx = -1;
+        boolean sawWaterTopAtY5 = false;
+
+        int[] quads = mesh.packedQuads();
+        for (int q = 0; q < mesh.quadCount(); q++) {
+            int i = q * 4;
+            int w0 = quads[i];
+            int color = quads[i + 1];
+            int qx = w0 & 0xF;
+            int qy = (w0 >>> 4) & 0xF;
+            int qz = (w0 >>> 8) & 0xF;
+            int face = (w0 >>> 20) & 0x7;
+            int tag = (color >>> 24) & 0xFF;
+
+            if (qx == 6 && qz == 6 && face == LodGreedyMesher.FACE_POS_Y) {
+                if (qy == 4 && tag == LodSection.TAG_OPAQUE) {
+                    riverbedTopIdx = q;
+                } else if (qy == 5 && tag == LodSection.TAG_WATER) {
+                    sawWaterTopAtY5 = true;
+                } else if (qy == 6 && tag == LodSection.TAG_WATER) {
+                    waterTopIdx = q;
+                }
+            }
+        }
+        assertFalse(riverbedTopIdx < 0, "Riverbed top face under translucent water must be visible");
+        assertFalse(sawWaterTopAtY5, "Internal water-to-water top face must be culled");
+        assertFalse(waterTopIdx < 0, "Exposed water surface must be emitted");
+        assertFalse(waterTopIdx <= riverbedTopIdx, "Water pass must emit after opaque riverbed pass");
+
+        // Water directly above a cross plant / partial slab must NOT emit a coplanar -Y bottom face
+        LodSection partialBedSec = new LodSection(0, 0, 3, 0);
+        partialBedSec.set(2, 4, 2, (LodSection.TAG_SLAB << 24) | 0x00888888, 10L);
+        partialBedSec.set(2, 5, 2, water, 20L);
+        LodGreedyMesher.SectionMeshData partialMesh = LodGreedyMesher.mesh(partialBedSec, null);
+        int[] pq = partialMesh.packedQuads();
+        for (int q = 0; q < partialMesh.quadCount(); q++) {
+            int i = q * 4;
+            int face = (pq[i] >>> 20) & 0x7;
+            int qy = (pq[i] >>> 4) & 0xF;
+            int tag = (pq[i + 1] >>> 24) & 0xFF;
+            if (qy == 5 && tag == LodSection.TAG_WATER && face == LodGreedyMesher.FACE_NEG_Y) {
+                fail("Water above non-air slab must not emit coplanar -Y bottom face");
+            }
+        }
+        assertFalse(ReTerraForgedCompat.isPresent(), "ReTerraForged compat must stay disabled when mod is absent");
+    }
+
+    @Test
+    void partialSubBoxPackingAndGreedyMesherShape3() {
+        int lanternBox = BlockVisualResolver.packSubBox(5, 0, 5, 11, 9, 11);
+        assertNotEquals(0, lanternBox);
+        assertEquals(5, lanternBox & 0xF);
+        assertEquals(10, (lanternBox >>> 4) & 0xF);
+        assertEquals(0, (lanternBox >>> 8) & 0xF);
+        assertEquals(8, (lanternBox >>> 12) & 0xF);
+        assertEquals(5, (lanternBox >>> 16) & 0xF);
+        assertEquals(10, (lanternBox >>> 20) & 0xF);
+        assertEquals(0, BlockVisualResolver.packSubBox(0, 0, 0, 16, 16, 16));
+
+        LodSection sec = new LodSection(0, 0, 4, 0);
+        int lanternColor = (LodSection.TAG_PARTIAL << 24) | 0x00FFFFFF;
+        sec.set(3, 7, 3, lanternColor, 99L, lanternBox);
+
+        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec, null);
+        assertEquals(6, mesh.quadCount());
+        int[] quads = mesh.packedQuads();
+        int[] subBoxes = mesh.packedSubBoxes();
+        for (int q = 0; q < mesh.quadCount(); q++) {
+            int shape = (quads[q * 4] >>> 26) & 0x3;
+            assertEquals(3, shape);
+            assertEquals(lanternBox, subBoxes[q]);
+        }
+    }
+
+    @Test
+    void bakedQuadTemplateMesherEmitsModelQuadsAndCurveQuadsAndSkipsSubBox() {
+        LodSection sec = new LodSection(0, 0, 4, 0);
+        int railColor = (LodSection.TAG_PARTIAL << 24) | 0x00FFFFFF;
+        int trackBlockId = 777;
+        sec.set(3, 2, 5, railColor, 0L, BlockVisualResolver.packSubBox(0, 0, 0, 16, 1, 16), trackBlockId);
+
+        int[] curveQuad = new int[BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD];
+        BakedQuadTemplate.packQuad(
+                curveQuad, 0,
+                1.0f, 3.0f, 1.0f, 0.1f, 0.2f,
+                2.0f, 3.0f, 1.0f, 0.3f, 0.2f,
+                2.0f, 3.2f, 2.0f, 0.3f, 0.4f,
+                1.0f, 3.2f, 2.0f, 0.1f, 0.4f,
+                0xFFFFFFFF, 0
+        );
+        sec.setCurveModelQuads(curveQuad);
+
+        float[] tmplCoords = new float[] {
+                -0.5f, 0.1f, 0.0f, 0.25f, 0.50f,
+                 1.5f, 0.1f, 0.0f, 0.75f, 0.50f,
+                 1.5f, 0.1f, 1.0f, 0.75f, 0.75f,
+                -0.5f, 0.1f, 1.0f, 0.25f, 0.75f
+        };
+        BakedQuadTemplate trackTmpl = new BakedQuadTemplate(
+                tmplCoords,
+                new byte[] { -1 },
+                new byte[] { (byte) 255 },
+                new byte[] { 0 },
+                true
+        );
+
+        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec, null,
+                id -> id == trackBlockId ? trackTmpl : null);
+
+        assertEquals(0, mesh.quadCount(), "Exact BakedQuad model with skipPartialSubBox must suppress coarse sub-box");
+        assertEquals(2, mesh.modelQuadCount(), "Should emit 1 translated template quad + 1 Bezier curve quad");
+        assertNotNull(mesh.packedModelQuads());
+        assertEquals(3.0f + (-0.5f), Float.intBitsToFloat(mesh.packedModelQuads()[0]), 1e-5f);
+        assertEquals(2.0f + 0.1f, Float.intBitsToFloat(mesh.packedModelQuads()[1]), 1e-5f);
+        assertEquals(0.25f, Float.intBitsToFloat(mesh.packedModelQuads()[3]), 1e-5f);
+        assertEquals(0.50f, Float.intBitsToFloat(mesh.packedModelQuads()[16]), 1e-5f);
+
+        LodGreedyMesher.SectionMeshData fallbackMesh = LodGreedyMesher.mesh(sec, null, null);
+        assertEquals(6, fallbackMesh.quadCount(), "Without client model provider, voxel must fall back to sub-box");
+        assertEquals(1, fallbackMesh.modelQuadCount(), "Curve quads still emit on curve section");
+    }
+
+    @Test
+    void waterBorderSkipsUnloadedRingWallsAndAttenuatesSubmergedSkyLight() {
+        LodSection sec = new LodSection(1, 0, 3, 0);
+        int stoneBed = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+        int grassDry = (LodSection.TAG_OPAQUE << 24) | 0x0055AA44;
+        int water = (LodSection.TAG_WATER << 24) | 0x003F76E4;
+
+        // Dry column at (4, 8, 4), deep submerged column at (15, 2, 8) touching section +X border
+        sec.set(4, 8, 4, grassDry, 10L);
+        sec.set(15, 2, 8, stoneBed, 10L);
+        for (int y = 3; y <= 14; y++) {
+            sec.set(15, y, 8, water, 20L);
+        }
+
+        LodGreedyMesher.SectionMeshData missingNeighborMesh = LodGreedyMesher.mesh(sec, null);
+        int dryTopAtten = -1;
+        int submergedTopAtten = -1;
+        boolean sawBoundaryWaterWall = false;
+        int[] q = missingNeighborMesh.packedQuads();
+        for (int i = 0; i < missingNeighborMesh.quadCount(); i++) {
+            int w0 = q[i * 4];
+            int color = q[i * 4 + 1];
+            int qx = w0 & 0xF;
+            int qy = (w0 >>> 4) & 0xF;
+            int qz = (w0 >>> 8) & 0xF;
+            int face = (w0 >>> 20) & 0x7;
+            int atten = (w0 >>> 28) & 0xF;
+            int tag = (color >>> 24) & 0xFF;
+
+            if (tag == LodSection.TAG_OPAQUE && face == LodGreedyMesher.FACE_POS_Y) {
+                if (qx == 4 && qy == 8 && qz == 4) dryTopAtten = atten;
+                if (qx == 15 && qy == 2 && qz == 8) submergedTopAtten = atten;
+            }
+            if (tag == LodSection.TAG_WATER && qx == 15 && qz == 8 && face == LodGreedyMesher.FACE_POS_X) {
+                sawBoundaryWaterWall = true;
+            }
+        }
+        assertEquals(0, dryTopAtten, "Dry surface must retain full sky light (atten=0)");
+        assertEquals(14, submergedTopAtten, "Deep submerged ocean bed must attenuate sky light");
+        assertFalse(sawBoundaryWaterWall, "Unloaded ring/section border must not emit side water curtain");
+    }
+
+    @Test
+    void doubleTallCrossPlantsEmitCrossQuadsWithoutCullingGroundOrPromotingToCoarseCubes() {
+        LodWorldPyramid pyramid = new LodWorldPyramid();
+        LodSection sec0 = pyramid.getOrCreateSection(0, 0, 4, 0);
+        int grassBlock = (LodSection.TAG_OPAQUE << 24) | 0x00589C3C;
+        int tallGrass = (LodSection.TAG_CROSS << 24) | 0x00589C3C;
+        sec0.set(4, 2, 4, grassBlock, 0x0001000100010001L);
+        sec0.set(4, 3, 4, tallGrass, 0x0002000200020002L); // lower half
+        sec0.set(4, 4, 4, tallGrass, 0x0003000300030003L); // upper half
+
+        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec0, null);
+        int crossQuads = 0;
+        boolean groundTopEmitted = false;
+        int[] q = mesh.packedQuads();
+        for (int i = 0; i < mesh.quadCount(); i++) {
+            int w0 = q[i * 4];
+            int qx = w0 & 0xF;
+            int qy = (w0 >>> 4) & 0xF;
+            int qz = (w0 >>> 8) & 0xF;
+            int face = (w0 >>> 20) & 0x7;
+            if (face >= 6) {
+                crossQuads++;
+            } else if (qx == 4 && qy == 2 && qz == 4 && face == LodGreedyMesher.FACE_POS_Y) {
+                groundTopEmitted = true;
+            }
+        }
+        assertEquals(8, crossQuads, "2 stacked cross-plant halves must emit 8 diagonal cross quads (4 per voxel)");
+        assertEquals(true, groundTopEmitted, "Cross plants must not cull the grass_block top face below them");
+
+        // Verify upward downsampling does not turn double-tall cross plants into coarse opaque cubes
+        LodSection col = pyramid.getOrCreateSection(0, 0, 4, 0);
+        int upperColor = LodSection.TAG_CROSS << 24 | 0x00589C3C;
+        col.set(0, 1, 0, upperColor, 1L);
+        col.set(0, 2, 0, upperColor, 1L);
+        // Directly invoke ingest chunk path equivalent via downsample check through pyramid propagateUpward
+        var propMethod = java.util.Arrays.stream(LodWorldPyramid.class.getDeclaredMethods())
+                .filter(m -> m.getName().equals("propagateUpward"))
+                .findFirst().orElseThrow();
+        propMethod.setAccessible(true);
+        try {
+            propMethod.invoke(pyramid, 0, 0, 4, 0, sec0);
+        } catch (Exception e) {
+            fail(e);
+        }
+        LodSection lod1 = pyramid.getSection(1, 0, 2, 0);
+        assertNotNull(lod1);
+        assertEquals(0, lod1.get(2, 3, 2), "Cross plant in LOD1 sy=2 must not become a coarse opaque block");
+    }
+
+}

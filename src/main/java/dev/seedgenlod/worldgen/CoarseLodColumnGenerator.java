@@ -586,3 +586,4 @@ final class CoarseLodColumnGenerator {
         return new AutonomousWorldGenEngine.GeneratedLodColumn(lodLevel, sx, sz, sections);
     }
 }
+

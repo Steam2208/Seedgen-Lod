@@ -1,0 +1,338 @@
+package dev.seedgenlod;
+
+import dev.seedgenlod.render.common.LodViewMath;
+
+import dev.seedgenlod.render.common.DepthRangeMath;
+
+import dev.seedgenlod.render.common.ProjectionMath;
+
+import dev.seedgenlod.bake.BakedCacheStorage;
+import dev.seedgenlod.bake.BakedFingerprint;
+import dev.seedgenlod.bake.BakedTemplate;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BlockShapeKind;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.create.CreateTrackCompat;
+import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
+import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
+import dev.seedgenlod.compat.railways.RailwayCompat;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
+import dev.seedgenlod.lod.LodRegionStorage;
+import dev.seedgenlod.lod.LodSection;
+import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.lod.SvdagBrickPool;
+import dev.seedgenlod.memory.OffHeapSlabArena;
+import dev.seedgenlod.memory.OffHeapTracker;
+import dev.seedgenlod.compat.iris.IrisLodRenderer;
+import dev.seedgenlod.render.common.LodGreedyMesher;
+import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.structure.BoxOctree;
+import dev.seedgenlod.structure.TemplatePoolDeduplicator;
+import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
+import dev.seedgenlod.worldgen.context.ZeroLockPrng;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.BooleanOp;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.fail;
+
+
+final class GlslPatchVerificationTest {
+
+    @Test
+    void sunShadowsDisabledWithoutShadersAndRealChunkOverlayShaderPresent() throws Exception {
+        assertEquals(false, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.shouldRunSunShadows(false, true));
+        assertEquals(false, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.shouldRunSunShadows(false, false));
+        assertEquals(false, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.shouldRunSunShadows(true, false));
+        assertEquals(true, dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.shouldRunSunShadows(true, true));
+
+        try (var realIn = GlslPatchVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/real_sun_shadow.frag");
+             var compIn = GlslPatchVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/shadow/terrain_sun_shadow.comp");
+             var cullIn = GlslPatchVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp");
+             var irisIn = GlslPatchVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
+            assertNotNull(realIn);
+            assertNotNull(compIn);
+            assertNotNull(cullIn);
+            assertNotNull(irisIn);
+            String realFrag = new String(realIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String compSrc = new String(compIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String cullSrc = new String(cullIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String irisSrc = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, realFrag.contains("u_VanillaRealDepth"));
+            assertEquals(true, realFrag.contains("u_HasHandDepthMask"));
+            assertEquals(true, realFrag.contains("u_InvVanillaViewProj"));
+            assertEquals(true, realFrag.contains("u_DepthScale"));
+            assertEquals(true, realFrag.contains("sampleSunVisibility"));
+            assertEquals(true, realFrag.contains("smoothstep(0.015, 0.085, luma)"));
+            assertEquals(true, compSrc.contains("s < 64"));
+            assertEquals(true, cullSrc.contains("u_HiZRenderScale"));
+            assertEquals(true, irisSrc.contains("vec3(0.42, 0.49, 0.63)"));
+        }
+
+        // Verify Sodium G-buffer vertex shader injection runs before deferred/TAAU and is idempotent
+        String sampleSodiumVert = """
+                #version 400 core
+                uniform vec3 u_RegionOffset;
+                vec3 _vert_position;
+                vec2 _vert_tex_light_coord;
+                vec4 _vert_color;
+                uint _draw_id;
+                vec3 _get_draw_translation(uint p) { return vec3(0.0); }
+                void _vert_init() { _vert_position = vec3(0.0); _vert_color = vec4(1.0); _vert_tex_light_coord = vec2(0.0, 240.0); _draw_id = 0u; }
+                void main() {
+                    _vert_init();
+                    gl_Position = vec4(_vert_position + u_RegionOffset, 1.0);
+                }
+                """;
+        String patchedVert = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVertexShader(sampleSodiumVert);
+        assertEquals(true, patchedVert.contains("uniform sampler2D u_SeedgenShadowNear;"));
+        assertEquals(true, patchedVert.contains("uniform int u_SeedgenSubtleVertexTint;"));
+        assertEquals(true, patchedVert.contains("out float v_SeedgenSunVis;"));
+        assertEquals(true, patchedVert.contains("void seedgen_applySunShadow()"));
+        assertEquals(true, patchedVert.contains("_vert_init(); seedgen_applySunShadow();"));
+        assertEquals(patchedVert, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVertexShader(patchedVert));
+        assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("terrain"));
+        assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("terrain_cutout"));
+        assertEquals(false, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("shadow"));
+        assertEquals(false, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("translucent"));
+
+        // Verify Sodium fragment shadowmap gating (Complementary & Sildur's patterns)
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        assertEquals(0, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
+        String compFrag = """
+                #version 330 compatibility
+                #extension GL_ARB_texture_query_lod : enable
+                uniform sampler2DShadow shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                float GetShadow(vec3 sp) {
+                    return vec4(texture(shadowtex0, sp)).x * vec4(texture(shadowtex1, sp)).x;
+                }
+                void main() {
+                    float s = GetShadow(vec3(0.5));
+                }
+                """;
+        String patchedCompFrag = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchSodiumFragmentShader(compFrag);
+        assertEquals(true, patchedCompFrag.contains("seedgen_applyShadowSample(texture(shadowtex0, sp), seedgen_fragSunVis())"));
+        assertEquals(true, patchedCompFrag.contains("seedgen_applyShadowSample(texture(shadowtex1, sp), seedgen_fragSunVis())"));
+        assertEquals(true, patchedCompFrag.indexOf("#extension GL_ARB_texture_query_lod") < patchedCompFrag.indexOf("uniform int u_SeedgenShadowEnabled;"));
+        assertEquals(patchedCompFrag, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchSodiumFragmentShader(patchedCompFrag));
+        assertEquals(1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
+
+        String sildurFrag = """
+                #version 330 compatibility
+                uniform sampler2DShadow shadowtex0;
+                float shadowfilter(sampler2DShadow shadowtexture, vec3 p) {
+                    return vec4(texture(shadowtexture, p)).x;
+                }
+                void main() { float s = shadowfilter(shadowtex0, vec3(0.5)); }
+                """;
+        String patchedSildurFrag = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchSodiumFragmentShader(sildurFrag);
+        assertEquals(true, patchedSildurFrag.contains("seedgen_applyShadowSample(texture(shadowtexture, p), seedgen_fragSunVis())"));
+
+        // Verify Iris CompositeRenderer deferred/composite shadowmap gating (Photon & Bliss patterns)
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        assertEquals(0, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
+        String photonDeferred4 = """
+                #version 400 compatibility
+                /* Photon header comment */
+                uniform sampler3D depthtex0;
+                uniform sampler2D depthtex1;
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                uniform mat4 gbufferProjectionInverse;
+                uniform mat4 gbufferModelViewInverse;
+                vec3 shadow_pcf(vec3 p) {
+                    float blocker = texelFetch(shadowtex0, ivec2(1, 2), 0).x;
+                    float vis = texture(shadowtex1, p);
+                    return vec3(blocker * vis);
+                }
+                void main() { vec3 r = shadow_pcf(vec3(0.5)); }
+                """;
+        String patchedPhoton = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", photonDeferred4);
+        assertEquals(true, patchedPhoton.contains("seedgen_applyShadowFetch(texelFetch(shadowtex0, ivec2(1, 2), 0), seedgen_sampleCompositeSunVisibility())"));
+        assertEquals(true, patchedPhoton.contains("seedgen_applyShadowSample(texture(shadowtex1, p), seedgen_sampleCompositeSunVisibility())"));
+        assertEquals(true, patchedPhoton.contains("texelFetch(depthtex1, seedgenTexel, 0).x"));
+        assertEquals(false, patchedPhoton.contains("texelFetch(depthtex0, seedgenTexel, 0).x"));
+        assertEquals(true, patchedPhoton.contains("uniform float u_SeedgenTaaScale;"));
+        assertEquals(patchedPhoton, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader("deferred4", patchedPhoton));
+        assertEquals(1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
+
+        String blissComposite1 = """
+                #version 330 compatibility
+                uniform sampler2D depthtex0;
+                uniform sampler2D depthtex1;
+                uniform sampler2DShadow shadow;
+                uniform sampler2DShadow shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                uniform mat4 gbufferProjectionInverse;
+                uniform mat4 gbufferModelViewInverse;
+                float ComputeShadowMap(vec3 pos) {
+                    return vec4(texture(shadow, pos)).x * vec4(texture(shadowtex0, pos)).x;
+                }
+                void main() { float s = ComputeShadowMap(vec3(0.5)); }
+                """;
+        String patchedBliss = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite1", blissComposite1);
+        assertEquals(true, patchedBliss.contains("seedgen_applyShadowSample(texture(shadow, pos), seedgen_sampleCompositeSunVisibility())"));
+        assertEquals(true, patchedBliss.contains("seedgen_applyShadowSample(texture(shadowtex0, pos), seedgen_sampleCompositeSunVisibility())"));
+
+        // Verify final, composite3, and TAAU passes are never surface-patched, while composite2 without TAAU is patched
+        assertEquals(blissComposite1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader("final", blissComposite1));
+        assertEquals(blissComposite1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader("composite3", blissComposite1));
+        String patchedComp2 = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader("composite2", blissComposite1);
+        assertEquals(true, patchedComp2.contains("seedgen_sampleCompositeSunVisibility()"));
+        assertEquals(blissComposite1 + "// TAAU", dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader("composite2", blissComposite1 + "// TAAU"));
+        String vlPass = photonDeferred4.replace("ivec2(1, 2)", "shadow_texel");
+        String patchedVl = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader("composite", vlPass);
+        assertEquals(true, patchedVl.contains("seedgen_sampleVolumetricCaveGate()"));
+
+        // Verify distant ridges (>500m away) still cast valley shadows in Cascade 0 (~1.3km reach)
+        int gsFar = 256;
+        float[] farHeights = new float[gsFar * gsFar];
+        Arrays.fill(farHeights, 64.0f);
+        for (int gz = 40; gz < 210; gz++) {
+            for (int gx = 190; gx <= 200; gx++) {
+                farHeights[gz * gsFar + gx] = 280.0f; // High mountain 560m+ east of gx=50 (4m/cell)
+            }
+        }
+        float distantValleyVis = dev.seedgenlod.render.shadow.TerrainSunShadowClipmap.computeCpuHorizonVisibility(
+                farHeights, gsFar, 4.0f, 50, 128, 0.96f, 0.25f, 0.0f);
+        assertEquals(true, distantValleyVis <= 0.35f,
+                "Valley 560m away from blocking peak must still receive shadow: " + distantValleyVis);
+    }
+
+    @Test
+    void cutoutAndSolidSodiumPatchesRemapClipmapOcclusionToZero() {
+        String sodiumVert = """
+                #version 330 core
+                uniform vec3 u_RegionOffset;
+                in vec3 _vert_position;
+                in vec2 _vert_tex_light_coord;
+                in vec4 _vert_color;
+                void _vert_init() {}
+                void main() {
+                    _vert_init();
+                    gl_Position = vec4(_vert_position + u_RegionOffset, 1.0);
+                }
+                """;
+        String sodiumFrag = """
+                #version 330 core
+                uniform sampler2DShadow shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                float evalShadow(vec3 p) {
+                    return shadow2D(shadowtex0, p).x * shadow2D(shadowtex1, p).x;
+                }
+                void main() { gl_FragColor = vec4(evalShadow(vec3(0.5))); }
+                """;
+        var cutoutPatched = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchShaderSourceMap(
+                "terrain_cutout", java.util.Map.of("VERTEX", sodiumVert, "FRAGMENT", sodiumFrag));
+        String patchedVert = cutoutPatched.get("VERTEX");
+        String patchedFrag = cutoutPatched.get("FRAGMENT");
+        assertNotNull(patchedVert);
+        assertNotNull(patchedFrag);
+        assertEquals(true, patchedVert.contains("clamp((sh.r - 0.24) / 0.76, 0.0, 1.0)"));
+        assertEquals(true, patchedVert.contains("smoothstep(sh.g - 1.5, sh.g + 3.5, worldPos.y)"));
+        assertEquals(true, patchedVert.contains("104.0"));
+        assertEquals(true, patchedFrag.contains("seedgen_applyShadowSample(shadow2D(shadowtex0, p), seedgen_fragSunVis())"));
+        assertEquals(true, patchedFrag.contains("seedgen_applyShadowSample(shadow2D(shadowtex1, p), seedgen_fragSunVis())"));
+    }
+
+    @Test
+    void dhBridgeEnvironmentMacrosInternalPlanesAndDepthMaskContractsHold() throws Exception {
+        try (var maskIn = GlslPatchVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/dh_depth_mask.frag");
+             var mixinsIn = GlslPatchVerificationTest.class.getResourceAsStream("/seedgenlod.mixins.json")) {
+            assertNotNull(maskIn);
+            assertNotNull(mixinsIn);
+            String maskSrc = new String(maskIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String mixinsJson = new String(mixinsIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                + new String(GlslPatchVerificationTest.class.getResourceAsStream("/seedgenlod.iris.mixins.json").readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                + new String(GlslPatchVerificationTest.class.getResourceAsStream("/seedgenlod.dh.mixins.json").readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, maskSrc.contains("u_VanillaDepth"));
+            assertEquals(true, maskSrc.contains("u_Mode"));
+            assertEquals(true, maskSrc.contains("gl_FragDepth"));
+            assertEquals(true, mixinsJson.contains("\"IrisStandardMacrosMixin\""));
+            assertEquals(true, mixinsJson.contains("\"IrisDHCompatInternalMixin\""));
+        }
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.shouldDefineDistantHorizonsMacro());
+
+        // Sildur-style helper function taking sampler2DShadow parameter & Bliss-style composite1 lookup
+        String sildurStyleVert = """
+                #version 330 core
+                uniform vec3 u_RegionOffset;
+                in vec3 _vert_position;
+                in vec2 _vert_tex_light_coord;
+                in vec4 _vert_color;
+                void _vert_init() {}
+                void main() { _vert_init(); gl_Position = vec4(_vert_position + u_RegionOffset, 1.0); }
+                """;
+        String sildurStyleFrag = """
+                #version 330 core
+                uniform sampler2DShadow shadowtex0;
+                float shadowfilter(sampler2DShadow shadowtexture) {
+                    return shadow2D(shadowtexture, vec3(0.5)).x;
+                }
+                void main() { gl_FragColor = vec4(shadowfilter(shadowtex0)); }
+                """;
+        var sildurPatched = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchShaderSourceMap(
+                "terrain", java.util.Map.of("VERTEX", sildurStyleVert, "FRAGMENT", sildurStyleFrag));
+        assertNotNull(sildurPatched.get("FRAGMENT"));
+        assertEquals(true, sildurPatched.get("FRAGMENT").contains(
+                "seedgen_applyShadowSample(shadow2D(shadowtexture, vec3(0.5)), seedgen_fragSunVis())"));
+
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        String blissComposite1 = """
+                #version 330 core
+                uniform sampler2D depthtex1;
+                uniform sampler2DShadow shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                uniform sampler2DShadow shadow;
+                void main() {
+                    float a = shadow2D(shadowtex0, vec3(0.5)).x;
+                    float b = shadow2D(shadowtex1, vec3(0.5)).x;
+                    float c = shadow2D(shadow, vec3(0.5)).x;
+                    gl_FragColor = vec4(a * b * c);
+                }
+                """;
+        String patchedComp = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite1", blissComposite1);
+        assertEquals(true, patchedComp.contains("seedgen_sampleCompositeSunVisibility()"));
+        assertEquals(true, patchedComp.contains("seedgen_applyShadowSample(shadow2D(shadowtex0, vec3(0.5))"));
+        assertEquals(true, patchedComp.contains("seedgen_applyShadowSample(shadow2D(shadow, vec3(0.5))"));
+    }
+
+}

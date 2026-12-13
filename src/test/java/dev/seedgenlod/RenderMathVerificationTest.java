@@ -1,0 +1,696 @@
+package dev.seedgenlod;
+
+import dev.seedgenlod.render.common.LodViewMath;
+
+import dev.seedgenlod.render.common.DepthRangeMath;
+
+import dev.seedgenlod.render.common.ProjectionMath;
+
+import dev.seedgenlod.bake.BakedCacheStorage;
+import dev.seedgenlod.bake.BakedFingerprint;
+import dev.seedgenlod.bake.BakedTemplate;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BlockShapeKind;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.create.CreateTrackCompat;
+import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
+import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
+import dev.seedgenlod.compat.railways.RailwayCompat;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
+import dev.seedgenlod.lod.LodRegionStorage;
+import dev.seedgenlod.lod.LodSection;
+import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.lod.SvdagBrickPool;
+import dev.seedgenlod.memory.OffHeapSlabArena;
+import dev.seedgenlod.memory.OffHeapTracker;
+import dev.seedgenlod.compat.iris.IrisLodRenderer;
+import dev.seedgenlod.render.common.LodGreedyMesher;
+import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.structure.BoxOctree;
+import dev.seedgenlod.structure.TemplatePoolDeduplicator;
+import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
+import dev.seedgenlod.worldgen.context.ZeroLockPrng;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.BooleanOp;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.fail;
+
+
+final class RenderMathVerificationTest {
+
+    @Test
+    void snappedRingBoxesPartitionSpaceWithoutGapsOrOverlaps() {
+        int[] halfExtents = LodViewMath.computeRingHalfExtents(12);
+        assertEquals(7, halfExtents.length);
+        int[] camPositions = {0, 7, -13, 19, -251, 513};
+        for (int camX : camPositions) {
+            for (int camZ : camPositions) {
+                int[] minX = new int[7], minZ = new int[7], maxX = new int[7], maxZ = new int[7];
+                for (int k = 0; k < 7; k++) {
+                    int step = 16 << (k + 1);
+                    assertEquals(0, halfExtents[k] % step, "Ring " + k + " must align with parent step " + step);
+                    int sx = Math.floorDiv(camX, step) * step;
+                    int sz = Math.floorDiv(camZ, step) * step;
+                    minX[k] = sx - halfExtents[k];
+                    minZ[k] = sz - halfExtents[k];
+                    maxX[k] = sx + halfExtents[k];
+                    maxZ[k] = sz + halfExtents[k];
+                }
+                int[] probeCoords = {
+                        minX[0] - 16, minX[0] - 1, minX[0], minX[0] + 15,
+                        maxX[0] - 16, maxX[0] - 1, maxX[0], maxX[0] + 16,
+                        maxX[1] - 32, maxX[1] - 1, maxX[1], maxX[1] + 32,
+                        maxX[2] - 64, maxX[2] - 1, maxX[2], maxX[2] + 64,
+                        maxX[3] - 128, maxX[3] - 1, maxX[3], maxX[3] + 128,
+                        maxX[4] - 256, maxX[4] - 1, maxX[4], maxX[4] + 256,
+                        maxX[5] - 512, maxX[5] - 1, maxX[5], maxX[5] + 512,
+                        maxX[6] - 1024, maxX[6] - 1, maxX[6], maxX[6] + 1024
+                };
+                for (int wx : probeCoords) {
+                    for (int wz : probeCoords) {
+                        int activeCount = 0;
+                        for (int lod = 0; lod <= LodWorldPyramid.MAX_LOD_LEVEL; lod++) {
+                            int cellSize = 16 << lod;
+                            int ox = Math.floorDiv(wx, cellSize) * cellSize;
+                            int oz = Math.floorDiv(wz, cellSize) * cellSize;
+                            boolean inCurr = lod == 7 || (ox >= minX[lod] && ox < maxX[lod] && oz >= minZ[lod] && oz < maxZ[lod]);
+                            boolean inPrev = lod > 0 && (ox >= minX[lod - 1] && ox < maxX[lod - 1] && oz >= minZ[lod - 1] && oz < maxZ[lod - 1]);
+                            if (inCurr && !inPrev) {
+                                activeCount++;
+                            }
+                        }
+                        assertEquals(1, activeCount, "Expected exactly 1 active LOD at (" + wx + "," + wz + ")");
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void extendProjectionDepthPreservesBobAndShakeTransforms() {
+        float fov = (float) Math.toRadians(80.0);
+        float aspect = 16.0f / 9.0f;
+        Matrix4f bob = new Matrix4f()
+                .translate(0.12f, -0.08f, 0.0f)
+                .rotateZ((float) Math.toRadians(3.5))
+                .rotateX((float) Math.toRadians(4.5));
+
+        Matrix4f vanillaProj = new Matrix4f().setPerspective(fov, aspect, 0.05f, 768.0f).mul(bob);
+        Matrix4f expectedExt = new Matrix4f().setPerspective(fov, aspect, 1.0f, 12288.0f).mul(bob);
+
+        Matrix4f actualExt = new Matrix4f();
+        ProjectionMath.extendProjectionDepth(vanillaProj, 1.0f, 12288.0f, actualExt);
+
+        float[] expArr = new float[16];
+        float[] actArr = new float[16];
+        expectedExt.get(expArr);
+        actualExt.get(actArr);
+        for (int i = 0; i < 16; i++) {
+            assertEquals(expArr[i], actArr[i], 1e-3f, "Matrix entry " + i);
+        }
+
+        // Verify XY NDC matches vanillaProj under bobbing/shake while extending depth beyond vanilla far plane
+        Vector4f testPoint = new Vector4f(18.0f, -6.0f, -120.0f, 1.0f);
+        Vector4f vanClip = new Vector4f(testPoint).mul(vanillaProj);
+        Vector4f extClip = new Vector4f(testPoint).mul(actualExt);
+        assertEquals(vanClip.x / vanClip.w, extClip.x / extClip.w, 1e-5f);
+        assertEquals(vanClip.y / vanClip.w, extClip.y / extClip.w, 1e-5f);
+    }
+
+    @Test
+    void irisDepthReprojectionPreservesMonotonicityAndStaysBelowSky() {
+        float lodNear = 1.0f;
+        float lodFar = 13107.2f;
+        float lodHorizon = 8192.0f;
+        float vanNear = 0.05f;
+        float vanFar = DepthRangeMath.computeExtendedShaderDepthFar(448.0f, (int) lodHorizon, true);
+
+        assertEquals(0.0f, DepthRangeMath.reprojectLodDepthToVanilla(0.0f, lodNear, lodFar, vanNear, vanFar, lodHorizon), 1e-6f);
+        assertEquals(1.0f, DepthRangeMath.reprojectLodDepthToVanilla(1.0f, lodNear, lodFar, vanNear, vanFar, lodHorizon), 1e-6f);
+
+        float[] distances = {64.0f, 112.0f, 350.0f, 640.0f, 1408.0f, 3072.0f, 6656.0f, 8192.0f};
+        float prevReprojected = -1.0f;
+        for (float d : distances) {
+            float lodDepth = (lodFar * (d - lodNear)) / (d * (lodFar - lodNear));
+            float reprojected = DepthRangeMath.reprojectLodDepthToVanilla(lodDepth, lodNear, lodFar, vanNear, vanFar, lodHorizon);
+            assertEquals(true, reprojected > prevReprojected, "Non-monotonic at dist=" + d);
+            assertEquals(true, reprojected > 0.0f && reprojected <= 0.999998f, "Sky collision at dist=" + d);
+            if (d <= 3072.0f) {
+                float exactVanDepth = (vanFar * (d - vanNear)) / (d * (vanFar - vanNear));
+                assertEquals(exactVanDepth, reprojected, 1e-5f, "1:1 exact linear depth at dist=" + d);
+            }
+            if (d <= 1408.0f) {
+                float linRecon = (vanNear * vanFar) / (vanFar - reprojected * (vanFar - vanNear));
+                assertEquals(d, linRecon, 1.0f, "Cloud/fog distance must stay 1:1 at dist=" + d);
+            }
+            prevReprojected = reprojected;
+        }
+
+        // At typical 2048m LOD horizon (vanFar = 4096m), 100% of [0..2048m] stays 1:1 uncompressed.
+        float vanFar2k = DepthRangeMath.computeExtendedShaderDepthFar(448.0f, 2048, true);
+        float d2k = 2048.0f;
+        float lodDepth2k = (4096.0f * (d2k - lodNear)) / (d2k * (4096.0f - lodNear));
+        float repr2k = DepthRangeMath.reprojectLodDepthToVanilla(lodDepth2k, lodNear, 4096.0f, vanNear, vanFar2k, 2048.0f);
+        float recon2k = (vanNear * vanFar2k) / (vanFar2k - repr2k * (vanFar2k - vanNear));
+        assertEquals(d2k, recon2k, 5.0f);
+    }
+
+    @Test
+    void irisCompatDegradesCleanlyWhenIrisAbsent() {
+        assertEquals(false, IrisCompat.isUniversalGbufferSupported());
+        assertEquals(null, IrisCompat.getTerrainCutoutShader());
+        assertEquals(null, IrisCompat.getTerrainTranslucentShader());
+        assertEquals(0, IrisCompat.getIrisDepthTextureId());
+        assertEquals(0, IrisCompat.getIrisNoTranslucentsDepthTextureId());
+        assertEquals(-1, IrisCompat.getWaterBlockEntityId());
+    }
+
+    @Test
+    void irisEffectiveFarExtendsBorderFogToCompressedHorizon() {
+        assertEquals(192, DepthRangeMath.computeEffectiveIrisFarBlocks(192, 8192, false));
+        assertEquals(2048, DepthRangeMath.computeEffectiveIrisFarBlocks(192, 2048, true));
+        assertEquals(6585, DepthRangeMath.computeEffectiveIrisFarBlocks(192, 8192, true));
+        assertEquals(512, DepthRangeMath.computeEffectiveIrisFarBlocks(192, 512, true));
+    }
+
+    @Test
+    void irisExtendedShaderDepthFarKeepsLinearMetersBeforeSkyCap() {
+        assertEquals(448.0f, DepthRangeMath.computeExtendedShaderDepthFar(448.0f, 2048, false));
+        assertEquals(4096.0f, DepthRangeMath.computeExtendedShaderDepthFar(448.0f, 2048, true));
+        assertEquals(12288.0f, DepthRangeMath.computeExtendedShaderDepthFar(448.0f, 8192, true));
+    }
+
+    @Test
+    void irisBufferCapacityDoublesOnOverflowAndRespectsMaxCap() {
+        int initial = IrisLodRenderer.INITIAL_OPAQUE_QUADS;
+        int limit = IrisLodRenderer.MAX_OPAQUE_QUADS_LIMIT;
+        assertEquals(initial, DepthRangeMath.computeNextBufferCapacity(initial, initial - 1, limit));
+        assertEquals(initial, DepthRangeMath.computeNextBufferCapacity(initial, initial, limit));
+        assertEquals(initial * 2, DepthRangeMath.computeNextBufferCapacity(initial, initial + 1L, limit));
+        assertEquals(limit, DepthRangeMath.computeNextBufferCapacity(initial, limit * 2L, limit));
+    }
+
+    @Test
+    void fovRingScalingPreservesMonotonicAlignmentAndZoomsDetail() {
+        assertEquals(1.0f, LodViewMath.computeFovRingScale(1.428148f), 1e-4f);
+        float zoomScale = LodViewMath.computeFovRingScale(4.0f);
+        assertEquals(true, zoomScale > 2.0f && zoomScale <= 2.5f);
+
+        int[] zoomed = LodViewMath.computeRingHalfExtents(12, zoomScale);
+        int[] wide = LodViewMath.computeRingHalfExtents(12, 0.85f);
+        for (int k = 0; k < 7; k++) {
+            int step = 16 << (k + 1);
+            assertEquals(0, zoomed[k] % step, "Zoomed ring " + k + " must align to step " + step);
+            assertEquals(0, wide[k] % step, "Wide ring " + k + " must align to step " + step);
+            if (k > 0) {
+                assertEquals(true, zoomed[k] >= wide[k], "Zoom must keep equal or larger ring detail");
+                assertEquals(true, zoomed[k] > zoomed[k - 1], "Rings must grow strictly monotonically");
+                assertEquals(true, wide[k] > wide[k - 1], "Wide rings must grow strictly monotonically");
+            }
+        }
+    }
+
+    @Test
+    void hiZProjectionRejectsOccludedBehindMountainAndIsConservativeAtEdges() {
+        org.joml.Matrix4f vp = new org.joml.Matrix4f()
+                .perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 1.0f, 4096.0f)
+                .lookAt(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f);
+        net.minecraft.world.phys.Vec3 cam = net.minecraft.world.phys.Vec3.ZERO;
+
+        // Occluder depth at 100m away in [1..4096] projection
+        float dOcc = 100.0f;
+        float hiZAt100m = (4096.0f * (dOcc - 1.0f)) / (dOcc * (4096.0f - 1.0f));
+
+        // Centered box far behind the 100m mountain ([300..316]m deep) -> must be occluded
+        assertEquals(true, LodViewMath.isBoxOccludedByHiZSample(
+                -8.0f, -8.0f, -316.0f, 8.0f, 8.0f, -300.0f, vp, cam, hiZAt100m));
+
+        // Box in front of the 100m mountain ([40..56]m deep) -> must stay visible
+        assertFalse(LodViewMath.isBoxOccludedByHiZSample(
+                -8.0f, -8.0f, -56.0f, 8.0f, 8.0f, -40.0f, vp, cam, hiZAt100m));
+
+        // Box past the left screen edge (half-width at 300m in 16:9 70deg FOV is ~373m) -> conservative visible
+        assertFalse(LodViewMath.isBoxOccludedByHiZSample(
+                -420.0f, -8.0f, -316.0f, -400.0f, 8.0f, -300.0f, vp, cam, hiZAt100m));
+    }
+
+    @Test
+    void ringQueueBoundsFullyCoverRenderRingHalfExtents() {
+        int[] render7 = LodViewMath.computeRingHalfExtents(7);
+        assertEquals(160, render7[0]);
+        int[] renderExtents = LodViewMath.computeRingHalfExtents(12);
+        assertEquals(256, renderExtents[0]);
+        assertEquals(384, renderExtents[1]);
+        assertEquals(768, renderExtents[2]);
+        assertEquals(1280, renderExtents[3]);
+    }
+
+    @Test
+    void snappedRenderRingsAreAlwaysCoveredBySpiralQueueBounds() {
+        for (int vanillaDist : new int[]{6, 10, 12, 16, 24, 32}) {
+            int[] ext = LodViewMath.computeRingHalfExtents(vanillaDist);
+            // Worst-case snapped camera grid (-parentStep+1 .. 0) plus moveDist < 4 chunk drift
+            for (int camChunk = -130; camChunk <= 0; camChunk += 17) {
+                int camBlock = camChunk * 16 + 15;
+                for (int queueCenterOffset : new int[]{-3, 0, 3}) {
+                    int qCenter = camChunk + queueCenterOffset;
+                    for (int k = 0; k < 7; k++) {
+                        int parentStep = 16 << (k + 1);
+                        int snap = Math.floorDiv(camBlock, parentStep) * parentStep;
+                        int ringMinX = snap - ext[k];
+                        int ringMaxX = snap + ext[k];
+                        int innerMinX = k == 0 ? Integer.MAX_VALUE : (Math.floorDiv(camBlock, 16 << k) * (16 << k) - ext[k - 1]);
+                        int innerMaxX = k == 0 ? Integer.MIN_VALUE : (Math.floorDiv(camBlock, 16 << k) * (16 << k) + ext[k - 1]);
+                        int scale = 1 << k;
+                        int minSx = Math.floorDiv(ringMinX, 16 * scale);
+                        int maxSx = Math.floorDiv(ringMaxX - 1, 16 * scale);
+                        int minC = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMinChunks(k);
+                        int maxC = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMaxChunks(k);
+                        for (int sx = minSx; sx <= maxSx; sx++) {
+                            int origX = sx * 16 * scale;
+                            boolean drawnAtK = origX >= ringMinX && origX < ringMaxX
+                                    && (k == 0 || origX < innerMinX || origX >= innerMaxX);
+                            if (!drawnAtK) {
+                                continue;
+                            }
+                            int sectionCenterChunkX = sx * scale + (scale >> 1);
+                            int chunkDist = Math.abs(sectionCenterChunkX - qCenter);
+                            assertEquals(true, chunkDist >= minC && chunkDist <= maxC,
+                                    String.format("Ring %d section sx=%d (origX=%d, chunkDist=%d) falls outside [%d..%d] at VD=%d cam=%d qOff=%d",
+                                            k, sx, origX, chunkDist, minC, maxC, vanillaDist, camChunk, queueCenterOffset));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void adaptiveLodNearPlaneImprovesDepthPrecisionWithoutNearClipping() {
+        assertEquals(1.0f, LodViewMath.computeAdaptiveLodNearPlane(0.0f, 8192.0f), 1e-6f);
+        assertEquals(1.0f, LodViewMath.computeAdaptiveLodNearPlane(32.0f, 8192.0f), 1e-6f);
+        float horizonNear = LodViewMath.computeAdaptiveLodNearPlane(96.0f, 16384.0f);
+        assertEquals(12.0f, horizonNear, 1e-6f, "Cutoff >= 96m on 16km horizon should boost nearPlane 12x safely");
+        assertEquals(true, horizonNear < (96.0f - 16.0f) * 0.5f, "Adaptive nearPlane must never clip inner LOD0 vertices");
+    }
+
+    @Test
+    void unifiedQuadTreeAtomicCutHasFullCoverageAndZeroOverlap() {
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        // Populate full hierarchy under root (7, 0, 0) [0..2048) x [0..2048), leaving ONE LOD0 child (0, 1, 1) not GPU-ready
+        for (int level = 7; level >= 1; level--) {
+            int count = 1 << (7 - level);
+            for (int sz = 0; sz < count; sz++) {
+                for (int sx = 0; sx < count; sx++) {
+                    qt.setColumnGpuReady(level, sx, sz, true);
+                }
+            }
+        }
+        for (int sz = 0; sz < 128; sz++) {
+            for (int sx = 0; sx < 128; sx++) {
+                boolean ready = !(sx == 1 && sz == 1);
+                qt.setColumnGpuReady(0, sx, sz, ready);
+            }
+        }
+
+        qt.evaluateCut(16.0, 16.0, 4096.0f, 0.0f, dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS, null, null);
+        // Because LOD0 (1, 1) is NOT ready, its parent LOD1 (0, 0) must stay drawn and its 3 ready siblings must stay hidden!
+        assertEquals(true, qt.getNode(1, 0, 0).isCutDrawSelf());
+        assertEquals(false, qt.getNode(0, 0, 0).isCutDrawSelf());
+        assertEquals(false, qt.getNode(0, 1, 0).isCutDrawSelf());
+        assertEquals(false, qt.getNode(0, 0, 1).isCutDrawSelf());
+
+        // Now mark the 4th child ready and re-evaluate: LOD1 (0, 0) must flip off and all 4 LOD0 children must draw!
+        qt.setColumnGpuReady(0, 1, 1, true);
+        qt.evaluateCut(16.0, 16.0, 4096.0f, 0.0f, dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS, null, null);
+        assertEquals(false, qt.getNode(1, 0, 0).isCutDrawSelf());
+        assertEquals(true, qt.getNode(0, 0, 0).isCutDrawSelf());
+        assertEquals(true, qt.getNode(0, 1, 0).isCutDrawSelf());
+        assertEquals(true, qt.getNode(0, 0, 1).isCutDrawSelf());
+        assertEquals(true, qt.getNode(0, 1, 1).isCutDrawSelf());
+
+        // Mathematical Partition-of-Unity verification across all 128x128 unit chunk cells of root (7, 0, 0)
+        int[][] coverageCount = new int[128][128];
+        var active = qt.collectActiveCutColumns();
+        for (int i = 0; i < active.size(); i++) {
+            long ck = active.getLong(i);
+            int l = LodWorldPyramid.unpackLevel(ck);
+            int sx = LodWorldPyramid.unpackSx(ck);
+            int sz = LodWorldPyramid.unpackSz(ck);
+            if (sx < 0 || sz < 0) continue;
+            int step = 1 << l;
+            if (sx * step >= 128 || sz * step >= 128) continue;
+            for (int dz = 0; dz < step; dz++) {
+                for (int dx = 0; dx < step; dx++) {
+                    coverageCount[sz * step + dz][sx * step + dx]++;
+                }
+            }
+        }
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) {
+                assertEquals(1, coverageCount[z][x], "Every chunk cell must be covered exactly once at (" + x + "," + z + ")");
+            }
+        }
+    }
+
+    @Test
+    void quadTreeSseHysteresisAndZoomScaleCleanly() {
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        // Set (2, 5, 0) at x=[320..384) and all 4 of its LOD1 children GPU-ready (leaving coarse 3..7 unready so sibling gaps don't hold (2,5,0))
+        qt.setColumnGpuReady(2, 5, 0, true); // x=[320..384)
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                qt.setColumnGpuReady(1, 10 + dx, dz, true);
+            }
+        }
+        // Check SSE zoom responsiveness: effectiveFocal scales proportionally with projM11
+        float normalFocal = dev.seedgenlod.lod.LodQuadTree.computeEffectiveFocal(1.428148f);
+        float zoomFocal = dev.seedgenlod.lod.LodQuadTree.computeEffectiveFocal(5.7f);
+        assertEquals(true, zoomFocal > normalFocal * 3.0f);
+
+        // Node (2, 5, 0) has minX=320, voxel=4. Place camera at x=-380 -> dist=700 -> SSE = 4 * 771.2 / 700 = 4.407
+        // 4.407 lies strictly inside the hysteresis band [MERGE=4.2 .. SPLIT=5.8]!
+        qt.evaluateCut(0.0, 32.0, 4096.0f, 0.0f, normalFocal, null, null); // close -> splits!
+        assertEquals(false, qt.getNode(2, 5, 0).isCutDrawSelf());
+
+        qt.evaluateCut(-380.0, 32.0, 4096.0f, 0.0f, normalFocal, null, null); // pulls into [4.2..5.8] -> stays split!
+        assertEquals(false, qt.getNode(2, 5, 0).isCutDrawSelf(), "Hysteresis must hold split state across [merge..split]");
+
+        qt.evaluateCut(-600.0, 32.0, 4096.0f, 0.0f, normalFocal, null, null); // far -> merges back!
+        assertEquals(true, qt.getNode(2, 5, 0).isCutDrawSelf());
+
+        qt.evaluateCut(-380.0, 32.0, 4096.0f, 0.0f, normalFocal, null, null); // enters [4.2..5.8] from merged -> stays merged!
+        assertEquals(true, qt.getNode(2, 5, 0).isCutDrawSelf(), "Hysteresis must hold merged state across [merge..split]");
+    }
+
+    @Test
+    void stage8AltitudeDegradeReducesFineLodUnderHighCamera() {
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        qt.setColumnGpuReady(3, 0, 0, true);
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                qt.setColumnGpuReady(2, dx, dz, true);
+                qt.setColumnGpuReady(1, dx, dz, true);
+                qt.setColumnGpuReady(0, dx, dz, true);
+            }
+        }
+        float baseFocal = dev.seedgenlod.lod.LodQuadTree.computeEffectiveFocal(1.428148f, 1080);
+
+        // Low altitude directly over (8, 8): dy = 0 -> splits all the way down to LOD0!
+        qt.evaluateCut(8.0, 90.0, 8.0, 4096.0f, 0.0f, baseFocal,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE, null, null, null);
+        assertEquals(true, qt.getNode(0, 0, 0).isCutDrawSelf(), "Low flight must resolve LOD0 below player");
+
+        // High stratosphere flight directly over (8, 8) looking downward: 3D distance + altitude bias merges up to LOD3
+        double altAboveGround = 1036.0;
+        float altFocal = dev.seedgenlod.lod.LodQuadTree.computeAltitudeEffectiveFocal(
+                baseFocal, altAboveGround, -1.0f, 96.0, 0.35);
+        assertEquals(true, altFocal < baseFocal * 0.65f);
+        assertEquals(true, dev.seedgenlod.lod.LodQuadTree.computeMinAltitudeLod(altAboveGround, 96.0) >= 2);
+
+        qt.evaluateCut(8.0, 1100.0, 8.0, 4096.0f, 0.0f, altFocal,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE, null, null, null);
+        assertEquals(false, qt.getNode(0, 0, 0).isCutDrawSelf(), "High altitude must merge fine LOD0 under player");
+        assertEquals(false, qt.getNode(1, 0, 0).isCutDrawSelf(), "High altitude must merge LOD1 under player");
+        assertEquals(true, qt.getNode(3, 0, 0).isCutDrawSelf(), "High altitude should render coarse LOD3 beneath camera");
+    }
+
+    @Test
+    void stage8SpyglassFocusTargetRefinesAndPinsDistantTerrain() {
+        // 1. Global spyglass peripheral focal stays safe (~1150px) while local spyglass focal lifts > 7000px
+        float globalSafeFocal = dev.seedgenlod.lod.LodQuadTree.computeZoomSafeGlobalFocal(14.28148f, 1080, true);
+        float localSpyglassFocal = dev.seedgenlod.lod.LodQuadTree.computeFocusLocalFocal(14.28148f, 1080);
+        assertEquals(true, globalSafeFocal <= 1150.0f + 1e-3f,
+                "Global zoom focal must stay safely bounded when spyglass focus is active");
+        assertEquals(true, localSpyglassFocal > 7000.0f,
+                "Local spyglass focus scale must resolve distant 10x zoom detail cleanly");
+
+        // 2. Raymarch detects distant terrain plateau along gaze, ignores sky, and requires dwell before LOD0 promotion
+        dev.seedgenlod.lod.GazeFocusTracker tracker = new dev.seedgenlod.lod.GazeFocusTracker();
+        dev.seedgenlod.lod.GazeFocusTracker.HeightSampler plateau = (wx, wz) -> 100;
+        double[] skyHit = dev.seedgenlod.lod.GazeFocusTracker.raymarchTerrainPoint(
+                0.0, 120.0, 0.0, 1.0f, 0.5f, 0.0f, 4096.0f, plateau);
+        assertNull(skyHit, "Looking into sky should not produce a terrain focus point");
+
+        var initialSweepFocus = tracker.update(true, true, 14.28148f,
+                0.0, 120.0, 0.0, 1600.0f, -20.0f, 0.0f,
+                4096.0f, 3, plateau, 1000L);
+        assertEquals(true, initialSweepFocus.active());
+        assertEquals(false, initialSweepFocus.allowLod0(), "Sweeping frame must not flood heavy LOD0 immediately");
+        assertEquals(true, Math.abs(initialSweepFocus.x() - 1600.0) < 96.0, "Gaze raymarch must lock onto target distance (~1600m)");
+
+        var settledFocus = tracker.update(true, true, 14.28148f,
+                0.0, 120.0, 0.0, 1600.0f, -20.0f, 0.0f,
+                4096.0f, 3, plateau, 1150L);
+        assertEquals(true, settledFocus.allowLod0(), "Steady aim >= 80ms must unlock localized LOD0 detail");
+
+        // 3. Quadtree keeps distant LOD2 merged at 1600m under normal view & outside focus, then splits ONLY focused spot
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        qt.setColumnGpuReady(2, 25, 0, true); // x=[1600..1664) (inside focus)
+        qt.setColumnGpuReady(2, 25, 8, true); // x=[1600..1664), z=[512..576) (peripheral outside focus)
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                qt.setColumnGpuReady(1, 50 + dx, dz, true);
+                qt.setColumnGpuReady(1, 50 + dx, 16 + dz, true);
+            }
+        }
+        float normalFocal = dev.seedgenlod.lod.LodQuadTree.computeEffectiveFocal(1.428148f, 1080);
+        qt.evaluateCut(0.0, 120.0, 0.0, 4096.0f, 0.0f, normalFocal,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE, null,
+                dev.seedgenlod.lod.LodQuadTree.FocusTarget.INACTIVE, null);
+        assertEquals(true, qt.getNode(2, 25, 0).isCutDrawSelf(), "Distant LOD2 stays merged without zoom");
+
+        qt.evaluateCut(0.0, 120.0, 0.0, 4096.0f, 0.0f, globalSafeFocal,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE, null,
+                settledFocus, null);
+        assertEquals(false, qt.getNode(2, 25, 0).isCutDrawSelf(), "Spyglass focus must split targeted LOD2 into LOD1/0");
+        assertEquals(true, qt.getNode(2, 25, 8).isCutDrawSelf(), "Peripheral LOD2 outside focus radius must stay coarse to prevent lag");
+
+        // 4. Eviction pins scoped distant LOD0 chunk while evicting unpinned far LOD0 chunks
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            dev.seedgenlod.lod.LodQuadTree evictQt = new dev.seedgenlod.lod.LodQuadTree();
+            int[] voxels = new int[LodSection.VOLUME];
+            java.util.Arrays.fill(voxels, 0xFF448833);
+
+            LodSection scopedChild = pyramid.getOrCreateSection(0, 100, 4, 0);
+            scopedChild.fillFromArray(voxels, new long[LodSection.VOLUME]);
+            scopedChild.clearDirtyDisk();
+            scopedChild.clearDirtyMesh();
+            LodSection scopedParent = pyramid.getOrCreateSection(1, 50, 4, 0);
+            scopedParent.fillFromArray(voxels, new long[LodSection.VOLUME]);
+            scopedParent.markColumnRefined(1, 1);
+            scopedParent.clearDirtyDisk();
+            scopedParent.clearDirtyMesh();
+            evictQt.setColumnGpuReady(1, 50, 0, true);
+
+            LodSection farUnpinned = pyramid.getOrCreateSection(0, 0, 4, 100);
+            farUnpinned.fillFromArray(voxels, new long[LodSection.VOLUME]);
+            farUnpinned.clearDirtyDisk();
+            farUnpinned.clearDirtyMesh();
+            LodSection farParent = pyramid.getOrCreateSection(1, 0, 4, 50);
+            farParent.fillFromArray(voxels, new long[LodSection.VOLUME]);
+            farParent.markColumnRefined(1, 1);
+            farParent.clearDirtyDisk();
+            farParent.clearDirtyMesh();
+            evictQt.setColumnGpuReady(1, 0, 50, true);
+
+            var evicted = pyramid.evictDistantFineLods(
+                    0, 0, 30, true, evictQt::isColumnGpuReady,
+                    0.0, 96.0, 100, 0, 4);
+            assertEquals(false, evicted.contains(LodWorldPyramid.packKey(0, 100, 0, 0)),
+                    "Pinned spyglass chunk must NOT be evicted while in focus");
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, 0, 0, 100)),
+                    "Unpinned distant chunk must still be evicted normally");
+        }
+    }
+
+    @Test
+    void stage8SpyglassRefinesWholeMonitorFrustumWithoutOffscreenWaste() {
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        // Node (2, 12, 0) at x=[768..832), z=[0..64) is right in front (+X) inside spyglass monitor cone;
+        // Node (2, -13, 0) at x=[-832..-768) is behind the camera (-X, outside frustum)
+        qt.setColumnGpuReady(2, 12, 0, true);
+        qt.setColumnGpuReady(2, -13, 0, true);
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                qt.setColumnGpuReady(1, 24 + dx, dz, true);
+                qt.setColumnGpuReady(1, -26 + dx, dz, true);
+            }
+        }
+        // Build camera frustum looking +X with 10x spyglass FOV
+        org.joml.Matrix4f proj = new org.joml.Matrix4f().setPerspective((float) Math.toRadians(7.0), 16.0f / 9.0f, 1.0f, 4096.0f);
+        org.joml.Matrix4f view = new org.joml.Matrix4f().setLookAt(0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+        org.joml.Matrix4f vp = new org.joml.Matrix4f(proj).mul(view);
+        org.joml.Vector4f[] planes = new org.joml.Vector4f[]{
+                new org.joml.Vector4f(vp.m03() + vp.m00(), vp.m13() + vp.m10(), vp.m23() + vp.m20(), vp.m33() + vp.m30()),
+                new org.joml.Vector4f(vp.m03() - vp.m00(), vp.m13() - vp.m10(), vp.m23() - vp.m20(), vp.m33() - vp.m30()),
+                new org.joml.Vector4f(vp.m03() + vp.m01(), vp.m13() + vp.m11(), vp.m23() + vp.m21(), vp.m33() + vp.m31()),
+                new org.joml.Vector4f(vp.m03() - vp.m01(), vp.m13() - vp.m11(), vp.m23() - vp.m21(), vp.m33() - vp.m31()),
+                new org.joml.Vector4f(vp.m03() + vp.m02(), vp.m13() + vp.m12(), vp.m23() + vp.m22(), vp.m33() + vp.m32()),
+                new org.joml.Vector4f(vp.m03() - vp.m02(), vp.m13() - vp.m12(), vp.m23() - vp.m22(), vp.m33() - vp.m32())
+        };
+        for (var p : planes) {
+            float l = (float) Math.sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+            if (l > 1e-6f) p.mul(1.0f / l);
+        }
+        // Focus point is on left side of monitor (x=800, z=-40), while (12, 0) covers z=[0..64) across right half of monitor
+        var focus = new dev.seedgenlod.lod.LodQuadTree.FocusTarget(
+                true, 800.0, 64.0, -40.0, 1.0f, 0.0f, 0.0f, 10.0f, 48.0f, true);
+        float safeGlobal = dev.seedgenlod.lod.LodQuadTree.computeZoomSafeGlobalFocal(14.28148f, 1080, true);
+        qt.evaluateCut(0.0, 120.0, 0.0, 4096.0f, 0.0f, safeGlobal,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE, planes, focus, null);
+
+        assertEquals(false, qt.getNode(2, 12, 0).isCutDrawSelf(),
+                "Entire visible monitor frustum under spyglass must refine cleanly beyond crosshair dot");
+        assertEquals(true, qt.getNode(2, -13, 0).isCutDrawSelf(),
+                "Off-screen behind-camera LOD2 must stay coarse without wasting generation");
+    }
+
+    @Test
+    void stage83SpyglassInnerConeAllowsLongRangeLod0WhileOuterFrustumStaysFastLod1() {
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        // Prepare full atomic 2x2 subtrees down from LOD2 -> LOD1 -> LOD0 at center (z=0..64) and outer (z=192..256)
+        qt.setColumnGpuReady(2, 17, 0, true);
+        qt.setColumnGpuReady(2, 17, 3, true);
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                qt.setColumnGpuReady(1, 34 + dx, dz, true);
+                qt.setColumnGpuReady(1, 34 + dx, 6 + dz, true);
+            }
+        }
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                qt.setColumnGpuReady(0, 68 + dx, dz, true);
+                qt.setColumnGpuReady(0, 68 + dx, 12 + dz, true);
+            }
+        }
+
+        // Wider monitor frustum (~28 deg total FOV) covering both z=16 (center) and z=208 (outer ~10.7 deg off-axis)
+        org.joml.Matrix4f proj = new org.joml.Matrix4f().setPerspective((float) Math.toRadians(28.0), 16.0f / 9.0f, 1.0f, 4096.0f);
+        org.joml.Matrix4f view = new org.joml.Matrix4f().setLookAt(0.0f, 64.0f, 16.0f, 1.0f, 64.0f, 16.0f, 0.0f, 1.0f, 0.0f);
+        org.joml.Matrix4f vp = new org.joml.Matrix4f(proj).mul(view);
+        org.joml.Vector4f[] planes = new org.joml.Vector4f[]{
+                new org.joml.Vector4f(vp.m03() + vp.m00(), vp.m13() + vp.m10(), vp.m23() + vp.m20(), vp.m33() + vp.m30()),
+                new org.joml.Vector4f(vp.m03() - vp.m00(), vp.m13() - vp.m10(), vp.m23() - vp.m20(), vp.m33() - vp.m30()),
+                new org.joml.Vector4f(vp.m03() + vp.m01(), vp.m13() + vp.m11(), vp.m23() + vp.m21(), vp.m33() + vp.m31()),
+                new org.joml.Vector4f(vp.m03() - vp.m01(), vp.m13() - vp.m11(), vp.m23() - vp.m21(), vp.m33() - vp.m31()),
+                new org.joml.Vector4f(vp.m03() + vp.m02(), vp.m13() + vp.m12(), vp.m23() + vp.m22(), vp.m33() + vp.m32()),
+                new org.joml.Vector4f(vp.m03() - vp.m02(), vp.m13() - vp.m12(), vp.m23() - vp.m22(), vp.m33() - vp.m32())
+        };
+        for (var p : planes) {
+            float l = (float) Math.sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+            if (l > 1e-6f) p.mul(1.0f / l);
+        }
+
+        var focus = new dev.seedgenlod.lod.LodQuadTree.FocusTarget(
+                true, 1104.0, 64.0, 16.0, 1.0f, 0.0f, 0.0f, 12.0f, 48.0f, true);
+        float safeGlobal = dev.seedgenlod.lod.LodQuadTree.computeZoomSafeGlobalFocal(14.28148f, 1080, true);
+        qt.evaluateCut(0.0, 64.0, 16.0, 4096.0f, 0.0f, safeGlobal,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE, planes, focus, null);
+
+        assertEquals(false, qt.getNode(1, 34, 0).isCutDrawSelf(),
+                "Center inner cone at ~1100m must split past LOD1 down to LOD0");
+        assertEquals(true, qt.getNode(0, 68, 0).isCutDrawSelf(),
+                "Center inner cone LOD0 child must actively draw");
+        assertEquals(true, qt.getNode(1, 34, 6).isCutDrawSelf(),
+                "Outer monitor frustum >900m outside center cone must stay crisp at LOD1 without slow LOD0 flood");
+        assertEquals(false, qt.getNode(0, 68, 12).isCutDrawSelf(),
+                "Outer monitor frustum >900m must NOT trigger LOD0 draws");
+
+        dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 128);
+        queue.setSpyglassPriorityMode(true);
+        long demandNode = LodWorldPyramid.packKey(0, 68, 0, 1);
+        queue.enqueueDemandPriority(demandNode);
+        long[] batch = new long[8];
+        int count = queue.pollBatch(batch, batch.length);
+        assertEquals(1, count, "Active spyglass demand must not dilute worker slots with background spiral work");
+        assertEquals(demandNode, batch[0]);
+    }
+
+    @Test
+    void spyglassUndergroundAimAndLod1CutProtection() {
+        dev.seedgenlod.lod.GazeFocusTracker tracker = new dev.seedgenlod.lod.GazeFocusTracker();
+        dev.seedgenlod.lod.LodQuadTree.FocusTarget target = tracker.update(
+                true, true, 12.0f,
+                8.0, -20.0, 8.0,
+                0.0f, 0.6f, 1.0f,
+                1024.0f, 3,
+                (wx, wz) -> 90,
+                10_000L, true
+        );
+        assertEquals(true, target.active(), "Underground spyglass looking up at cave roof must retain active FocusTarget");
+        assertEquals(true, target.y() > -20.0, "Underground FocusTarget Y must aim along look ray");
+
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        for (int level = 7; level >= 1; level--) {
+            int count = 1 << (7 - level);
+            for (int sz = 0; sz < count; sz++) {
+                for (int sx = 0; sx < count; sx++) {
+                    qt.setColumnGpuReady(level, sx, sz, true);
+                }
+            }
+        }
+        qt.setColumnGpuReady(0, 20, 0, true);
+        qt.setColumnGpuReady(0, 21, 0, true);
+        qt.setColumnGpuReady(0, 20, 1, true);
+        qt.setColumnGpuReady(0, 21, 1, true);
+
+        qt.evaluateCut(
+                8.0, -20.0, 8.0, 1024.0f, 64.0f, 960.0f,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE,
+                null, target, 208.0f, null
+        );
+        var lod1Node = qt.getNode(1, 10, 0);
+        var lod0Child = qt.getNode(0, 20, 0);
+        assertNotNull(lod1Node);
+        assertNotNull(lod0Child);
+        assertEquals(true, lod1Node.isCutDrawSelf(),
+                "Distant cave LOD1 must remain drawn under spyglass when LOD0 is restricted to 14-chunk radius");
+        assertEquals(false, lod0Child.isCutDrawSelf(),
+                "Distant LOD0 beyond 208m underground limit must stay suppressed");
+    }
+
+}
