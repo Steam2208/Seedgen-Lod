@@ -54,6 +54,8 @@ final class DhShaderBridge {
     private static Object dhTerrainFramebuffer;
     @Nullable
     private static Object dhWaterFramebuffer;
+    private static final java.util.concurrent.atomic.AtomicBoolean loggedOpaqueOnce =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private DhShaderBridge() {
     }
@@ -294,6 +296,12 @@ final class DhShaderBridge {
             GL30C.glBindVertexArray(vaoId);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
+            if (loggedOpaqueOnce.compareAndSet(false, true)) {
+                SeedgenLodMod.LOGGER.info(
+                        "Iris DH opaque pass active ({}x{}, fboStatus={}, near={}, far={}, vanillaDepthTex={})",
+                        width, height, status, dhNearPlane, dhFarPlane, vanillaDepthTex
+                );
+            }
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             GL30C.glBindVertexArray(0);
             SeedgenDhShaderProgram.unbind();
@@ -358,6 +366,12 @@ final class DhShaderBridge {
             GL30C.glBindVertexArray(vaoId);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
+            if (loggedOpaqueOnce.compareAndSet(false, true)) {
+                SeedgenLodMod.LOGGER.info(
+                        "Iris DH opaque pass active ({}x{}, fboStatus={}, near={}, far={}, vanillaDepthTex={})",
+                        width, height, status, dhNearPlane, dhFarPlane, vanillaDepthTex
+                );
+            }
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             GL30C.glBindVertexArray(0);
             SeedgenDhShaderProgram.unbind();
@@ -382,6 +396,7 @@ final class DhShaderBridge {
         }
         // Iris RenderTargets/ShadowRenderTargets own createDHFramebuffer instances in ownedFramebuffers
         // and destroy them during IrisRenderingPipeline.destroy(); releasing early causes double-destroy crashes.
+        loggedOpaqueOnce.set(false);
         dhTerrainFramebuffer = null;
         dhWaterFramebuffer = null;
         DhDepthMaskPass.destroyAll();

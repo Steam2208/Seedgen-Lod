@@ -38,6 +38,8 @@ final class DhShadowBridge {
     private static int lastOriginY = 0;
     private static int lastOriginZ = 0;
     private static boolean hasShadowGeometry = false;
+    private static final java.util.concurrent.atomic.AtomicBoolean loggedShadowOnce =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private DhShadowBridge() {
     }
@@ -81,6 +83,7 @@ final class DhShadowBridge {
 
     static void clear() {
         hasShadowGeometry = false;
+        loggedShadowOnce.set(false);
         lastOpaqueVao = 0;
         lastDrawSsbo = 0;
         pendingShadowPipeline = null;
@@ -214,6 +217,12 @@ final class DhShadowBridge {
             GL30C.glBindVertexArray(vaoId);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdOffset);
+            if (loggedShadowOnce.compareAndSet(false, true)) {
+                SeedgenLodMod.LOGGER.info(
+                        "Iris near-LOD shadow pass active (fboStatus={}, origin=({}, {}, {}))",
+                        status, originX, originY, originZ
+                );
+            }
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             SeedgenDhShaderProgram.unbind();
         } catch (Throwable t) {
