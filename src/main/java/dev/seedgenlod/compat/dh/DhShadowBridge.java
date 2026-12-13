@@ -1,6 +1,8 @@
 package dev.seedgenlod.compat.dh;
 
+import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.compat.iris.IrisCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4fc;
@@ -14,8 +16,8 @@ import javax.annotation.Nullable;
 import java.lang.invoke.MethodHandle;
 
 /**
- * Manages Iris {@code dh_shadow} compilation, shadow framebuffer lifecycle,
- * and shadow-pass draw calls for DH compat LODs.
+ * Manages Iris {@code dh_shadow} (or adapted {@code shadow_solid}/{@code shadow} fallback) compilation,
+ * shadow framebuffer lifecycle, and shadow-pass draw calls into {@code shadowtex0}/{@code shadowtex1}.
  */
 final class DhShadowBridge {
     @Nullable
@@ -25,7 +27,8 @@ final class DhShadowBridge {
     @Nullable
     private static Object pendingShadowPipeline;
     @Nullable
-    private static Object pendingShadowSource;
+    private static Object pendingNativeDhShadowSource;
+    private static boolean pendingShadowRegistered = false;
     private static boolean shadowInitAttempted = false;
 
     private static int lastOpaqueVao = 0;
@@ -39,20 +42,31 @@ final class DhShadowBridge {
     private DhShadowBridge() {
     }
 
+    static boolean isFeatureEnabled() {
+        return !DhMacros.isDhModLoaded()
+                && Config.SPEC.isLoaded()
+                && Config.SEEDGEN_ENABLED.get()
+                && Config.NEAR_LOD_SHADOWS.get()
+                && IrisCompat.areShadersConfiguredAndPresent();
+    }
+
     static boolean hasShadowProgram() {
-        return DhShaderBridge.isActive() && ((shadowProgram != null && dhShadowFramebuffer != null)
-                || (!shadowInitAttempted && pendingShadowPipeline != null && pendingShadowSource != null));
+        return isFeatureEnabled() && ((shadowProgram != null && dhShadowFramebuffer != null)
+                || (!shadowInitAttempted && pendingShadowRegistered && pendingShadowPipeline != null));
     }
 
     static boolean isShadowProgramReady() {
         return shadowProgram != null;
     }
 
-    static synchronized void schedulePendingShadow(Object pipeline, Object source) {
+    static synchronized void schedulePendingShadow(Object pipeline, @Nullable Object nativeDhShadowSource) {
         pendingShadowPipeline = pipeline;
-        pendingShadowSource = source;
+        pendingNativeDhShadowSource = nativeDhShadowSource;
+        pendingShadowRegistered = true;
         shadowInitAttempted = false;
-        ensureShadowProgramInitialized();
+        if (isFeatureEnabled()) {
+            ensureShadowProgramInitialized();
+        }
     }
 
     static void recordOpaqueGeometry(int originX, int originY, int originZ, int vaoId, int drawSsbo, long cmdOffset) {
@@ -70,7 +84,8 @@ final class DhShadowBridge {
         lastOpaqueVao = 0;
         lastDrawSsbo = 0;
         pendingShadowPipeline = null;
-        pendingShadowSource = null;
+        pendingNativeDhShadowSource = null;
+        pendingShadowRegistered = false;
         shadowInitAttempted = false;
         if (shadowProgram != null) {
             shadowProgram.destroy();
@@ -84,7 +99,7 @@ final class DhShadowBridge {
         if (shadowProgram != null && dhShadowFramebuffer != null) {
             return;
         }
-        if (shadowInitAttempted || pendingShadowPipeline == null || pendingShadowSource == null
+        if (shadowInitAttempted || !pendingShadowRegistered || pendingShadowPipeline == null
                 || !DhShaderBridge.ensureReflection()) {
             return;
         }
@@ -98,18 +113,33 @@ final class DhShadowBridge {
                 return;
             }
             shadowInitAttempted = true;
+            Object fbSourceToken = pendingNativeDhShadowSource;
+            boolean usedFallback = false;
             if (shadowProgram == null) {
-                shadowProgram = SeedgenDhShaderProgram.compile(pendingShadowPipeline, pendingShadowSource, true, false);
+                if (pendingNativeDhShadowSource != null) {
+                    shadowProgram = SeedgenDhShaderProgram.compile(
+                            pendingShadowPipeline, pendingNativeDhShadowSource, true, false);
+                }
+                if (shadowProgram == null) {
+                    SeedgenDhShadowSourceAdapter.AdaptedShadowSource adapted =
+                            SeedgenDhShadowSourceAdapter.resolveFallbackShadowSource(pendingShadowPipeline);
+                    if (adapted != null) {
+                        shadowProgram = SeedgenDhShaderProgram.compileAdaptedShadow(pendingShadowPipeline, adapted);
+                        fbSourceToken = adapted.baseProgramSource();
+                        usedFallback = true;
+                    }
+                }
             }
-            if (shadowProgram != null && dhShadowFramebuffer == null) {
-                dhShadowFramebuffer = createShadowFb.invoke(pendingShadowPipeline, pendingShadowSource);
+            if (shadowProgram != null && dhShadowFramebuffer == null && fbSourceToken != null) {
+                dhShadowFramebuffer = createShadowFb.invoke(pendingShadowPipeline, fbSourceToken);
             }
             if (shadowProgram != null && dhShadowFramebuffer != null) {
-                SeedgenLodMod.LOGGER.info("Iris DH shadow bridge initialized lazily (shadow=true)");
+                SeedgenLodMod.LOGGER.info("Iris near-LOD shadow bridge initialized (mode={})",
+                        usedFallback ? "adapted_shadow" : "native_dh_shadow");
             }
         } catch (Throwable t) {
             shadowInitAttempted = true;
-            SeedgenLodMod.LOGGER.warn("Failed lazy initialization of Iris DH shadow program", t);
+            SeedgenLodMod.LOGGER.warn("Failed lazy initialization of Iris near-LOD shadow program", t);
         }
     }
 
@@ -136,7 +166,7 @@ final class DhShadowBridge {
             int drawSsbo,
             long cmdOffset
     ) {
-        if (!DhShaderBridge.isActive() || shadowProjection == null || shadowModelView == null
+        if (!isFeatureEnabled() || shadowProjection == null || shadowModelView == null
                 || vaoId == 0 || drawSsbo == 0) {
             return;
         }
@@ -152,17 +182,26 @@ final class DhShadowBridge {
         int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         int prevProg = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
+        boolean prevBlend = GL11C.glIsEnabled(GL11C.GL_BLEND);
+        boolean prevPolyOffset = GL11C.glIsEnabled(GL11C.GL_POLYGON_OFFSET_FILL);
+        float prevPolyFactor = GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_FACTOR);
+        float prevPolyUnits = GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_UNITS);
         try {
             glFbBind.invoke(dhShadowFramebuffer);
             int status = (Integer) glFbStatus.invoke(dhShadowFramebuffer);
             if (status != GL30C.GL_FRAMEBUFFER_COMPLETE) {
                 return;
             }
+            GL11C.glDisable(GL11C.GL_BLEND);
+            GL11C.glColorMask(true, true, true, true);
             GL11C.glEnable(GL11C.GL_DEPTH_TEST);
             GL11C.glDepthFunc(GL11C.GL_LEQUAL);
             GL11C.glDepthMask(true);
             GL11C.glEnable(GL11C.GL_CULL_FACE);
             GL11C.glCullFace(GL11C.GL_BACK);
+            // Slight positive bias suppresses border self-shadow acne where coarse LODs meet vanilla blocks
+            GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
+            GL11C.glPolygonOffset(1.0f, 1.0f);
 
             Minecraft mc = Minecraft.getInstance();
             int minY = mc.level != null ? mc.level.getMinBuildHeight() : -64;
@@ -177,8 +216,15 @@ final class DhShadowBridge {
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             SeedgenDhShaderProgram.unbind();
         } catch (Throwable t) {
-            SeedgenLodMod.LOGGER.warn("Error rendering Iris DH shadow pass", t);
+            SeedgenLodMod.LOGGER.warn("Error rendering Iris near-LOD shadow pass", t);
         } finally {
+            GL11C.glPolygonOffset(prevPolyFactor, prevPolyUnits);
+            if (!prevPolyOffset) {
+                GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+            }
+            if (prevBlend) {
+                GL11C.glEnable(GL11C.GL_BLEND);
+            }
             GL30C.glBindVertexArray(prevVao);
             GL20C.glUseProgram(prevProg);
             GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);

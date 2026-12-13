@@ -202,7 +202,10 @@ final class DhShaderBridge {
 
             if (terrainOpt.isEmpty() && waterOpt.isEmpty()) {
                 lastPackIncompatible = true;
-                SeedgenLodMod.LOGGER.info("Active shaderpack defines no DH shaders; using Universal G-buffer LOD fallback");
+                if (hasShadowPass) {
+                    DhShadowBridge.schedulePendingShadow(pipeline, shadowOpt.orElse(null));
+                }
+                SeedgenLodMod.LOGGER.info("Active shaderpack defines no DH shaders; using Universal G-buffer LOD fallback (nearShadowPass={})", hasShadowPass);
                 return;
             }
 
@@ -221,8 +224,8 @@ final class DhShaderBridge {
                     dhWaterFramebuffer = createDhFbHandle.invoke(pipeline, src, true);
                 }
             }
-            if (hasShadowPass && shadowOpt.isPresent()) {
-                DhShadowBridge.schedulePendingShadow(pipeline, shadowOpt.get());
+            if (hasShadowPass) {
+                DhShadowBridge.schedulePendingShadow(pipeline, shadowOpt.orElse(null));
             }
 
             if (solidProgram == null || dhTerrainFramebuffer == null) {
