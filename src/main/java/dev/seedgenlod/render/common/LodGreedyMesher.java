@@ -41,6 +41,7 @@ public final class LodGreedyMesher {
         final byte[] blockLight = new byte[LodSection.VOLUME];
         final byte[] skyLight = new byte[LodSection.VOLUME];
         final short[] bfsQueue = new short[LodSection.VOLUME];
+        final boolean[] bfsInQueue = new boolean[LodSection.VOLUME];
         final QuadOut out = new QuadOut();
         final ModelQuadOut modelOut = new ModelQuadOut();
 
@@ -185,7 +186,7 @@ public final class LodGreedyMesher {
         if (hasEmissive || hasAnyNeighborEmissive(neighborPlanes) || neighborBlockLightPlanes != null) {
             computeSectionBlockLight(
                     lodLevel, secColors, neighborPlanes, neighborBlockLightPlanes,
-                    scratch.blockLight, scratch.bfsQueue, !hasBakedBlockLight);
+                    scratch.blockLight, scratch.bfsQueue, scratch.bfsInQueue, !hasBakedBlockLight);
             sectionBlockLight = scratch.blockLight;
         }
 
@@ -663,19 +664,26 @@ public final class LodGreedyMesher {
             @Nullable byte[][] neighborBlockLightPlanes,
             byte[] blockLight,
             short[] queue,
+            boolean[] inQueue,
             boolean clearFirst
     ) {
         if (clearFirst) {
             Arrays.fill(blockLight, (byte) 0);
         }
+        Arrays.fill(inQueue, false);
         int head = 0;
         int tail = 0;
+        int queuedCount = 0;
+        final int mask = LodSection.VOLUME - 1;
         int step = Math.min(8, 1 << Math.min(3, lodLevel));
 
         if (!clearFirst) {
             for (int i = 0; i < LodSection.VOLUME; i++) {
                 if ((blockLight[i] & 0xFF) > step && !isLightBlockingCube(secColors[i])) {
-                    queue[tail++] = (short) i;
+                    inQueue[i] = true;
+                    queue[tail] = (short) i;
+                    tail = (tail + 1) & mask;
+                    queuedCount++;
                 }
             }
         }
@@ -685,7 +693,12 @@ public final class LodGreedyMesher {
             if (c != 0 && c != LodSection.SOLID_INTERIOR_SENTINEL && LodSection.isEmissiveTag((c >>> 24) & 0xFF)) {
                 if ((blockLight[i] & 0xFF) < 15) {
                     blockLight[i] = 15;
-                    queue[tail++] = (short) i;
+                    if (!inQueue[i]) {
+                        inQueue[i] = true;
+                        queue[tail] = (short) i;
+                        tail = (tail + 1) & mask;
+                        queuedCount++;
+                    }
                 }
             }
         }
@@ -711,7 +724,12 @@ public final class LodGreedyMesher {
                         int idx = LodSection.index(x, y, z);
                         if (!isLightBlockingCube(secColors[idx]) && (blockLight[idx] & 0xFF) < boundaryLight) {
                             blockLight[idx] = (byte) boundaryLight;
-                            queue[tail++] = (short) idx;
+                            if (!inQueue[idx]) {
+                                inQueue[idx] = true;
+                                queue[tail] = (short) idx;
+                                tail = (tail + 1) & mask;
+                                queuedCount++;
+                            }
                         }
                     }
                 }
@@ -738,15 +756,23 @@ public final class LodGreedyMesher {
                         int idx = LodSection.index(x, y, z);
                         if (!isLightBlockingCube(secColors[idx]) && (blockLight[idx] & 0xFF) < boundaryLight) {
                             blockLight[idx] = (byte) boundaryLight;
-                            queue[tail++] = (short) idx;
+                            if (!inQueue[idx]) {
+                                inQueue[idx] = true;
+                                queue[tail] = (short) idx;
+                                tail = (tail + 1) & mask;
+                                queuedCount++;
+                            }
                         }
                     }
                 }
             }
         }
 
-        while (head < tail) {
-            int idx = queue[head++] & 0xFFFF;
+        while (queuedCount > 0) {
+            int idx = queue[head] & 0xFFFF;
+            head = (head + 1) & mask;
+            queuedCount--;
+            inQueue[idx] = false;
             int cur = blockLight[idx] & 0xFF;
             if (cur <= step) {
                 continue;
@@ -760,42 +786,72 @@ public final class LodGreedyMesher {
                 int ni = idx + 1;
                 if ((blockLight[ni] & 0xFF) < nextL && !isLightBlockingCube(secColors[ni])) {
                     blockLight[ni] = (byte) nextL;
-                    queue[tail++] = (short) ni;
+                    if (!inQueue[ni]) {
+                        inQueue[ni] = true;
+                        queue[tail] = (short) ni;
+                        tail = (tail + 1) & mask;
+                        queuedCount++;
+                    }
                 }
             }
             if (x - 1 >= 0) {
                 int ni = idx - 1;
                 if ((blockLight[ni] & 0xFF) < nextL && !isLightBlockingCube(secColors[ni])) {
                     blockLight[ni] = (byte) nextL;
-                    queue[tail++] = (short) ni;
+                    if (!inQueue[ni]) {
+                        inQueue[ni] = true;
+                        queue[tail] = (short) ni;
+                        tail = (tail + 1) & mask;
+                        queuedCount++;
+                    }
                 }
             }
             if (z + 1 < SIZE) {
                 int ni = idx + 16;
                 if ((blockLight[ni] & 0xFF) < nextL && !isLightBlockingCube(secColors[ni])) {
                     blockLight[ni] = (byte) nextL;
-                    queue[tail++] = (short) ni;
+                    if (!inQueue[ni]) {
+                        inQueue[ni] = true;
+                        queue[tail] = (short) ni;
+                        tail = (tail + 1) & mask;
+                        queuedCount++;
+                    }
                 }
             }
             if (z - 1 >= 0) {
                 int ni = idx - 16;
                 if ((blockLight[ni] & 0xFF) < nextL && !isLightBlockingCube(secColors[ni])) {
                     blockLight[ni] = (byte) nextL;
-                    queue[tail++] = (short) ni;
+                    if (!inQueue[ni]) {
+                        inQueue[ni] = true;
+                        queue[tail] = (short) ni;
+                        tail = (tail + 1) & mask;
+                        queuedCount++;
+                    }
                 }
             }
             if (y + 1 < SIZE) {
                 int ni = idx + 256;
                 if ((blockLight[ni] & 0xFF) < nextL && !isLightBlockingCube(secColors[ni])) {
                     blockLight[ni] = (byte) nextL;
-                    queue[tail++] = (short) ni;
+                    if (!inQueue[ni]) {
+                        inQueue[ni] = true;
+                        queue[tail] = (short) ni;
+                        tail = (tail + 1) & mask;
+                        queuedCount++;
+                    }
                 }
             }
             if (y - 1 >= 0) {
                 int ni = idx - 256;
                 if ((blockLight[ni] & 0xFF) < nextL && !isLightBlockingCube(secColors[ni])) {
                     blockLight[ni] = (byte) nextL;
-                    queue[tail++] = (short) ni;
+                    if (!inQueue[ni]) {
+                        inQueue[ni] = true;
+                        queue[tail] = (short) ni;
+                        tail = (tail + 1) & mask;
+                        queuedCount++;
+                    }
                 }
             }
         }
