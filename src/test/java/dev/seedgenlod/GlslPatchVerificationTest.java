@@ -101,6 +101,10 @@ final class GlslPatchVerificationTest {
             assertEquals(true, compSrc.contains("s < 96"));
             assertEquals(true, cullSrc.contains("u_HiZRenderScale") && cullSrc.contains("u_VanillaLoadedMask"));
             assertEquals(true, irisSrc.contains("vec3(0.42, 0.49, 0.63)") && irisSrc.contains("u_VanillaLoadedMask"));
+            assertEquals(false, cullSrc.contains("isVanillaChunkLoaded("),
+                    "Model culling must follow covered vanilla chunks rather than unmeshed loaded border chunks");
+            assertEquals(false, irisSrc.contains("isVanillaChunkLoaded("),
+                    "Iris LOD0 foliage/models must match covered vanilla terrain chunks");
         }
 
         // Verify Sodium G-buffer vertex shader injection runs before deferred/TAAU and is idempotent

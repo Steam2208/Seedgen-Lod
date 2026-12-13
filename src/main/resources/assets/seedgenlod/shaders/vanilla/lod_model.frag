@@ -18,24 +18,24 @@ uniform int u_HasLightMap;
 uniform float u_SkyBrightness;
 uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
-uniform uint u_VanillaLoadedMask[128];
+uniform uint u_VanillaChunkMask[128];
 
 out vec4 fragColor;
 
-bool isVanillaChunkLoaded(int cx, int cz) {
+bool isVanillaChunkCovered(int cx, int cz) {
     int dx = cx - u_VanillaMaskOrigin.x;
     int dz = cz - u_VanillaMaskOrigin.y;
     if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
         return false;
     }
     uint bitIdx = uint((dz << 6) | dx);
-    return (u_VanillaLoadedMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
+    return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
 }
 
 void main() {
     if (u_VanillaMaskEnabled != 0) {
         ivec2 cXZ = ivec2(floor(v_WorldPos.xz)) >> 4;
-        if (isVanillaChunkLoaded(cXZ.x, cXZ.y)) {
+        if (isVanillaChunkCovered(cXZ.x, cXZ.y)) {
             discard;
         }
     }

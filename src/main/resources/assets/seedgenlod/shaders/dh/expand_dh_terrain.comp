@@ -92,16 +92,6 @@ bool isVanillaChunkCovered(int cx, int cz) {
     return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
 }
 
-bool isVanillaChunkLoaded(int cx, int cz) {
-    int dx = cx - u_VanillaMaskOrigin.x;
-    int dz = cz - u_VanillaMaskOrigin.y;
-    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
-        return false;
-    }
-    uint bitIdx = uint((dz << 6) | dx);
-    return (u_VanillaLoadedMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
-}
-
 bool isCoarseQuadCoveredByVanilla(ivec3 secOriginI, int scaleXZ, uint face, int iqx, int iqz, int iw, int ih) {
     if (u_VanillaMaskEnabled == 0 || scaleXZ <= 1) {
         return false;
@@ -345,7 +335,7 @@ void main() {
         }
         uint shape = (word0 >> 26u) & 0x3u;
         if (isLod0 && u_VanillaMaskEnabled != 0 && (face >= 6u || shape != 0u)
-                && isVanillaChunkLoaded(sec.originAndScale.x >> 4, sec.originAndScale.z >> 4)) {
+                && isVanillaChunkCovered(sec.originAndScale.x >> 4, sec.originAndScale.z >> 4)) {
             continue;
         }
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);

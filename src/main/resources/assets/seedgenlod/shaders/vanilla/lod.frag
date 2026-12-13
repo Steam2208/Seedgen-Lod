@@ -95,21 +95,10 @@ bool isVanillaChunkCovered(int cx, int cz) {
     return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
 }
 
-bool isVanillaChunkLoaded(int cx, int cz) {
-    int dx = cx - u_VanillaMaskOrigin.x;
-    int dz = cz - u_VanillaMaskOrigin.y;
-    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
-        return false;
-    }
-    uint bitIdx = uint((dz << 6) | dx);
-    return (u_VanillaLoadedMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
-}
-
 void main() {
     if (u_VanillaMaskEnabled != 0) {
         ivec2 cXZ = ivec2(floor(v_WorldPos.xz)) >> 4;
-        if ((v_LodLevel >= 0.5 && isVanillaChunkCovered(cXZ.x, cXZ.y))
-                || (v_CrispTex != 0u && isVanillaChunkLoaded(cXZ.x, cXZ.y))) {
+        if ((v_LodLevel >= 0.5 || v_CrispTex != 0u) && isVanillaChunkCovered(cXZ.x, cXZ.y)) {
             discard;
         }
     }
