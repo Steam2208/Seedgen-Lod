@@ -140,17 +140,17 @@ public final class BlockVisualResolver {
         if (state.is(BlockTags.LEAVES)) {
             // Untinted pink/blossom leaves must stay white-multiplied so their texture stays pink/white
             if (state.is(Blocks.CHERRY_LEAVES) || state.is(Blocks.AZALEA_LEAVES) || state.is(Blocks.FLOWERING_AZALEA_LEAVES)) {
-                return 0xFFFFFFFF;
+                return (shapeTag << 24) | 0x00FFFFFF;
             }
             if (state.is(Blocks.SPRUCE_LEAVES)) {
-                return 0xFF619961;
+                return (shapeTag << 24) | 0x00619961;
             }
             if (state.is(Blocks.BIRCH_LEAVES)) {
-                return 0xFF80A755;
+                return (shapeTag << 24) | 0x0080A755;
             }
             if (biome != null) {
                 int foliage = biome.getFoliageColor();
-                return 0xFF000000 | (foliage & 0x00FFFFFF);
+                return (shapeTag << 24) | (foliage & 0x00FFFFFF);
             }
         }
 
@@ -173,7 +173,7 @@ public final class BlockVisualResolver {
     private static int resolveShapeTag(BlockState state) {
         return switch (BlockPalette.classifyShape(state)) {
             case AIR -> 0;
-            case FULL_CUBE -> LodSection.TAG_OPAQUE;
+            case FULL_CUBE -> state.is(BlockTags.LEAVES) ? LodSection.TAG_FOLIAGE_OPAQUE : LodSection.TAG_OPAQUE;
             case CROSS_MODEL -> LodSection.TAG_CROSS;
             case PARTIAL_BOX -> {
                 if (state.is(Blocks.SNOW)) {

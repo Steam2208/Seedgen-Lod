@@ -304,7 +304,7 @@ public final class ClientVisualBake {
                         float maxY = (paletteId * 6 + 4 < resolvedBounds6.length) ? resolvedBounds6[paletteId * 6 + 4] : 0.125f;
                         yield maxY <= 0.25f ? LodSection.TAG_THIN : LodSection.TAG_SLAB;
                     }
-                    case FULL_CUBE -> LodSection.TAG_OPAQUE;
+                    case FULL_CUBE -> state.is(BlockTags.LEAVES) ? LodSection.TAG_FOLIAGE_OPAQUE : LodSection.TAG_OPAQUE;
                     case AIR -> 0;
                 };
                 if (shapeTag == 0) {
