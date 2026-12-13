@@ -8,8 +8,10 @@ import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
 import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import dev.seedgenlod.worldgen.terrain.SeedTerrainGenerator;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
@@ -373,10 +375,14 @@ final class LodColumnIngestor {
                     sec.fillFromArrayDeferred(secData.colors(), secData.uvs(), secData.subBoxes(), secData.blockIds(), true);
                     sec.collapseInterior();
                     sec.setBlockLightGrid(secData.blockLights());
+                    sec.setSkyLightGrid(secData.skyLights());
                     sec.setOriginFlags(LodSection.ORIGIN_SEEDGEN);
                     changed = true;
                 } else {
                     changed = sec.fillCoarseColumns(secData.colors(), secData.uvs());
+                    if (secData.skyLights() != null && sec.getRefinedColCount() == 0) {
+                        sec.setSkyLightGrid(secData.skyLights());
+                    }
                 }
             }
             if (changed) {
@@ -515,6 +521,9 @@ final class LodColumnIngestor {
                 }
             }
             if (changed) {
+                if (lod0.hasSkyLights()) {
+                    recomputeSectionColumnSkyLight(chunkX, chunkZ);
+                }
                 pyramid.markSectionMeshDirty(key0);
                 pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
                 if (!Config.FAST_SURFACE_MODE.get()) {
@@ -578,10 +587,31 @@ final class LodColumnIngestor {
             @Nullable int[] blockIds,
             @Nullable byte[] blockLights
     ) {
+        return applyPopulatedSectionOnIngest(
+                key0, chunkX, sy, chunkZ, lod0ColKey, fromRealClientChunk,
+                colors, uvs, subBoxes, blockIds, blockLights, null
+        );
+    }
+
+    boolean applyPopulatedSectionOnIngest(
+            long key0,
+            int chunkX,
+            int sy,
+            int chunkZ,
+            long lod0ColKey,
+            boolean fromRealClientChunk,
+            int[] colors,
+            long[] uvs,
+            @Nullable int[] subBoxes,
+            @Nullable int[] blockIds,
+            @Nullable byte[] blockLights,
+            @Nullable byte[] skyLights
+    ) {
         LodSection existing = pyramid.getInternalSection(key0);
         if (fromRealClientChunk && existing != null
                 && existing.matchesVoxels(colors, uvs, subBoxes, blockIds)
-                && existing.matchesBlockLights(blockLights)) {
+                && existing.matchesBlockLights(blockLights)
+                && existing.matchesSkyLightGrid(skyLights)) {
             return false;
         }
         LodSection lod0 = existing != null ? existing
@@ -589,6 +619,7 @@ final class LodColumnIngestor {
         synchronized (lod0) {
             lod0.fillFromArray(colors, uvs, subBoxes, blockIds);
             lod0.setBlockLightGrid(blockLights);
+            lod0.setSkyLightGrid(skyLights);
             if (fromRealClientChunk) {
                 lod0.setOriginFlags(LodSection.ORIGIN_AUTHORED);
                 lod0.incrementRevision();
@@ -598,6 +629,45 @@ final class LodColumnIngestor {
         }
         markChangedAndPropagate(key0, chunkX, sy, chunkZ, lod0ColKey, fromRealClientChunk, lod0);
         return true;
+    }
+
+    private void recomputeSectionColumnSkyLight(int chunkX, int chunkZ) {
+        Long bounds = pyramid.getColumnSyBounds(0, chunkX, chunkZ);
+        if (bounds == null) {
+            return;
+        }
+        int minSy = LodWorldPyramid.unpackMinSy(bounds);
+        int maxSy = LodWorldPyramid.unpackMaxSy(bounds);
+        Int2ObjectOpenHashMap<int[]> colorSections = new Int2ObjectOpenHashMap<>(Math.max(4, maxSy - minSy + 1));
+        LodPyramidScratch ws = LodPyramidScratch.get();
+        for (int sy = minSy; sy <= maxSy; sy++) {
+            LodSection sec = pyramid.getInternalSection(LodWorldPyramid.packKey(0, chunkX, sy, chunkZ));
+            if (sec == null || sec.isEmpty()) {
+                continue;
+            }
+            int[] secC = new int[LodSection.VOLUME];
+            synchronized (sec) {
+                sec.extractToScratch(secC, ws.childUvs, null, null);
+            }
+            colorSections.put(sy, secC);
+        }
+        if (colorSections.isEmpty()) {
+            return;
+        }
+        Int2ObjectOpenHashMap<byte[]> solved = LodSkyLightSolver.solveColumnSkyLight(colorSections, minSy, maxSy);
+        for (Int2ObjectOpenHashMap.Entry<byte[]> entry : solved.int2ObjectEntrySet()) {
+            int sy = entry.getIntKey();
+            long key0 = LodWorldPyramid.packKey(0, chunkX, sy, chunkZ);
+            LodSection sec = pyramid.getInternalSection(key0);
+            if (sec != null && !sec.isEmpty()) {
+                sec.setSkyLightGrid(entry.getValue());
+                pyramid.markSectionMeshDirty(key0);
+                pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
+                if (!Config.FAST_SURFACE_MODE.get()) {
+                    propagator.propagateUpward(0, chunkX, sy, chunkZ, sec);
+                }
+            }
+        }
     }
 
     private void markChangedAndPropagate(
@@ -680,6 +750,7 @@ final class LodColumnIngestor {
         int[] subBoxBuffer = ws.secSubBoxes;
         int[] blockIdBuffer = ws.secBlockIds;
         byte[] blockLightBuffer = ws.secBlockLights;
+        byte[] skyLightBuffer = ws.secSkyLights;
         BlockState[] stateGrid = ws.stateGrid;
         boolean[] opaqueMask = ws.opaqueMask;
         int[] caveSolidCover = ws.caveSolidCover;
@@ -720,7 +791,10 @@ final class LodColumnIngestor {
                         int idx = zOffset | x;
                         BlockState state = chunkSection.getBlockState(x, y, z);
                         stateGrid[idx] = state;
-                        opaqueMask[idx] = !state.isAir() && state.canOcclude() && BlockPalette.isFullBlockGeometry(state);
+                        opaqueMask[idx] = !state.isAir()
+                                && !state.is(BlockTags.LEAVES)
+                                && state.canOcclude()
+                                && BlockPalette.isFullBlockGeometry(state);
                     }
                 }
             }
@@ -731,6 +805,8 @@ final class LodColumnIngestor {
             boolean anyBlockLight = false;
             DataLayer curBlockLight = (blockLightSections != null && i < blockLightSections.length)
                     ? blockLightSections[i] : null;
+            DataLayer curSkyLight = (skyLightSections != null && i < skyLightSections.length)
+                    ? skyLightSections[i] : null;
             int baseWorldY = sy << 4;
             for (int y = 15; y >= 0; y--) {
                 int yOffset = y << 8;
@@ -755,6 +831,9 @@ final class LodColumnIngestor {
                                 ? curBlockLight.get(x, y, z) : 0;
                         if (emit > cellBl) {
                             cellBl = emit;
+                        }
+                        if (curSkyLight != null) {
+                            skyLightBuffer[idx] = opaqueMask[idx] ? 0 : (byte) curSkyLight.get(x, y, z);
                         }
                         if (state.isAir()
                                 || (!curveData.tiltedPositions().isEmpty()
@@ -847,9 +926,13 @@ final class LodColumnIngestor {
             if (applyPopulatedSectionOnIngest(
                     key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk,
                     buffer, uvBuffer, subBoxBuffer, anyModel ? blockIdBuffer : null,
-                    anyBlockLight ? blockLightBuffer : null)) {
+                    anyBlockLight ? blockLightBuffer : null,
+                    curSkyLight != null ? skyLightBuffer : null)) {
                 anySectionChanged = true;
             }
+        }
+        if (anyVisibleInChunk && skyLightSections == null) {
+            recomputeSectionColumnSkyLight(pos.x, pos.z);
         }
         if (anySectionChanged && (fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get())) {
             int minPopulatedSy = Integer.MAX_VALUE;
