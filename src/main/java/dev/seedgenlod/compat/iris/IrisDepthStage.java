@@ -269,3 +269,4 @@ final class IrisDepthStage {
         if (emptyFsVao != 0) { GL30C.glDeleteVertexArrays(emptyFsVao); emptyFsVao = 0; }
     }
 }
+
