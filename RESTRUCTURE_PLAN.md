@@ -75,7 +75,7 @@ client/      events, commands, ui, config
 - [x] **9. Рендер-пайплайны** — выполнен целиком: 9a карта `docs/RENDER_DEPENDENCY_MAP.md`; 9b `LodViewMath`/`DepthRangeMath` (`7bfc968`) + `FrameState` (`7ec5be8`); 9c `ShadowResources`/`GlStateSnapshot` (`311c5dd`) + `ShadowPipeline`/`RealChunkSunShadowOverlay` (`ff9490a`); 9d-1 `ExpandedQuadArena` + `DhCompatPipeline` (`89fea5b`); 9d-2 `FrameContext` + `LodRenderPipeline` + `PipelineSelector` + `VanillaLodPipeline` (`b35ea18`); 9e `FrustumHiZStage` (`render/common`) + `IrisDepthStage` (`compat/iris`).
 - [ ] **10. Разрезать god-классы данных и генерации**: `LodWorldPyramid` (116 КБ), `AutonomousWorldGenEngine` (133 КБ), `SeedTerrainGenerator` (56 КБ), `LodRegionStorage` (44 КБ), `NoiseGraphCompiler` (68 КБ).
   - [x] `10a` (`LodRegionStorage` → `LodColumnCodec` + `LodRegionFile` + координатор `LodRegionStorage`)
-  - [ ] `10b` (`LodWorldPyramid`)
+  - [x] `10b` (`LodWorldPyramid` → `LodPyramidScratch` + `LodVoxelDownsampler` + `LodPyramidPropagator` + `LodColumnIngestor` + `LodWorldPyramid`)
   - [ ] `10c` (`SeedTerrainGenerator`)
   - [ ] `10d` (`NoiseGraphCompiler`)
   - [ ] `10e` (`AutonomousWorldGenEngine`)

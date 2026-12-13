@@ -1,0 +1,363 @@
+package dev.seedgenlod.lod;
+
+/**
+ * Linear-sRGB voxel downsampling, texture UV voting, and underground cave shell classification
+ * helpers for {@link LodWorldPyramid}.
+ */
+final class LodVoxelDownsampler {
+    private static final double[] SRGB_TO_LINEAR = new double[256];
+    static {
+        for (int i = 0; i < 256; i++) {
+            SRGB_TO_LINEAR[i] = Math.pow(i / 255.0, 2.2);
+        }
+    }
+
+    private static final ThreadLocal<long[]> UV_VOTE_SCRATCH =
+            ThreadLocal.withInitial(() -> new long[8]);
+
+    private LodVoxelDownsampler() {
+    }
+
+    static double srgbChannelToLinear(int channel) {
+        return SRGB_TO_LINEAR[channel & 0xFF];
+    }
+
+    static int linearChannelToSrgb(double linear) {
+        if (linear <= 0.0) {
+            return 0;
+        }
+        if (linear >= 1.0) {
+            return 255;
+        }
+        return Math.max(0, Math.min(255, (int) Math.round(Math.pow(linear, 1.0 / 2.2) * 255.0)));
+    }
+
+    static int packLinearAverage(int alphaTag, int count, double linR, double linG, double linB) {
+        double inv = 1.0 / Math.max(1, count);
+        int r = linearChannelToSrgb(linR * inv);
+        int g = linearChannelToSrgb(linG * inv);
+        int b = linearChannelToSrgb(linB * inv);
+        return ((alphaTag & 0xFF) << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    /**
+     * Array-backed linear-sRGB downsampling over unpacked child section scratch (zero SVDAG locks per voxel).
+     */
+    static int downsampleBoxArray(int[] childColors, int bx, int by, int bz, int dyCount) {
+        int opaqueRawCount = 0;
+        int opaqueWeightSum = 0;
+        int caveOpaqueWeightSum = 0;
+        int emissiveOpaqueWeightSum = 0;
+        int lavaWeightSum = 0;
+        double opaqueR = 0.0, opaqueG = 0.0, opaqueB = 0.0;
+        int interiorCount = 0;
+
+        int thinCount = 0;
+        int thinEmissiveCount = 0;
+        double thinR = 0.0, thinG = 0.0, thinB = 0.0;
+        int slabCount = 0;
+        int slabEmissiveCount = 0;
+        double slabR = 0.0, slabG = 0.0, slabB = 0.0;
+        int partialCount = 0;
+        int partialEmissiveCount = 0;
+        double partialR = 0.0, partialG = 0.0, partialB = 0.0;
+        int waterCount = 0;
+        double waterR = 0.0, waterG = 0.0, waterB = 0.0;
+
+        int transCount = 0;
+        int transA = 0;
+        double transR = 0.0, transG = 0.0, transB = 0.0;
+
+        for (int dy = 0; dy < dyCount; dy++) {
+            int sliceWeight = (dyCount > 1 && dy == dyCount - 1) ? 3 : 1;
+            int yBase = ((by + dy) << 8) | bx;
+            for (int dz = 0; dz < 2; dz++) {
+                int i0 = yBase | ((bz + dz) << 4);
+                for (int dx = 0; dx < 2; dx++) {
+                    int c = childColors[i0 | dx];
+                    if (c == 0) {
+                        continue;
+                    }
+                    if (c == LodSection.SOLID_INTERIOR_SENTINEL) {
+                        interiorCount++;
+                        continue;
+                    }
+                    int a = (c >>> 24) & 0xFF;
+                    int baseA = LodSection.baseShapeTag(a);
+                    if (baseA == LodSection.TAG_CROSS) {
+                        continue;
+                    }
+                    double lr = SRGB_TO_LINEAR[(c >>> 16) & 0xFF];
+                    double lg = SRGB_TO_LINEAR[(c >>> 8) & 0xFF];
+                    double lb = SRGB_TO_LINEAR[c & 0xFF];
+                    if (a == LodSection.TAG_WATER) {
+                        waterCount++;
+                        waterR += lr;
+                        waterG += lg;
+                        waterB += lb;
+                    } else if (a >= 0xF0) {
+                        opaqueRawCount++;
+                        opaqueWeightSum += sliceWeight;
+                        if (a == LodSection.TAG_CAVE_OPAQUE) {
+                            caveOpaqueWeightSum += sliceWeight;
+                        } else if (a == LodSection.TAG_LAVA) {
+                            lavaWeightSum += sliceWeight;
+                        } else if (a == LodSection.TAG_EMISSIVE_OPAQUE) {
+                            emissiveOpaqueWeightSum += sliceWeight;
+                        }
+                        opaqueR += lr * sliceWeight;
+                        opaqueG += lg * sliceWeight;
+                        opaqueB += lb * sliceWeight;
+                    } else if (baseA == LodSection.TAG_SLAB) {
+                        slabCount++;
+                        if (LodSection.isEmissiveTag(a)) slabEmissiveCount++;
+                        slabR += lr;
+                        slabG += lg;
+                        slabB += lb;
+                    } else if (baseA == LodSection.TAG_THIN) {
+                        thinCount++;
+                        if (LodSection.isEmissiveTag(a)) thinEmissiveCount++;
+                        thinR += lr;
+                        thinG += lg;
+                        thinB += lb;
+                    } else if (baseA == LodSection.TAG_PARTIAL) {
+                        partialCount++;
+                        if (LodSection.isEmissiveTag(a)) partialEmissiveCount++;
+                        partialR += lr;
+                        partialG += lg;
+                        partialB += lb;
+                    } else {
+                        transCount++;
+                        transA += a;
+                        transR += lr;
+                        transG += lg;
+                        transB += lb;
+                    }
+                }
+            }
+        }
+
+        int boxVolume = 4 * dyCount;
+        int solidTotal = opaqueRawCount + interiorCount;
+        if (solidTotal == boxVolume && opaqueRawCount == 0) {
+            return LodSection.SOLID_INTERIOR_SENTINEL;
+        }
+        if (interiorCount > 0 && opaqueRawCount == 0) {
+            int haloCaveWeight = 0;
+            double haloR = 0.0, haloG = 0.0, haloB = 0.0;
+            int hx0 = Math.max(0, bx - 1);
+            int hx1 = Math.min(15, bx + 2);
+            int hy0 = Math.max(0, by - 1);
+            int hy1 = Math.min(15, by + dyCount);
+            int hz0 = Math.max(0, bz - 1);
+            int hz1 = Math.min(15, bz + 2);
+            for (int hy = hy0; hy <= hy1; hy++) {
+                int yOff = hy << 8;
+                for (int hz = hz0; hz <= hz1; hz++) {
+                    int row = yOff | (hz << 4);
+                    for (int hx = hx0; hx <= hx1; hx++) {
+                        int nc = childColors[row | hx];
+                        if (nc != LodSection.SOLID_INTERIOR_SENTINEL
+                                && ((nc >>> 24) & 0xFF) == LodSection.TAG_CAVE_OPAQUE) {
+                            haloCaveWeight++;
+                            haloR += SRGB_TO_LINEAR[(nc >>> 16) & 0xFF];
+                            haloG += SRGB_TO_LINEAR[(nc >>> 8) & 0xFF];
+                            haloB += SRGB_TO_LINEAR[nc & 0xFF];
+                        }
+                    }
+                }
+            }
+            if (haloCaveWeight > 0) {
+                opaqueWeightSum = haloCaveWeight;
+                caveOpaqueWeightSum = haloCaveWeight;
+                opaqueR = haloR;
+                opaqueG = haloG;
+                opaqueB = haloB;
+            } else {
+                int wideCaveWeight = 0;
+                int wideSurfaceWeight = 0;
+                double wideR = 0.0, wideG = 0.0, wideB = 0.0;
+                int wx0 = Math.max(0, bx - 2);
+                int wx1 = Math.min(15, bx + 3);
+                int wy0 = Math.max(0, by - 2);
+                int wy1 = Math.min(15, by + dyCount + 1);
+                int wz0 = Math.max(0, bz - 2);
+                int wz1 = Math.min(15, bz + 3);
+                for (int hy = wy0; hy <= wy1; hy++) {
+                    int yOff = hy << 8;
+                    for (int hz = wz0; hz <= wz1; hz++) {
+                        int row = yOff | (hz << 4);
+                        for (int hx = wx0; hx <= wx1; hx++) {
+                            int nc = childColors[row | hx];
+                            if (nc == 0 || nc == LodSection.SOLID_INTERIOR_SENTINEL) {
+                                continue;
+                            }
+                            int nTag = (nc >>> 24) & 0xFF;
+                            if (nTag == LodSection.TAG_CAVE_OPAQUE) {
+                                wideCaveWeight++;
+                                wideR += SRGB_TO_LINEAR[(nc >>> 16) & 0xFF];
+                                wideG += SRGB_TO_LINEAR[(nc >>> 8) & 0xFF];
+                                wideB += SRGB_TO_LINEAR[nc & 0xFF];
+                            } else if (nTag == LodSection.TAG_OPAQUE) {
+                                wideSurfaceWeight++;
+                            }
+                        }
+                    }
+                }
+                if (wideCaveWeight > 0 && wideCaveWeight >= wideSurfaceWeight) {
+                    opaqueWeightSum = wideCaveWeight;
+                    caveOpaqueWeightSum = wideCaveWeight;
+                    opaqueR = wideR;
+                    opaqueG = wideG;
+                    opaqueB = wideB;
+                } else {
+                    opaqueWeightSum = interiorCount;
+                    if (wideSurfaceWeight == 0 && containsAnyCaveOpaque(childColors)) {
+                        caveOpaqueWeightSum = interiorCount;
+                    }
+                    opaqueR = SRGB_TO_LINEAR[0x7D] * interiorCount;
+                    opaqueG = SRGB_TO_LINEAR[0x7D] * interiorCount;
+                    opaqueB = SRGB_TO_LINEAR[0x7D] * interiorCount;
+                }
+            }
+        }
+        if (opaqueWeightSum > 0) {
+            int outTag;
+            if (lavaWeightSum * 2 >= opaqueWeightSum) {
+                outTag = LodSection.TAG_LAVA;
+            } else if ((emissiveOpaqueWeightSum + lavaWeightSum) * 2 >= opaqueWeightSum) {
+                outTag = LodSection.TAG_EMISSIVE_OPAQUE;
+            } else if (caveOpaqueWeightSum * 2 >= opaqueWeightSum) {
+                outTag = LodSection.TAG_CAVE_OPAQUE;
+            } else {
+                outTag = LodSection.TAG_OPAQUE;
+            }
+            return packLinearAverage(outTag, opaqueWeightSum, opaqueR, opaqueG, opaqueB);
+        }
+        if (slabCount > 0) {
+            int outTag = (slabEmissiveCount * 2 >= slabCount)
+                    ? (LodSection.TAG_SLAB | LodSection.EMISSIVE_PARTIAL_BIT) : LodSection.TAG_SLAB;
+            return packLinearAverage(outTag, slabCount, slabR, slabG, slabB);
+        }
+        if (thinCount > 0) {
+            int outTag = (thinEmissiveCount * 2 >= thinCount)
+                    ? (LodSection.TAG_THIN | LodSection.EMISSIVE_PARTIAL_BIT) : LodSection.TAG_THIN;
+            return packLinearAverage(outTag, thinCount, thinR, thinG, thinB);
+        }
+        if (waterCount > 0) {
+            return packLinearAverage(LodSection.TAG_WATER, waterCount, waterR, waterG, waterB);
+        }
+        if (partialCount >= 2) {
+            int outTag = (partialEmissiveCount * 2 >= partialCount)
+                    ? LodSection.TAG_EMISSIVE_OPAQUE : LodSection.TAG_OPAQUE;
+            return packLinearAverage(outTag, partialCount, partialR, partialG, partialB);
+        }
+        if (transCount > 0) {
+            return packLinearAverage(transA / transCount, transCount, transR, transG, transB);
+        }
+        return interiorCount >= 2 ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
+    }
+
+    private static boolean containsAnyCaveOpaque(int[] childColors) {
+        for (int i = 0; i < LodSection.VOLUME; i++) {
+            int c = childColors[i];
+            if (c != 0 && c != LodSection.SOLID_INTERIOR_SENTINEL
+                    && ((c >>> 24) & 0xFF) == LodSection.TAG_CAVE_OPAQUE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static long downsampleUvBoxArray(int[] childColors, long[] childUvs, int bx, int by, int bz, int dyCount) {
+        long[] candidates = UV_VOTE_SCRATCH.get();
+        int opaqueN = 0;
+        long fallbackUv = 0L;
+        for (int dy = dyCount - 1; dy >= 0; dy--) {
+            int yBase = ((by + dy) << 8) | bx;
+            for (int dz = 0; dz < 2; dz++) {
+                int i0 = yBase | ((bz + dz) << 4);
+                for (int dx = 0; dx < 2; dx++) {
+                    int idx = i0 | dx;
+                    int c = childColors[idx];
+                    if (c == 0) {
+                        continue;
+                    }
+                    int a = (c >>> 24) & 0xFF;
+                    if (a == LodSection.TAG_CROSS) {
+                        continue;
+                    }
+                    long uv = childUvs[idx];
+                    if (uv != 0L) {
+                        if (a >= 0xF0) {
+                            candidates[opaqueN++] = uv;
+                        } else if (fallbackUv == 0L) {
+                            fallbackUv = uv;
+                        }
+                    }
+                }
+            }
+            if (opaqueN > 0) {
+                break;
+            }
+        }
+        if (opaqueN == 0) {
+            return fallbackUv;
+        }
+        if (opaqueN == 1) {
+            return candidates[0];
+        }
+        long bestUv = candidates[0];
+        int bestVotes = 1;
+        for (int i = 0; i < opaqueN; i++) {
+            long u = candidates[i];
+            int votes = 0;
+            for (int j = 0; j < opaqueN; j++) {
+                if (candidates[j] == u) {
+                    votes++;
+                }
+            }
+            if (votes > bestVotes) {
+                bestVotes = votes;
+                bestUv = u;
+            }
+        }
+        return bestUv;
+    }
+
+    static boolean isUndergroundCaveVoxel(
+            int x, int y, int z, int wy, int idx, int col, boolean belowNonOccluding,
+            boolean[] opaqueMask, int[] caveSolidCover, int[] caveSurfaceRoofY, boolean[] passedCaveRoof
+    ) {
+        if (passedCaveRoof[col]) {
+            return true;
+        }
+        int roofY = caveSurfaceRoofY[col];
+        if (roofY != Integer.MIN_VALUE && wy <= roofY - 2 && caveSolidCover[col] >= 2) {
+            if (belowNonOccluding) {
+                return true; // Ceiling underside (including y == 0 section boundaries) above an underground void
+            }
+            if ((x > 0 && !opaqueMask[idx - 1] && (passedCaveRoof[col - 1] || caveSolidCover[col - 1] >= 2))
+                    || (x < 15 && !opaqueMask[idx + 1] && (passedCaveRoof[col + 1] || caveSolidCover[col + 1] >= 2))
+                    || (z > 0 && !opaqueMask[idx - 16] && (passedCaveRoof[col - 16] || caveSolidCover[col - 16] >= 2))
+                    || (z < 15 && !opaqueMask[idx + 16] && (passedCaveRoof[col + 16] || caveSolidCover[col + 16] >= 2))) {
+                return true; // Interior cave wall facing covered cavern air
+            }
+            if ((x == 0 || x == 15 || z == 0 || z == 15)
+                    && ((wy < 64 && caveSolidCover[col] >= 4 && wy <= roofY - 6)
+                            || (caveSolidCover[col] >= 10 && wy <= roofY - 12)
+                            || (caveSolidCover[col] >= 4 && wy <= roofY - 5
+                                    && hasAdjacentPassedCaveRoof(x, z, col, passedCaveRoof)))) {
+                return true; // Deep underground border wall beneath solid overburden (lowland & mountain caves)
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasAdjacentPassedCaveRoof(int x, int z, int col, boolean[] passedCaveRoof) {
+        return (x > 0 && passedCaveRoof[col - 1])
+                || (x < 15 && passedCaveRoof[col + 1])
+                || (z > 0 && passedCaveRoof[col - 16])
+                || (z < 15 && passedCaveRoof[col + 16]);
+    }
+}

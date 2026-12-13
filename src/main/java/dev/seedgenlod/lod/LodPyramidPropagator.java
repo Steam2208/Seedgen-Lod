@@ -1,0 +1,305 @@
+package dev.seedgenlod.lod;
+
+import java.util.Arrays;
+
+/**
+ * Propagates fine and coarse LOD sections upward through levels 1..7 and clears stale parent
+ * sky quadrants when an authoritative chunk has empty upper sections.
+ */
+final class LodPyramidPropagator {
+    private final LodWorldPyramid pyramid;
+
+    LodPyramidPropagator(LodWorldPyramid pyramid) {
+        this.pyramid = pyramid;
+    }
+
+    void propagateUpward(int childLevel, int childSx, int childSy, int childSz, LodSection childSection) {
+        int currentLevel = childLevel;
+        int sx = childSx;
+        int sy = childSy;
+        int sz = childSz;
+        LodSection current = childSection;
+        LodPyramidScratch ws = LodPyramidScratch.get();
+        int[] childColors = ws.childColors;
+        long[] childUvs = ws.childUvs;
+        int[] pColors = ws.parentColors;
+        long[] pUvs = ws.parentUvs;
+        int[] pSubs = ws.parentSubBoxes;
+        int[] pBids = ws.parentBlockIds;
+
+        while (currentLevel < LodWorldPyramid.MAX_LOD_LEVEL) {
+            int parentLevel = currentLevel + 1;
+            int psx = Math.floorDiv(sx, 2);
+            int psz = Math.floorDiv(sz, 2);
+            boolean compressY = LodWorldPyramid.scaleY(parentLevel) > LodWorldPyramid.scaleY(currentLevel);
+            int psy = compressY ? Math.floorDiv(sy, 2) : sy;
+
+            int octX = Math.floorMod(sx, 2) * 8;
+            int octY = compressY ? Math.floorMod(sy, 2) * 8 : 0;
+            int octZ = Math.floorMod(sz, 2) * 8;
+            int yCount = compressY ? 8 : 16;
+            int dyStep = compressY ? 2 : 1;
+
+            synchronized (current) {
+                Arrays.fill(childUvs, 0L);
+                current.extractToScratch(childColors, childUvs, null, null);
+            }
+
+            long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
+            LodSection parent = pyramid.getOrCreateInternalSection(parentKey, parentLevel, psx, psy, psz);
+
+            boolean anyChanged = false;
+            synchronized (parent) {
+                boolean hasSub = parent.hasSubBoxes();
+                boolean hasBid = parent.hasBlockIds();
+                Arrays.fill(pUvs, 0L);
+                if (hasSub) Arrays.fill(pSubs, 0);
+                if (hasBid) Arrays.fill(pBids, 0);
+                parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+
+                for (int z = 0; z < 8; z++) {
+                    int cz = z * 2;
+                    for (int x = 0; x < 8; x++) {
+                        int cx = x * 2;
+                        boolean colRefined = (currentLevel == 0) || current.isChildBoxRefined(cx, cz);
+                        if (!colRefined) {
+                            // Never let an ungenerated quadrant of a coarse intermediate section overwrite parent LODs with air
+                            continue;
+                        }
+                        int px = octX + x;
+                        int pz = octZ + z;
+                        parent.markColumnRefined(px, pz);
+                        for (int y = 0; y < yCount; y++) {
+                            int cy = y * dyStep;
+                            long downsampledUv = LodVoxelDownsampler.downsampleUvBoxArray(
+                                    childColors, childUvs, cx, cy, cz, dyStep);
+                            int downsampled = LodVoxelDownsampler.downsampleBoxArray(
+                                    childColors, cx, cy, cz, dyStep);
+                            int pIdx = LodSection.index(px, octY + y, pz);
+                            if (pColors[pIdx] != downsampled || pUvs[pIdx] != downsampledUv
+                                    || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
+                                pColors[pIdx] = downsampled;
+                                pUvs[pIdx] = downsampledUv;
+                                if (hasSub) pSubs[pIdx] = 0;
+                                if (hasBid) pBids[pIdx] = 0;
+                                anyChanged = true;
+                            }
+                        }
+                    }
+                }
+                if (anyChanged) {
+                    parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                }
+            }
+
+            if (anyChanged) {
+                pyramid.markSectionMeshDirty(parentKey);
+                pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+            }
+            pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
+            currentLevel = parentLevel;
+            sx = psx;
+            sy = psy;
+            sz = psz;
+            current = parent;
+        }
+    }
+
+    /**
+     * Clears any stale coarse roofs/canopies left behind in existing LOD1..LOD7 parent sections
+     * at sky section heights {@code sy > minPopulatedSy} where the authoritative LOD0 chunk is pure air.
+     * Never allocates new parent sections when none exist in RAM.
+     */
+    void clearStaleParentSkyQuadrants(int chunkSx, int chunkSz, int minPopulatedSy, long populatedMask) {
+        if (minPopulatedSy == Integer.MAX_VALUE) {
+            return;
+        }
+        int startSy = Math.max(-4, minPopulatedSy + 1);
+        for (int skySy = startSy; skySy <= 20; skySy++) {
+            if ((populatedMask & (1L << (skySy + 4))) != 0L) {
+                continue;
+            }
+            clearEmptyChildSliceInParents(chunkSx, skySy, chunkSz);
+        }
+    }
+
+    private void clearEmptyChildSliceInParents(int childSx, int childSy, int childSz) {
+        LodPyramidScratch ws = LodPyramidScratch.get();
+        int[] pColors = ws.parentColors;
+        long[] pUvs = ws.parentUvs;
+        int[] pSubs = ws.parentSubBoxes;
+        int[] pBids = ws.parentBlockIds;
+
+        // Clear exact LOD0 chunk sky sub-box inside existing LOD1..LOD4 parent sections
+        for (int parentLevel = 1; parentLevel <= 4; parentLevel++) {
+            int xzSpan = 1 << parentLevel;
+            int boxW = 16 >> parentLevel; // 8, 4, 2, 1
+            int psx = Math.floorDiv(childSx, xzSpan);
+            int psz = Math.floorDiv(childSz, xzSpan);
+            int sY = LodWorldPyramid.scaleY(parentLevel);
+            int psy = Math.floorDiv(childSy, sY);
+            long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
+            LodSection parent = pyramid.getInternalSection(parentKey);
+            if (parent == null || parent.isEmpty()) {
+                continue;
+            }
+            int px0 = Math.floorMod(childSx, xzSpan) * boxW;
+            int pz0 = Math.floorMod(childSz, xzSpan) * boxW;
+            int vyCount = 16 / sY;
+            int vy0 = Math.floorMod(childSy, sY) * vyCount;
+
+            boolean anyChanged = false;
+            synchronized (parent) {
+                boolean hasSub = parent.hasSubBoxes();
+                boolean hasBid = parent.hasBlockIds();
+                Arrays.fill(pUvs, 0L);
+                if (hasSub) Arrays.fill(pSubs, 0);
+                if (hasBid) Arrays.fill(pBids, 0);
+                parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                for (int z = 0; z < boxW; z++) {
+                    int pz = pz0 + z;
+                    for (int x = 0; x < boxW; x++) {
+                        int px = px0 + x;
+                        for (int y = 0; y < vyCount; y++) {
+                            int pIdx = LodSection.index(px, vy0 + y, pz);
+                            if (pColors[pIdx] != 0 || pUvs[pIdx] != 0L
+                                    || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
+                                pColors[pIdx] = 0;
+                                pUvs[pIdx] = 0L;
+                                if (hasSub) pSubs[pIdx] = 0;
+                                if (hasBid) pBids[pIdx] = 0;
+                                anyChanged = true;
+                            }
+                        }
+                    }
+                }
+                if (anyChanged) {
+                    parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                }
+            }
+            if (anyChanged) {
+                pyramid.markSectionMeshDirty(parentKey);
+                pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+                pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
+            }
+        }
+    }
+
+    /**
+     * Propagates coarse LOD1..LOD6 data upward into unrefined parent voxels up to LOD7 so distant
+     * rings behind a fast-moving player always retain valid lower-detail geometry when fine rings evict.
+     */
+    void propagateCoarseUpward(int childLevel, int childSx, int childSy, int childSz, LodSection childSection) {
+        int currentLevel = childLevel;
+        int sx = childSx;
+        int sy = childSy;
+        int sz = childSz;
+        LodSection current = childSection;
+        int boxX0 = 0;
+        int boxZ0 = 0;
+        int boxW = 16;
+        LodPyramidScratch ws = LodPyramidScratch.get();
+        int[] childColors = ws.childColors;
+        long[] childUvs = ws.childUvs;
+        int[] sampledColors = ws.sampledColors;
+        long[] sampledUvs = ws.sampledUvs;
+        int[] pColors = ws.parentColors;
+        long[] pUvs = ws.parentUvs;
+        int[] pSubs = ws.parentSubBoxes;
+        int[] pBids = ws.parentBlockIds;
+
+        while (currentLevel < LodWorldPyramid.MAX_LOD_LEVEL) {
+            int parentLevel = currentLevel + 1;
+            int psx = Math.floorDiv(sx, 2);
+            int psz = Math.floorDiv(sz, 2);
+            boolean compressY = LodWorldPyramid.scaleY(parentLevel) > LodWorldPyramid.scaleY(currentLevel);
+            int psy = compressY ? Math.floorDiv(sy, 2) : sy;
+
+            int octX = Math.floorMod(sx, 2) * 8;
+            int octY = compressY ? Math.floorMod(sy, 2) * 8 : 0;
+            int octZ = Math.floorMod(sz, 2) * 8;
+            int yCount = compressY ? 8 : 16;
+            int dyStep = compressY ? 2 : 1;
+
+            int cX0 = boxX0 >> 1;
+            int cZ0 = boxZ0 >> 1;
+            int cW = Math.max(1, boxW >> 1);
+            synchronized (current) {
+                Arrays.fill(childUvs, 0L);
+                current.extractToScratch(childColors, childUvs, null, null);
+            }
+            int ptr = 0;
+            for (int dz = 0; dz < cW; dz++) {
+                int cz = (cZ0 + dz) * 2;
+                for (int dx = 0; dx < cW; dx++) {
+                    int cx = (cX0 + dx) * 2;
+                    for (int y = 0; y < yCount; y++) {
+                        int cy = y * dyStep;
+                        sampledUvs[ptr] = LodVoxelDownsampler.downsampleUvBoxArray(
+                                childColors, childUvs, cx, cy, cz, dyStep);
+                        sampledColors[ptr] = LodVoxelDownsampler.downsampleBoxArray(
+                                childColors, cx, cy, cz, dyStep);
+                        ptr++;
+                    }
+                }
+            }
+
+            long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
+            LodSection parent = pyramid.getOrCreateInternalSection(parentKey, parentLevel, psx, psy, psz);
+            boolean anyChanged = false;
+            synchronized (parent) {
+                boolean hasSub = parent.hasSubBoxes();
+                boolean hasBid = parent.hasBlockIds();
+                Arrays.fill(pUvs, 0L);
+                if (hasSub) Arrays.fill(pSubs, 0);
+                if (hasBid) Arrays.fill(pBids, 0);
+                parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+
+                ptr = 0;
+                for (int dz = 0; dz < cW; dz++) {
+                    int pz = octZ + cZ0 + dz;
+                    for (int dx = 0; dx < cW; dx++) {
+                        int px = octX + cX0 + dx;
+                        if (parent.isColumnRefined(px, pz)) {
+                            ptr += yCount;
+                            continue;
+                        }
+                        for (int y = 0; y < yCount; y++) {
+                            int colVal = sampledColors[ptr];
+                            long uvVal = sampledUvs[ptr];
+                            ptr++;
+                            int pIdx = LodSection.index(px, octY + y, pz);
+                            if (colVal != 0 || pColors[pIdx] != 0) {
+                                if (pColors[pIdx] != colVal || pUvs[pIdx] != uvVal
+                                        || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
+                                    pColors[pIdx] = colVal;
+                                    pUvs[pIdx] = uvVal;
+                                    if (hasSub) pSubs[pIdx] = 0;
+                                    if (hasBid) pBids[pIdx] = 0;
+                                    anyChanged = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (anyChanged) {
+                    parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                }
+            }
+
+            if (anyChanged) {
+                pyramid.markSectionMeshDirty(parentKey);
+                pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+                pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
+            }
+            boxX0 = octX + cX0;
+            boxZ0 = octZ + cZ0;
+            boxW = cW;
+            currentLevel = parentLevel;
+            sx = psx;
+            sy = psy;
+            sz = psz;
+            current = parent;
+        }
+    }
+}
