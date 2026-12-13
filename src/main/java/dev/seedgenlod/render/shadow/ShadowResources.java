@@ -18,9 +18,9 @@ public final class ShadowResources {
     private static volatile boolean shadowEnabled = false;
     private static volatile int visNearTexId = 0;
     private static volatile int visFarTexId = 0;
-    private static final Vector3f camPos = new Vector3f();
-    private static final Vector2f nearOrigin = new Vector2f();
-    private static final Vector2f farOrigin = new Vector2f();
+    private static volatile Vector3f camPos = new Vector3f();
+    private static volatile Vector2f nearOrigin = new Vector2f();
+    private static volatile Vector2f farOrigin = new Vector2f();
     private static volatile float nearSpan = TerrainSunShadowClipmap.NEAR_SPAN;
     private static volatile float farSpan = TerrainSunShadowClipmap.FAR_SPAN;
     private static volatile float taaRenderScale = 1.0f;
@@ -48,9 +48,23 @@ public final class ShadowResources {
         shadowEnabled = enabled && nearTex > 0 && farTex > 0;
         visNearTexId = nearTex;
         visFarTexId = farTex;
-        camPos.set((float) camX, (float) camY, (float) camZ);
-        nearOrigin.set(nearOrigX, nearOrigZ);
-        farOrigin.set(farOrigX, farOrigZ);
+        float cx = (float) camX;
+        float cy = (float) camY;
+        float cz = (float) camZ;
+        Vector3f curCam = camPos;
+        if (curCam.x != cx || curCam.y != cy || curCam.z != cz) {
+            camPos = new Vector3f(cx, cy, cz);
+        }
+        // Iris's Vector2Uniform caches the Vector2f reference directly, so publish a fresh
+        // instance on recenter instead of mutating in place (otherwise equals() stays true forever).
+        Vector2f curNear = nearOrigin;
+        if (curNear.x != nearOrigX || curNear.y != nearOrigZ) {
+            nearOrigin = new Vector2f(nearOrigX, nearOrigZ);
+        }
+        Vector2f curFar = farOrigin;
+        if (curFar.x != farOrigX || curFar.y != farOrigZ) {
+            farOrigin = new Vector2f(farOrigX, farOrigZ);
+        }
         nearSpan = nearSpn;
         farSpan = farSpn;
         taaRenderScale = Math.max(0.25f, taaScale);
