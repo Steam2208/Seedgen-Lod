@@ -376,4 +376,60 @@ final class GlslPatchVerificationTest {
         assertEquals(-960.0f, dev.seedgenlod.render.shadow.ShadowResources.getNearOrigin().x, 1e-6f);
     }
 
+    @Test
+    void adaptsVanillaShadowShadersForFallbackDhPass() {
+        String compVert = """
+                #version 400 compatibility
+                attribute vec4 mc_Entity;
+                attribute vec4 mc_midTexCoord;
+                attribute vec3 at_midBlock;
+                void main() {
+                    int mat = int(mc_Entity.x + 0.5);
+                    if (mat == 1) {
+                        imageAtomicMax(voxel_img, ivec3(1, 2, 3), uint(mat));
+                    }
+                    gl_Position = shadowProjection * shadowModelView * vec4(gl_Vertex.xyz, 1.0);
+                    gl_Position.xy *= 1.0 / (length(gl_Position.xy) * shadowMapBias + (1.0 - shadowMapBias));
+                    gl_Position.z *= 0.2;
+                }
+                """;
+        String adaptedComp = dev.seedgenlod.compat.dh.SeedgenDhShadowSourceAdapter.adaptShadowVertexSource(compVert);
+        assertFalse(adaptedComp.contains("attribute vec4 mc_Entity"));
+        assertFalse(adaptedComp.contains("attribute vec3 at_midBlock"));
+        assertFalse(adaptedComp.contains("imageAtomicMax"));
+        assertEquals(true, adaptedComp.contains("vec4 mc_Entity = vec4(0.0);"));
+        assertEquals(true, adaptedComp.contains("vec3 at_midBlock = vec3(0.0);"));
+        assertEquals(true, adaptedComp.contains("shadowMapBias"));
+
+        String compFrag = dev.seedgenlod.compat.dh.SeedgenDhShadowSourceAdapter.buildSyntheticShadowFragmentShader(adaptedComp);
+        assertEquals(true, compFrag.startsWith("#version 400 compatibility"));
+        assertEquals(true, compFrag.contains("gl_FragData[0]"));
+
+        String photonVert = """
+                #version 400 compatibility
+                attribute vec3 at_midBlock;
+                attribute vec4 at_tangent;
+                attribute vec3 mc_Entity;
+                void main() {
+                    imageStore(voxel_img, ivec3(0), uvec4(1u));
+                    gl_Position = distort_shadow_space(gl_ProjectionMatrix * gl_ModelViewMatrix * gl_Vertex);
+                }
+                """;
+        String adaptedPhoton = dev.seedgenlod.compat.dh.SeedgenDhShadowSourceAdapter.adaptShadowVertexSource(photonVert);
+        assertFalse(adaptedPhoton.contains("attribute vec4 at_tangent"));
+        assertFalse(adaptedPhoton.contains("imageStore"));
+        assertEquals(true, adaptedPhoton.contains("vec4 at_tangent = vec4(1.0, 0.0, 0.0, 1.0);"));
+        assertEquals(true, adaptedPhoton.contains("distort_shadow_space"));
+
+        String coreVert = """
+                #version 330
+                in vec4 mc_Entity;
+                void main() { gl_Position = ftransform(); }
+                """;
+        String coreFrag = dev.seedgenlod.compat.dh.SeedgenDhShadowSourceAdapter.buildSyntheticShadowFragmentShader(
+                dev.seedgenlod.compat.dh.SeedgenDhShadowSourceAdapter.adaptShadowVertexSource(coreVert));
+        assertEquals(true, coreFrag.startsWith("#version 330"));
+        assertEquals(true, coreFrag.contains("layout(location = 0) out vec4"));
+    }
+
 }

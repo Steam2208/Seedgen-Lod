@@ -767,4 +767,22 @@ final class RenderMathVerificationTest {
         assertEquals(0, alloc.activeSlotCount());
     }
 
+    @Test
+    void shadowPassDistanceBoundsToOrthoHalfPlaneAndConfigCap() {
+        org.joml.Matrix4f ortho192 = new org.joml.Matrix4f().ortho(-192.0f, 192.0f, -192.0f, 192.0f, -512.0f, 512.0f);
+        float maxDist192 = dev.seedgenlod.render.vanilla.LodRenderer.computeShadowPassMaxDistance(ortho192, 8192.0f);
+        assertEquals(192.0f * 1.42f, maxDist192, 0.5f);
+
+        org.joml.Matrix4f ortho128 = new org.joml.Matrix4f().ortho(-128.0f, 128.0f, -128.0f, 128.0f, -512.0f, 512.0f);
+        assertEquals(128.0f * 1.42f,
+                dev.seedgenlod.render.vanilla.LodRenderer.computeShadowPassMaxDistance(ortho128, 8192.0f), 0.5f);
+
+        // Smaller user LOD horizon must clamp shadow distance too
+        assertEquals(96.0f,
+                dev.seedgenlod.render.vanilla.LodRenderer.computeShadowPassMaxDistance(ortho192, 96.0f), 0.01f);
+
+        assertEquals(true, dev.seedgenlod.Config.NEAR_LOD_SHADOWS.getDefault());
+        assertEquals(true, dev.seedgenlod.Config.DEBUG_F3_OVERLAY.getDefault());
+    }
+
 }
