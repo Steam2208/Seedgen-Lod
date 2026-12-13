@@ -44,20 +44,20 @@ client/      events, commands, ui, config
 | Шейдеры (ресурсы) | `shaders/{common,vanilla,iris,dh,shadow}` | ✅ | шаг 1 |
 | Compat: Distant Horizons | `compat/dh/` (`DhMacros`, `DhDepthMaskPass`, `DhShaderBridge`, `DhShadowBridge`, `SeedgenDhCompatBridge`, `DhCompatPipeline`, `SeedgenDhShaderProgram`, `dh/mixin`) | ✅ | — |
 | Compat: Iris | `compat/iris/` (`IrisBridge`, `IrisTextureAccess`, `IrisShadowBridge`, `IrisTaaState`, `IrisCompat`, `IrisLodRenderer`, `IrisDepthStage`, `IrisSodiumShadowPatcher`, `iris/mixin`) | ✅ | — |
-| Compat: Create / Railways / ReTerraForged | `compat/*Compat` | 🟡 | шаг 5 |
-| Compat: общие | `CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` | 🟡 | шаг 5 |
+| Compat: Create / Railways / ReTerraForged | `compat/{create,railways,reterraforged}/` (`CreateTrackCompat`, `RailwayCompat`, `ServerLevelBlockUpdateMixin`, `ReTerraForgedCompat`, `ModCompat` + `ReflectLookup`) | ✅ | — |
+| Compat: общие | `compat/common/` (`ModCompat`, `ReflectLookup`, `CompatFlags`, `ConditionalMixinPlugin`, `DirtyChunkRefreshQueue`) + `compat/streamsreflowing/` (`StreamsReflowingRunner`) | ✅ | — |
 | Mixin-ы | по подсистемам, плагин на мод | ✅ (остался `mixin/ClientLevelBlockUpdateMixin`) | — |
 | Построение мира | `worldgen/{terrain,trees,structures,decoration,scheduling,context}` + разрезанный `AutonomousWorldGenEngine` + `FastLodColumnGenerator`/`SeedTierDetector` | ✅ | шаг 10 выполнен |
 | Bake | `bake/` (`NoiseGraphCompiler` разделён на `HeightStubChunk`, `SurfaceRuleCompiler`, `FallbackTerrainProviders`, `KarstCavesSampler`) | ✅ | шаг 10 выполнен |
 | Визуал блоков | `visual/`, `visual/client/` | ✅ | — |
 | LOD данные | `lod/` (`LodRegionStorage` + `LodColumnCodec`/`LodRegionFile`, `LodWorldPyramid` + `LodPyramidScratch`/`LodVoxelDownsampler`/`LodPyramidPropagator`/`LodColumnIngestor`) | ✅ | шаг 10 выполнен |
 | Рендер без шейдеров | `render/vanilla/VanillaLodPipeline` + оркестратор `LodRenderer` | ✅ (cull/Hi-Z вынесены в `render/common`) | — |
-| Рендер с шейдерами (Iris) | `compat/iris/IrisLodRenderer` + `IrisDepthStage` (`LodRenderPipeline`) | ✅ (остался `IrisCompat` в шаге 13) | — |
+| Рендер с шейдерами (Iris) | `compat/iris/IrisLodRenderer` + `IrisDepthStage` (`LodRenderPipeline`) | ✅ | — |
 | Общие GPU-части | `render/common/` | ✅ | — |
 | Тени | `render/shadow/` (`ShadowPipeline`, `ShadowResources`, `TerrainSunShadowClipmap`, `RealChunkSunShadowOverlay`) | ✅ (без обратных зависимостей на `compat/iris`) | — |
 | UI / команды / события | `client/SeedgenLodClient` + `client/events/` (`ClientLifecycleHandler`) + `client/commands/` (`SeedlodClientCommands`) + `client/ui/` (`DiagnosticOverlayRenderer`); `Config`/`ServerConfig` оставлены в корне `dev.seedgenlod` | ✅ | шаг 11 выполнен |
 | Тесты | 6 классов (`WorldgenVerificationTest`, `LodPyramidAndQueueTest`, `LodMesherVerificationTest`, `RenderMathVerificationTest`, `GlslPatchVerificationTest`, `ShaderResourcesVerificationTest`) | ✅ | — |
-| Документация | `ARCHITECTURE_REFERENCE.md` устарел | 🟡 | шаг 13 |
+| Документация | `ARCHITECTURE_REFERENCE.md` (+ `docs/RENDER_DEPENDENCY_MAP.md`) | ✅ | — |
 
 ## Шаги
 
@@ -82,7 +82,7 @@ client/      events, commands, ui, config
 - [x] **11. Клиент**: `SeedgenLodClient` разрезан на `client/events/ClientLifecycleHandler`, `client/commands/SeedlodClientCommands`, `client/ui/DiagnosticOverlayRenderer`; `Config`/`ServerConfig` оставлены в корне `dev.seedgenlod` во избежание лишнего импорт-шума по всем модулям.
 - [x] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
 - [x] **13. Compat-слой**: интерфейс `ModCompat`, общий reflection-слой (`MethodHandle`, единое логирование), разрезать `IrisCompat` (reflection / texture access / shadow bridge / TAA) и DH-мост (макросы / шейдеры / тени).
-- [ ] **14. Документация**: заменить `ARCHITECTURE_REFERENCE.md` схемой текущих пайплайнов; обновить таблицу выше.
+- [x] **14. Документация**: заменить `ARCHITECTURE_REFERENCE.md` схемой текущих пайплайнов; обновить таблицу выше.
 
 ## Ловушки при переносах
 - `SeedVerificationTest` читает исходники по путям вида `src/main/java/dev/seedgenlod/.../X.java` (поиск: `Files.readString(Path.of(`). После переноса файла обновляй эти пути, иначе упадут тесты.
