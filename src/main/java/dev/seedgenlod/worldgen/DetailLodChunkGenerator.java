@@ -43,7 +43,13 @@ final class DetailLodChunkGenerator {
         this.caveCarver = caveCarver;
     }
 
-    AutonomousWorldGenEngine.GeneratedLodColumn generateDetailChunk(int cx, int cz, boolean fastSurfaceOnly) {
+    AutonomousWorldGenEngine.GeneratedLodColumn generateDetailChunk(
+            int cx,
+            int cz,
+            AutonomousWorldGenEngine.DetailPassMode passMode
+    ) {
+        boolean surfaceOnly = passMode == AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
+        boolean allowDeepCaves = passMode == AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES;
         var terrain = engine.terrain;
         var palette = engine.palette;
         var visualMapper = engine.visualMapper;
@@ -56,7 +62,7 @@ final class DetailLodChunkGenerator {
         int[] surfaceYs = chunkSession != null ? chunkSession.surfaceYs() : terrain.getOrComputeChunkHeights(cx, cz);
         NoiseGraphCompiler.SurfaceRuleSession surfaceSession = chunkSession != null ? chunkSession.surfaceSession() : null;
 
-        ExactSeedStructurePlacer structurePlacer = engine.getExactStructurePlacer();
+        ExactSeedStructurePlacer structurePlacer = surfaceOnly ? null : engine.getExactStructurePlacer();
         List<StructureStart> overlappingStarts = (structurePlacer != null)
                 ? structurePlacer.collectOverlappingStarts(cx, cz)
                 : Collections.emptyList();
@@ -106,23 +112,18 @@ final class DetailLodChunkGenerator {
                 int hRight = lx < 15 ? surfaceYs[colIdx + 1] : rightChunkYs[lz << 4];
                 int hUp = lz > 0 ? surfaceYs[colIdx - 16] : upChunkYs[(15 << 4) | lx];
                 int hDown = lz < 15 ? surfaceYs[colIdx + 16] : downChunkYs[lx];
-                int hLU = (lx > 0 && lz > 0) ? surfaceYs[colIdx - 17] : terrain.sampleSurfaceY(wx - 1, wz - 1);
-                int hRU = (lx < 15 && lz > 0) ? surfaceYs[colIdx - 15] : terrain.sampleSurfaceY(wx + 1, wz - 1);
-                int hLD = (lx > 0 && lz < 15) ? surfaceYs[colIdx + 15] : terrain.sampleSurfaceY(wx - 1, wz + 1);
-                int hRD = (lx < 15 && lz < 15) ? surfaceYs[colIdx + 17] : terrain.sampleSurfaceY(wx + 1, wz + 1);
 
-                int minNeighbor = Math.min(sy, Math.min(
-                        Math.min(Math.min(hLeft, hRight), Math.min(hUp, hDown)),
-                        Math.min(Math.min(hLU, hRU), Math.min(hLD, hRD))
-                ));
+                // Vertical block faces only ever adjoin the 4 cardinal neighbors; avoiding diagonal
+                // sampleSurfaceY prevents 4 extra cross-chunk height builds per generated chunk.
+                int minNeighbor = Math.min(sy, Math.min(Math.min(hLeft, hRight), Math.min(hUp, hDown)));
                 float slope = Math.max(Math.max(Math.abs(sy - hLeft), Math.abs(sy - hRight)),
                         Math.max(Math.abs(sy - hUp), Math.abs(sy - hDown)));
 
                 int bId = biomeIds[colIdx];
                 int fallbackTop = surfaceClassifier.chooseTopBlockId(bId, sy, seaLevel, slope);
                 int fallbackSub = surfaceClassifier.chooseSubsurfaceBlockId(bId, sy, seaLevel, slope);
-                int shellMinY = CoarseCaveCarver.computeDetailShellMinY(sy, minNeighbor, fastSurfaceOnly);
-                int fillFloorY = fastSurfaceOnly
+                int shellMinY = CoarseCaveCarver.computeDetailShellMinY(sy, minNeighbor, !allowDeepCaves);
+                int fillFloorY = !allowDeepCaves
                         ? shellMinY
                         : Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, shellMinY - 2);
                 if (chunkStructFloorY != Integer.MAX_VALUE) {
@@ -144,6 +145,7 @@ final class DetailLodChunkGenerator {
                 int stoneDepthAbove = 0;
                 int resolvedTopBlock = fallbackTop;
                 boolean seenAirBelowSurface = false;
+                int maxSolidCoverBeforeAir = 0;
                 boolean isGradedColumn = gradedColumns != null && gradedColumns[colIdx];
                 for (int y = columnMaxY; y >= fillFloorY; y--) {
                     int blockId;
@@ -152,7 +154,7 @@ final class DetailLodChunkGenerator {
                         boolean freezeWater = (y == waterTopBlockY)
                                 && (terrain.shouldSnowAt(wx, seaLevel, wz) || surfaceClassifier.isColdBiome(bId, sy));
                         blockId = freezeWater ? engine.iceId : engine.waterId;
-                    } else if (fastSurfaceOnly || isGradedColumn || y < shellMinY) {
+                    } else if (!allowDeepCaves || isGradedColumn || y < shellMinY) {
                         stoneDepthAbove++;
                         if (surfaceSession != null) {
                             int ruleId = surfaceSession.sampleBlockId(wx, y, wz, stoneDepthAbove, 64, waterHeight);
@@ -166,11 +168,16 @@ final class DetailLodChunkGenerator {
                     } else {
                         int densityBlock = terrain.sampleShellVoxel(wx, y, wz, sy);
                         if (densityBlock == BlockPalette.AIR_ID || densityBlock == engine.waterId) {
-                            seenAirBelowSurface = true;
+                            if (maxSolidCoverBeforeAir >= 4) {
+                                seenAirBelowSurface = true;
+                            }
                             stoneDepthAbove = 0;
                             blockId = densityBlock;
                         } else {
                             stoneDepthAbove++;
+                            if (!seenAirBelowSurface && stoneDepthAbove > maxSolidCoverBeforeAir) {
+                                maxSolidCoverBeforeAir = stoneDepthAbove;
+                            }
                             if (surfaceSession != null && y >= sy - 16) {
                                 int ruleId = surfaceSession.sampleBlockId(wx, y, wz, stoneDepthAbove, 64, waterHeight);
                                 blockId = ruleId >= 0 ? ruleId : (y < 0 ? engine.deepslateId : engine.stoneId);
@@ -189,7 +196,7 @@ final class DetailLodChunkGenerator {
 
                     if (blockId != BlockPalette.AIR_ID) {
                         CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, blockId, bId);
-                        if (seenAirBelowSurface && blockId != engine.waterId && y < sy - 2) {
+                        if (seenAirBelowSurface && y >= shellMinY && blockId != engine.waterId && y < sy - 4) {
                             if (caveShellMask == null) {
                                 caveShellMask = new Int2ObjectOpenHashMap<>();
                             }
@@ -202,7 +209,7 @@ final class DetailLodChunkGenerator {
         }
 
         // Stage 8.6: 4x8x4 sparse trilinear cavity-shell extraction for colossal underground caverns
-        boolean enableCaves = !fastSurfaceOnly && terrain.has3dDensity()
+        boolean enableCaves = allowDeepCaves && terrain.has3dDensity()
                 && (!Config.SPEC.isLoaded() || Config.ENABLE_LOD_CAVES.get());
         if (enableCaves && maxFillFloorY > AutonomousWorldGenEngine.SECTION_SY_MIN * 16 + 8) {
             if (caveShellMask == null) {
@@ -213,33 +220,37 @@ final class DetailLodChunkGenerator {
             );
         }
 
-        // Unified chunk decoration pipeline
+        // Unified chunk decoration pipeline (skipped in Pass 1 SURFACE_ONLY)
         Map<Long, List<RegionWorldGenLevel.OverhangBlock>> neighborOverhangs;
-        ExactSeedTreePlacer treePlacer = engine.getExactTreePlacer();
-        StreamsReflowingRunner streamsRunner = engine.getStreamsReflowingRunner();
-        if (treePlacer != null) {
-            VoxelRegionContext ctx = treePlacer.createContext(
-                    cx, cz, seaLevel, surfaceYs, biomeIds, blockSections, biomeSections
-            );
-            ctx.setColFillFloorY(colFillFloorY);
-            if (!fastSurfaceOnly && streamsRunner != null) {
-                streamsRunner.runPreStructureSteps(
-                        ctx.getGenLevel(), cx, cz, surfaceYs, ctx.getRandom(), ctx.getDecorationSeed()
-                );
-            }
-            if (structurePlacer != null && !overlappingStarts.isEmpty()) {
-                structurePlacer.placeSurfaceStructures(ctx.getGenLevel(), cx, cz, overlappingStarts);
-            }
-            treePlacer.placeVisualFeaturesOn(ctx, cx, cz, !fastSurfaceOnly);
-            if (!fastSurfaceOnly && streamsRunner != null) {
-                streamsRunner.runPostDecorationSteps(
-                        ctx.getGenLevel(), cx, cz, surfaceYs, ctx.getRandom(), ctx.getDecorationSeed()
-                );
-            }
-            neighborOverhangs = ctx.getGenLevel().exportNeighborOverhangs();
-        } else {
-            placeZeroLockTrees(cx, cz, seaLevel, surfaceYs, biomeIds, blockSections, biomeSections);
+        if (surfaceOnly) {
             neighborOverhangs = Collections.emptyMap();
+        } else {
+            ExactSeedTreePlacer treePlacer = engine.getExactTreePlacer();
+            StreamsReflowingRunner streamsRunner = engine.getStreamsReflowingRunner();
+            if (treePlacer != null) {
+                VoxelRegionContext ctx = treePlacer.createContext(
+                        cx, cz, seaLevel, surfaceYs, biomeIds, blockSections, biomeSections
+                );
+                ctx.setColFillFloorY(colFillFloorY);
+                if (streamsRunner != null) {
+                    streamsRunner.runPreStructureSteps(
+                            ctx.getGenLevel(), cx, cz, surfaceYs, ctx.getRandom(), ctx.getDecorationSeed()
+                    );
+                }
+                if (structurePlacer != null && !overlappingStarts.isEmpty()) {
+                    structurePlacer.placeSurfaceStructures(ctx.getGenLevel(), cx, cz, overlappingStarts);
+                }
+                treePlacer.placeVisualFeaturesOn(ctx, cx, cz, allowDeepCaves);
+                if (streamsRunner != null) {
+                    streamsRunner.runPostDecorationSteps(
+                            ctx.getGenLevel(), cx, cz, surfaceYs, ctx.getRandom(), ctx.getDecorationSeed()
+                    );
+                }
+                neighborOverhangs = ctx.getGenLevel().exportNeighborOverhangs();
+            } else {
+                placeZeroLockTrees(cx, cz, seaLevel, surfaceYs, biomeIds, blockSections, biomeSections);
+                neighborOverhangs = Collections.emptyMap();
+            }
         }
 
         // Step 10 (TOP_LAYER_MODIFICATION) + ground flora
@@ -288,7 +299,7 @@ final class DetailLodChunkGenerator {
                         if (CoarseCaveCarver.getVoxel(blockSections, lx, highestSolidY + 1, lz) == BlockPalette.AIR_ID) {
                             CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestSolidY + 1, lz, engine.snowLayerId, bId);
                         }
-                    } else if (sy >= seaLevel && resolvedTop == engine.grassBlockId && highestSolidY == sy
+                    } else if (!surfaceOnly && sy >= seaLevel && resolvedTop == engine.grassBlockId && highestSolidY == sy
                             && CoarseCaveCarver.getVoxel(blockSections, lx, sy + 1, lz) == BlockPalette.AIR_ID) {
                         int decorId = surfaceClassifier.pickGroundDetail(bId, wx, wz, sy, resolvedTop);
                         if (decorId != BlockPalette.AIR_ID) {

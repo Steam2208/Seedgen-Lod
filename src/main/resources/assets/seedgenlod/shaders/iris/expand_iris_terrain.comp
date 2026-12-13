@@ -80,6 +80,41 @@ uniform vec2 u_ShadowNearOrigin;
 uniform vec2 u_ShadowFarOrigin;
 uniform float u_ShadowNearSpan;
 uniform float u_ShadowFarSpan;
+uniform int u_VanillaMaskEnabled;
+uniform ivec2 u_VanillaMaskOrigin;
+uniform uint u_VanillaChunkMask[128];
+
+bool isVanillaChunkCovered(int cx, int cz) {
+    int dx = cx - u_VanillaMaskOrigin.x;
+    int dz = cz - u_VanillaMaskOrigin.y;
+    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
+        return false;
+    }
+    uint bitIdx = uint((dz << 6) | dx);
+    return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
+}
+
+bool isCoarseQuadCoveredByVanilla(ivec3 secOriginI, int scaleXZ, uint face, int iqx, int iqz, int iw, int ih) {
+    if (u_VanillaMaskEnabled == 0 || scaleXZ <= 1) {
+        return false;
+    }
+    int minWx = secOriginI.x + iqx * scaleXZ;
+    int minWz = secOriginI.z + iqz * scaleXZ;
+    int spanX = (face == 0u || face == 1u) ? scaleXZ : (iw * scaleXZ);
+    int spanZ = (face == 4u || face == 5u) ? scaleXZ : ((face == 2u || face == 3u) ? (ih * scaleXZ) : (iw * scaleXZ));
+    int cMinX = minWx >> 4;
+    int cMaxX = (minWx + spanX - 1) >> 4;
+    int cMinZ = minWz >> 4;
+    int cMaxZ = (minWz + spanZ - 1) >> 4;
+    for (int cz = cMinZ; cz <= cMaxZ; cz++) {
+        for (int cx = cMinX; cx <= cMaxX; cx++) {
+            if (!isVanillaChunkCovered(cx, cz)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 float sampleSunVisibility(vec3 worldPos) {
     if (u_SunShadowEnabled == 0) {
@@ -303,6 +338,10 @@ void main() {
         float w = float(iw);
         float h = float(ih);
         uint face = (word0 >> 20u) & 0x7u;
+        if (!isLod0 && face < 6u && isCoarseQuadCoveredByVanilla(
+                sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih)) {
+            continue;
+        }
         uint shape = (word0 >> 26u) & 0x3u;
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
         uint packedLight = ((max(1u, skyAtten >= 14u ? 1u : (15u - skyAtten)) * 16u) << 16u) | (blockLight * 16u);

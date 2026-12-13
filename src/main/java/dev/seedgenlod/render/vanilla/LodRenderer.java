@@ -77,6 +77,7 @@ public final class LodRenderer {
             IrisCompat::isUniversalGbufferSupported
     );
     private final dev.seedgenlod.lod.LodQuadTree quadTree = new dev.seedgenlod.lod.LodQuadTree();
+    private final dev.seedgenlod.lod.VanillaChunkCoverage vanillaCoverage = new dev.seedgenlod.lod.VanillaChunkCoverage();
     private final dev.seedgenlod.lod.GazeFocusTracker gazeFocusTracker = new dev.seedgenlod.lod.GazeFocusTracker();
     @Nullable
     private volatile dev.seedgenlod.lod.GazeFocusTracker.HeightSampler gazeHeightSampler;
@@ -260,20 +261,26 @@ public final class LodRenderer {
         boolean undergroundCam = (camSkyLight <= 2) || (camPos.y < (groundYBelowCam - 6.0));
 
         float vanillaCutoffBlocks = 0.0f;
-        if (camPos.y <= seaCutoffY && vanillaDistChunks >= 5 && !undergroundCam) {
+        if (vanillaDistChunks >= 2) {
             int camChunkX = curCamChunkX;
             int camChunkZ = curCamChunkZ;
             long nowNs = System.nanoTime();
             if (camChunkX != cachedVanillaChunkX || camChunkZ != cachedVanillaChunkZ
                     || vanillaDistChunks != cachedVanillaDist
-                    || (nowNs - cachedVanillaSampleNs) >= 200_000_000L) {
-                cachedVanillaRadius = measureLoadedVanillaRadius(mc.level, camPos, vanillaDistChunks);
+                    || (nowNs - cachedVanillaSampleNs) >= 150_000_000L) {
+                cachedVanillaRadius = sampleVanillaCoverageAndRadius(
+                        mc.level, camChunkX, camChunkZ, vanillaDistChunks, vanillaCoverage);
                 cachedVanillaChunkX = camChunkX;
                 cachedVanillaChunkZ = camChunkZ;
                 cachedVanillaDist = vanillaDistChunks;
                 cachedVanillaSampleNs = nowNs;
             }
-            vanillaCutoffBlocks = Math.max(0.0f, (cachedVanillaRadius - 7.0f) * 16.0f);
+            if (cachedVanillaRadius >= 3) {
+                vanillaCutoffBlocks = Math.max(0.0f, (cachedVanillaRadius - 2.0f) * 16.0f);
+            }
+        } else {
+            vanillaCoverage.clear();
+            cachedVanillaRadius = 0;
         }
 
         // Extend vanilla's projection depth planes while preserving view bobbing, hurt shake, sprint FOV, and zoom
@@ -340,6 +347,7 @@ public final class LodRenderer {
                 frustumPlanes,
                 focusTarget,
                 maxLod0SplitDistBlocks,
+                vanillaCoverage,
                 arena::setColumnCutDraw
         );
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CUT, System.nanoTime() - cpuCutStartNs);
@@ -348,7 +356,7 @@ public final class LodRenderer {
         float hiZRenderScale = shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f;
         frustumHiZStage.runFrustumCull(
                 arena, gpuProfiler, camPos, vanillaCutoffBlocks, maxLodDistBlocks,
-                sectionCount, frustumPlanes, allowHiZ, hiZRenderScale);
+                sectionCount, frustumPlanes, allowHiZ, hiZRenderScale, vanillaCoverage);
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CULL, System.nanoTime() - cpuCullStartNs);
         if (!sunShadowsUpdatedThisFrame) {
             updateSunShadowsForFrame(mc.level, camPos, shaderActive);
@@ -382,7 +390,8 @@ public final class LodRenderer {
                 sectionCount,
                 gpuProfiler,
                 shadowPipeline.getClipmap(),
-                (depthTex, w, h) -> frustumHiZStage.buildHiZPyramid(gpuProfiler, depthTex, w, h, viewProj, camPos)
+                (depthTex, w, h) -> frustumHiZStage.buildHiZPyramid(gpuProfiler, depthTex, w, h, viewProj, camPos),
+                vanillaCoverage
         );
 
         long cpuDrawStartNs = System.nanoTime();
@@ -424,15 +433,16 @@ public final class LodRenderer {
             int sz = dev.seedgenlod.lod.LodWorldPyramid.unpackSz(colKey);
             boolean activeOnGpu = arena.hasActiveColumn(colKey);
             boolean readyNow;
-            if (!activeOnGpu) {
-                readyNow = false;
-            } else if (quadTree.isColumnGpuReady(colKey)) {
-                readyNow = true;
+            if (activeOnGpu) {
+                readyNow = quadTree.isColumnGpuReady(colKey) || !pyramid.hasPendingColumnMesh(colKey);
             } else {
-                readyNow = !pyramid.hasPendingColumnMesh(colKey);
+                boolean presentInRam = (level == 0)
+                        ? (pyramid.hasAnyNonEmptySection(0, sx, sz) || pyramid.isChunkAuthored(sx, sz))
+                        : pyramid.hasAllFourQuadrantsContent(level, sx, sz);
+                readyNow = presentInRam && !pyramid.hasPendingColumnMesh(colKey);
             }
             quadTree.setColumnGpuReady(level, sx, sz, readyNow);
-            if (readyNow) {
+            if (readyNow && activeOnGpu) {
                 shadowPipeline.enqueueDirtyColumn(colKey);
                 int[] yRange = pyramid.sampleColumnSurfaceYRange(level, sx, sz);
                 if (yRange != null) {
@@ -459,6 +469,10 @@ public final class LodRenderer {
     public void clearWorld() {
         meshWorker.clearQueue();
         quadTree.clear();
+        vanillaCoverage.clear();
+        cachedVanillaChunkX = Integer.MIN_VALUE;
+        cachedVanillaChunkZ = Integer.MIN_VALUE;
+        cachedVanillaRadius = 0;
         gazeFocusTracker.clear();
         touchedColumns.clear();
         shadowPipeline.clearWorld();
@@ -509,18 +523,55 @@ public final class LodRenderer {
         }
     }
 
-    private static int measureLoadedVanillaRadius(ClientLevel level, Vec3 camPos, int maxDistChunks) {
-        int cx = Mth.floor(camPos.x) >> 4;
-        int cz = Mth.floor(camPos.z) >> 4;
+    private static int sampleVanillaCoverageAndRadius(
+            ClientLevel level,
+            int camChunkX,
+            int camChunkZ,
+            int maxDistChunks,
+            dev.seedgenlod.lod.VanillaChunkCoverage outCoverage
+    ) {
         var chunkSource = level.getChunkSource();
-        int maxR = Math.min(maxDistChunks, 32);
+        int maxR = Math.min(maxDistChunks, 31);
+        outCoverage.reset(camChunkX - 32, camChunkZ - 32);
+
+        int padR = maxR + 1;
+        int gridSpan = padR * 2 + 1;
+        boolean[] readyGrid = new boolean[gridSpan * gridSpan];
+        for (int dz = -padR; dz <= padR; dz++) {
+            int row = (dz + padR) * gridSpan;
+            for (int dx = -padR; dx <= padR; dx++) {
+                readyGrid[row + (dx + padR)] = isVanillaChunkReady(chunkSource.getChunkNow(camChunkX + dx, camChunkZ + dz));
+            }
+        }
+
+        double safeRad = Math.max(1.25, maxDistChunks - 1.5);
+        double safeRadSq = safeRad * safeRad;
+        for (int dz = -maxR; dz <= maxR; dz++) {
+            int r0 = (dz + padR) * gridSpan;
+            int rN = (dz - 1 + padR) * gridSpan;
+            int rS = (dz + 1 + padR) * gridSpan;
+            for (int dx = -maxR; dx <= maxR; dx++) {
+                if (dx * dx + dz * dz > safeRadSq) {
+                    continue;
+                }
+                int col = dx + padR;
+                if (readyGrid[r0 + col]
+                        && readyGrid[r0 + col - 1]
+                        && readyGrid[r0 + col + 1]
+                        && readyGrid[rN + col]
+                        && readyGrid[rS + col]) {
+                    outCoverage.setChunkCovered(camChunkX + dx, camChunkZ + dz);
+                }
+            }
+        }
+
         int completeSquare = 0;
         for (int r = 1; r <= maxR; r++) {
             for (int d = -r; d <= r; d++) {
-                if (!isVanillaChunkReady(chunkSource.getChunkNow(cx + d, cz - r))
-                        || !isVanillaChunkReady(chunkSource.getChunkNow(cx + d, cz + r))
-                        || !isVanillaChunkReady(chunkSource.getChunkNow(cx - r, cz + d))
-                        || !isVanillaChunkReady(chunkSource.getChunkNow(cx + r, cz + d))) {
+                if (!readyGrid[(d + padR) * gridSpan + (-r + padR)]
+                        || !readyGrid[(d + padR) * gridSpan + (r + padR)]
+                        || !readyGrid[(-r + padR) * gridSpan + (d + padR)]
+                        || !readyGrid[(r + padR) * gridSpan + (d + padR)]) {
                     return completeSquare;
                 }
             }

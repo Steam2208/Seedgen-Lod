@@ -228,7 +228,7 @@ final class LodColumnCodec {
     ) throws IOException {
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(rawPayload));
         int count = in.readUnsignedShort();
-        if (count > 128) {
+        if (count > 512) {
             return null;
         }
         if (count == 0) {

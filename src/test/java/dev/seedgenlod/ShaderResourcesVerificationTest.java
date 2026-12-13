@@ -279,4 +279,26 @@ final class ShaderResourcesVerificationTest {
                 "Underground cave upgrade must use decorated carved chunk path with overhangs");
     }
 
+    @Test
+    void cullAndExpandShadersEnforceVanillaLoadedChunkMask() throws Exception {
+        try (var cullIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp");
+             var fragIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var irisIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp");
+             var dhIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp")) {
+            assertNotNull(cullIn);
+            assertNotNull(fragIn);
+            assertNotNull(irisIn);
+            assertNotNull(dhIn);
+            String cull = new String(cullIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String frag = new String(fragIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String iris = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dh = new String(dhIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+
+            assertEquals(true, cull.contains("u_VanillaChunkMask") && cull.contains("isSectionCoveredByVanilla"));
+            assertEquals(true, frag.contains("u_VanillaChunkMask") && frag.contains("isVanillaChunkCovered"));
+            assertEquals(true, iris.contains("u_VanillaChunkMask") && iris.contains("isCoarseQuadCoveredByVanilla"));
+            assertEquals(true, dh.contains("u_VanillaChunkMask") && dh.contains("isCoarseQuadCoveredByVanilla"));
+        }
+    }
+
 }

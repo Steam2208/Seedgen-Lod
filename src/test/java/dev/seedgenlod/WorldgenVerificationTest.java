@@ -736,7 +736,7 @@ final class WorldgenVerificationTest {
         boolean mountainBorder = (boolean) isCaveVoxel.invoke(
                 null, 0, 4, 8, 84, idxBorder, colBorder, false,
                 opaqueMask, caveSolidCover, caveSurfaceRoofY, passedCaveRoof);
-        assertEquals(true, mountainBorder, "Mountain cave border wall (>= y52) under thick rock must receive TAG_CAVE_OPAQUE");
+        assertEquals(false, mountainBorder, "Unshaded chunk-border cliff walls must not be falsely blackened as caves");
 
         // 2) LodGreedyMesher must attenuate TAG_PARTIAL sub-boxes (dripstone/stalactite) touching cave walls
         LodSection partialCaveSec = new LodSection(0, 0, 0, 0);
@@ -893,7 +893,7 @@ final class WorldgenVerificationTest {
                 && compilerSrc.contains("getDeclaredMethod(\"formations\")"),
                 "Underground LOD0 must run underground decoration features and LOD1-3 must sample KarstFormations");
 
-        // 9) Exposed SOLID_INTERIOR_SENTINEL under cave overburden & distant hanging TAG_CROSS must stay dark
+        // 9) Underside ceiling of SOLID_INTERIOR_SENTINEL in cave section darkens while sunlit open-sky sides stay bright
         LodSection sentinelRoofSec = new LodSection(0, 0, 2, 0);
         sentinelRoofSec.set(8, 8, 8, LodSection.SOLID_INTERIOR_SENTINEL, 0L);
         sentinelRoofSec.set(8, 9, 8, LodSection.SOLID_INTERIOR_SENTINEL, 0L);
@@ -901,35 +901,41 @@ final class WorldgenVerificationTest {
         sentinelRoofSec.set(14, 10, 14, (LodSection.TAG_CROSS << 24) | 0x0077AA44, 14L); // hanging cave_vines > 2 blocks away
         LodGreedyMesher.SectionMeshData sentinelMesh = LodGreedyMesher.mesh(sentinelRoofSec, null, null);
         int[] sq = sentinelMesh.packedQuads();
-        boolean sawDarkSentinelRoof = false;
+        boolean sawDarkSentinelCeiling = false;
+        boolean sawLitSentinelSide = false;
         boolean sawDarkFarVine = false;
         for (int q = 0; q < sentinelMesh.quadCount(); q++) {
             int w0 = sq[q * 4];
             int color = sq[q * 4 + 1];
             int qx = w0 & 0xF, qy = (w0 >>> 4) & 0xF, qz = (w0 >>> 8) & 0xF;
+            int face = (w0 >>> 20) & 0x7;
             int atten = (w0 >>> 28) & 0xF;
             if (qx == 8 && qz == 8 && qy == 8) {
-                assertEquals(14, atten, "Exposed interior sentinel beneath overburden in cave section must get skyAtten=14");
-                assertEquals(LodSection.TAG_CAVE_OPAQUE, (color >>> 24) & 0xFF,
-                        "Exposed interior sentinel in cave must materialize with TAG_CAVE_OPAQUE");
-                sawDarkSentinelRoof = true;
+                if (face == LodGreedyMesher.FACE_NEG_Y) {
+                    assertEquals(14, atten, "Underside ceiling face in cave section must get skyAtten=14");
+                    assertEquals(LodSection.TAG_CAVE_OPAQUE, (color >>> 24) & 0xFF);
+                    sawDarkSentinelCeiling = true;
+                } else {
+                    assertEquals(0, atten, "Open-sky side face of interior sentinel must stay sunlit skyAtten=0");
+                    sawLitSentinelSide = true;
+                }
             }
             if (qx == 14 && qz == 14 && qy == 10) {
                 assertEquals(14, atten, "Hanging TAG_CROSS vine far from walls in cave section must get skyAtten=14");
                 sawDarkFarVine = true;
             }
         }
-        assertEquals(true, sawDarkSentinelRoof && sawDarkFarVine,
-                "Exposed sentinel ceiling and far hanging vine in cave section must darken cleanly");
+        assertEquals(true, sawDarkSentinelCeiling && sawLitSentinelSide && sawDarkFarVine,
+                "Sentinel ceiling underside & cave vine darken while open-sky sides stay sunlit");
 
-        // 10) Pure interior sentinel box inside cave section (outside 2-voxel halo) must still downsample to TAG_CAVE_OPAQUE
+        // 10) Distant unrelated cave in corner must NOT darken sunlit interior rock across the section
         int[] deepCaveSentinelChild = new int[LodSection.VOLUME];
         deepCaveSentinelChild[LodSection.index(2, 4, 2)] = LodSection.SOLID_INTERIOR_SENTINEL;
         deepCaveSentinelChild[LodSection.index(3, 4, 2)] = LodSection.SOLID_INTERIOR_SENTINEL;
         deepCaveSentinelChild[LodSection.index(14, 14, 14)] = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x555555;
         int deepDownsampled = (int) downsample.invoke(null, deepCaveSentinelChild, 2, 4, 2, 2);
-        assertEquals(LodSection.TAG_CAVE_OPAQUE, (deepDownsampled >>> 24) & 0xFF,
-                "Interior sentinel box inside cave section must keep TAG_CAVE_OPAQUE");
+        assertEquals(LodSection.TAG_OPAQUE, (deepDownsampled >>> 24) & 0xFF,
+                "Unrelated cave across the section must not pollute sunlit rock with TAG_CAVE_OPAQUE");
 
         // 11) Mid-cavern TAG_PARTIAL dripstone tips covered by ceiling in sy+1 must darken via caveCoveredMask
         try (LodWorldPyramid coverPyramid = new LodWorldPyramid()) {
@@ -1010,5 +1016,359 @@ final class WorldgenVerificationTest {
         assertEquals(true, skipMethod.invoke(null, "single[ctov:village/plains/farms/small_farm_1]"));
         assertEquals(false, skipMethod.invoke(null, "single[ctov:village/plains/houses/farmhouse_1]"));
         assertEquals(false, skipMethod.invoke(null, "single[minecraft:village/plains/houses/plains_small_house_1]"));
+    }
+
+    @Test
+    void twoPassDetailModeAndQueuePriorityWorkTogether() {
+        assertEquals(3, AutonomousWorldGenEngine.DetailPassMode.values().length);
+        assertEquals(AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY,
+                AutonomousWorldGenEngine.DetailPassMode.values()[0]);
+        assertEquals(AutonomousWorldGenEngine.DetailPassMode.SURFACE_FEATURES,
+                AutonomousWorldGenEngine.DetailPassMode.values()[1]);
+        assertEquals(AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES,
+                AutonomousWorldGenEngine.DetailPassMode.values()[2]);
+
+        dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue =
+                new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 16);
+        long demandKey = LodWorldPyramid.packKey(0, 1, 0, 1);
+        assertEquals(true, queue.enqueueDemandPriority(demandKey));
+        assertEquals(true, queue.hasImmediateWork(), "Demand work must block Pass-2 upgrades");
+
+        long[] batch = new long[8];
+        int polled = queue.pollBatch(batch, batch.length);
+        assertEquals(true, polled > 0);
+        // Once demand & immediate pending surface queues are drained, hasImmediateWork() turns false
+        while (queue.hasImmediateWork()) {
+            assertEquals(true, queue.pollBatch(batch, batch.length) > 0);
+        }
+        assertFalse(queue.hasImmediateWork(), "Drained immediate surface queue must allow Pass-2 detail upgrades");
+
+        // Verify Pass-1 -> Pass-2 re-ingestion replaces Pass-1 voxels cleanly and adds canopy sections
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] groundColors = new int[LodSection.VOLUME];
+            long[] groundUvs = new long[LodSection.VOLUME];
+            int groundColor = (LodSection.TAG_OPAQUE << 24) | 0x0044AA44;
+            groundColors[LodSection.index(5, 10, 5)] = groundColor;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 3, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, groundColors, groundUvs))
+            ));
+            assertEquals(true, pyramid.hasAnyNonEmptySection(0, 3, 0));
+            assertEquals(groundColor, pyramid.getSection(0, 3, 4, 0).get(5, 10, 5));
+            assertEquals(null, pyramid.getSection(0, 3, 5, 0));
+
+            int[] upgradedGround = new int[LodSection.VOLUME];
+            int upgradedColor = (LodSection.TAG_OPAQUE << 24) | 0x00775533;
+            upgradedGround[LodSection.index(5, 10, 5)] = upgradedColor;
+            int[] canopyColors = new int[LodSection.VOLUME];
+            long[] canopyUvs = new long[LodSection.VOLUME];
+            int leafColor = (LodSection.TAG_OPAQUE << 24) | 0x00228822;
+            canopyColors[LodSection.index(5, 2, 5)] = leafColor;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 3, 0,
+                    List.of(
+                            new AutonomousWorldGenEngine.GeneratedSectionData(4, upgradedGround, groundUvs),
+                            new AutonomousWorldGenEngine.GeneratedSectionData(5, canopyColors, canopyUvs)
+                    )
+            ));
+            assertEquals(upgradedColor, pyramid.getSection(0, 3, 4, 0).get(5, 10, 5),
+                    "Pass-2 re-ingestion must update Pass-1 surface sections");
+            LodSection canopy = pyramid.getSection(0, 3, 5, 0);
+            assertNotNull(canopy, "Pass-2 re-ingestion must populate upper tree canopy sections");
+            assertEquals(leafColor, canopy.get(5, 2, 5));
+        }
+
+        // Verify ThreadPoolExecutor scaling both upward and downward without IllegalArgumentException
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+                4, 4, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>()
+        );
+        try {
+            var resizeMethod = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class
+                    .getDeclaredMethod("resizeExecutorPool", java.util.concurrent.ThreadPoolExecutor.class, int.class);
+            resizeMethod.setAccessible(true);
+            resizeMethod.invoke(null, pool, 14);
+            assertEquals(14, pool.getCorePoolSize());
+            assertEquals(14, pool.getMaximumPoolSize());
+            resizeMethod.invoke(null, pool, 3);
+            assertEquals(3, pool.getCorePoolSize());
+            assertEquals(3, pool.getMaximumPoolSize());
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void vanillaSkyLightAndOpenSkySidesNeverBlackenMountains() throws Exception {
+        // 1) Mountain border side face (x=0) with a non-empty upper slope section (POS_Y != null) must keep skyAtten=0
+        LodSection sec = new LodSection(0, 0, 5, 0);
+        sec.set(0, 8, 8, (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D, 10L);
+        sec.set(0, 9, 8, LodSection.SOLID_INTERIOR_SENTINEL, 0L);
+        LodSection upperSlope = new LodSection(0, 0, 6, 0);
+        upperSlope.set(12, 0, 8, (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D, 10L);
+        LodSection negXEmpty = new LodSection(0, -1, 5, 0);
+        negXEmpty.set(15, 3, 8, (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D, 10L);
+        LodSection[] neighbors = new LodSection[6];
+        neighbors[LodGreedyMesher.FACE_POS_Y] = upperSlope;
+        neighbors[LodGreedyMesher.FACE_NEG_X] = negXEmpty;
+        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec, neighbors);
+        boolean checkedBorderSide = false;
+        for (int q = 0; q < mesh.quadCount(); q++) {
+            int w0 = mesh.packedQuads()[q * 4];
+            int qx = w0 & 0xF, qy = (w0 >>> 4) & 0xF, qz = (w0 >>> 8) & 0xF;
+            int face = (w0 >>> 20) & 0x7;
+            int atten = (w0 >>> 28) & 0xF;
+            if (qx == 0 && qz == 8 && qy == 8 && face == LodGreedyMesher.FACE_NEG_X) {
+                assertEquals(0, atten, "Border cliff side facing open air in neighbor section must stay sunlit");
+                checkedBorderSide = true;
+            }
+        }
+        assertEquals(true, checkedBorderSide, "Must emit border cliff face at x=0");
+
+        // 2) LodColumnIngestor vanilla skylight sampler: sunlit slope air (skyLight=15) vs enclosed cave (skyLight=0)
+        Class<?> ingestorClass = Class.forName("dev.seedgenlod.lod.LodColumnIngestor");
+        var sampleSky = ingestorClass.getDeclaredMethod(
+                "sampleMaxAdjacentSkyLight",
+                int.class, int.class, int.class, int.class, int.class,
+                boolean[].class,
+                net.minecraft.world.level.chunk.LevelChunkSection[].class,
+                net.minecraft.world.level.chunk.DataLayer[].class);
+        sampleSky.setAccessible(true);
+
+        boolean[] opaqueMask = new boolean[LodSection.VOLUME];
+        opaqueMask[LodSection.index(5, 5, 5)] = true;
+        var chunkSections = new net.minecraft.world.level.chunk.LevelChunkSection[1];
+        var skyLayers = new net.minecraft.world.level.chunk.DataLayer[]{new net.minecraft.world.level.chunk.DataLayer(0)};
+        int darkSky = (int) sampleSky.invoke(null, 0, 5, 5, 5, LodSection.index(5, 5, 5), opaqueMask, chunkSections, skyLayers);
+        assertEquals(0, darkSky, "Enclosed cave air with vanilla skyLight=0 must report 0");
+
+        skyLayers[0].set(6, 5, 5, 15);
+        int litSky = (int) sampleSky.invoke(null, 0, 5, 5, 5, LodSection.index(5, 5, 5), opaqueMask, chunkSections, skyLayers);
+        assertEquals(15, litSky, "Open cliff face adjacent to vanilla skyLight=15 must report 15");
+
+        // 3) Top-down LOD downsampling: subsurface untinted white dirt (0xFFFFFFFF) beneath grass must NOT wash out grass green
+        var downsample = LodWorldPyramid.class.getDeclaredMethod(
+                "downsampleBoxArray", int[].class, int.class, int.class, int.class, int.class);
+        downsample.setAccessible(true);
+        int[] grassOverWhiteDirt = new int[LodSection.VOLUME];
+        int pureGrass = (LodSection.TAG_OPAQUE << 24) | 0x005C8D3E;
+        int untintedDirt = (LodSection.TAG_OPAQUE << 24) | 0x00FFFFFF;
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                grassOverWhiteDirt[LodSection.index(dx, 1, dz)] = pureGrass;
+                grassOverWhiteDirt[LodSection.index(dx, 0, dz)] = untintedDirt;
+            }
+        }
+        int downsampledGrass = (int) downsample.invoke(null, grassOverWhiteDirt, 0, 0, 0, 2);
+        assertEquals(pureGrass, downsampledGrass,
+                "Subsurface untinted white dirt at chunk borders must not gray-wash surface grass");
+
+        // 4) Giant multi-section cavern (>16 blocks tall): section border seams must keep skyAtten=14 via neighborBorderCaveMask
+        try (LodWorldPyramid cavePyramid = new LodWorldPyramid()) {
+            LodSection center = cavePyramid.getOrCreateSection(0, 0, 1, 0);
+            LodSection neighbor = cavePyramid.getOrCreateSection(0, -1, 1, 0);
+            LodSection neighborRoof = cavePyramid.getOrCreateSection(0, -1, 2, 0);
+            LodSection centerRoof = cavePyramid.getOrCreateSection(0, 0, 2, 0);
+            int caveFloor = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00555555;
+            int ceilingStone = (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D;
+            for (int zz = 7; zz <= 9; zz++) {
+                center.set(0, 2, zz, caveFloor, 10L);
+                center.set(1, 2, zz, caveFloor, 10L);
+                neighbor.set(15, 2, zz, caveFloor, 10L);
+                for (int y = 0; y < 8; y++) {
+                    neighborRoof.set(15, y, zz, ceilingStone, 10L);
+                    centerRoof.set(0, y, zz, ceilingStone, 10L);
+                    centerRoof.set(1, y, zz, ceilingStone, 10L);
+                }
+            }
+            long[] coverMask = cavePyramid.computeCaveCoveredColumnMask(0, 0, 1, 0);
+            long neighborBorderMask = cavePyramid.computeNeighborBorderCaveMask(0, 0, 1, 0);
+            assertEquals(true, ((neighborBorderMask >>> (16 + 8)) & 1L) != 0L,
+                    "-X neighbor column (15, 8) under cavern roof must set bit in neighborBorderCaveMask");
+
+            LodSection[] caveNeighbors = new LodSection[6];
+            caveNeighbors[LodGreedyMesher.FACE_NEG_X] = neighbor;
+            caveNeighbors[LodGreedyMesher.FACE_POS_Y] = centerRoof;
+            LodGreedyMesher.SectionMeshData caveMesh = LodGreedyMesher.mesh(
+                    center, caveNeighbors, null, coverMask, neighborBorderMask);
+            boolean checkedCaveTop = false;
+            boolean checkedCaveSkirt = false;
+            for (int q = 0; q < caveMesh.quadCount(); q++) {
+                int w0 = caveMesh.packedQuads()[q * 4];
+                int qx = w0 & 0xF, qy = (w0 >>> 4) & 0xF, qz = (w0 >>> 8) & 0xF;
+                int face = (w0 >>> 20) & 0x7;
+                if (qx == 0 && qz == 7 && qy == 2) {
+                    int atten = (w0 >>> 28) & 0xF;
+                    if (face == LodGreedyMesher.FACE_POS_Y) {
+                        assertEquals(14, atten, "Giant cavern border top must keep skyAtten=14");
+                        checkedCaveTop = true;
+                    } else if (face == LodGreedyMesher.FACE_NEG_X) {
+                        assertEquals(14, atten, "Giant cavern border seam skirt must keep skyAtten=14");
+                        checkedCaveSkirt = true;
+                    }
+                }
+            }
+            assertEquals(true, checkedCaveTop && checkedCaveSkirt,
+                    "Must emit dark cave border top and seam skirt quads at (0, 2, 7..9)");
+        }
+
+        // 5) Shallow cave under a thin 2-block TAG_OPAQUE surface roof: ceiling underside & inner wall must darken (skyAtten=14), while top surface stays sunlit (0)
+        LodSection shallowCave = new LodSection(0, 0, 1, 0);
+        int shallowFloor = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00444444;
+        int roofStone = (LodSection.TAG_OPAQUE << 24) | 0x008A8A8A;
+        int surfaceGrass = (LodSection.TAG_OPAQUE << 24) | 0x005C8D3E;
+        for (int zz = 5; zz <= 9; zz++) {
+            for (int xx = 5; xx <= 9; xx++) {
+                shallowCave.set(xx, 2, zz, shallowFloor, 10L);
+                shallowCave.set(xx, 8, zz, roofStone, 10L);
+                shallowCave.set(xx, 9, zz, surfaceGrass, 10L);
+            }
+        }
+        // Enclosed inner pillar/wall facing into the 2-block roofed cavern at (6, 6, 7) -> (7, 6, 7)
+        shallowCave.set(6, 6, 7, roofStone, 10L);
+        LodGreedyMesher.SectionMeshData shallowMesh = LodGreedyMesher.mesh(
+                shallowCave, new LodSection[6], null, null, 0L);
+        boolean checkedRoofTop = false;
+        boolean checkedCeilingUnderside = false;
+        boolean checkedInnerWall = false;
+        for (int q = 0; q < shallowMesh.quadCount(); q++) {
+            int w0 = shallowMesh.packedQuads()[q * 4];
+            int qx = w0 & 0xF, qy = (w0 >>> 4) & 0xF, qz = (w0 >>> 8) & 0xF;
+            int w = ((w0 >>> 12) & 0xF) + 1;
+            int d = ((w0 >>> 16) & 0xF) + 1;
+            int face = (w0 >>> 20) & 0x7;
+            int atten = (w0 >>> 28) & 0xF;
+            if (face == LodGreedyMesher.FACE_POS_Y && qy == 9 && qx <= 7 && qx + w > 7 && qz <= 7 && qz + d > 7) {
+                assertEquals(0, atten, "Surface grass top above shallow cave must stay sunlit (skyAtten=0)");
+                checkedRoofTop = true;
+            } else if (face == LodGreedyMesher.FACE_NEG_Y && qy == 8 && qx <= 7 && qx + w > 7 && qz <= 7 && qz + d > 7) {
+                assertEquals(14, atten, "Thin 2-block shallow cave ceiling underside must not emit white sunlit voxel");
+                checkedCeilingUnderside = true;
+            } else if (face == LodGreedyMesher.FACE_POS_X && qx == 6 && qy == 6 && qz == 7) {
+                assertEquals(14, atten, "Enclosed wall beneath shallow 2-block cave roof must stay dark (skyAtten=14)");
+                checkedInnerWall = true;
+            }
+        }
+        assertEquals(true, checkedRoofTop && checkedCeilingUnderside && checkedInnerWall,
+                "Must emit sunlit roof top, dark shallow ceiling underside, and dark enclosed wall");
+
+        // 6) LOD1+ coarse cave floor tagged TAG_OPAQUE beneath a 3-voxel LOD1 roof must be covered and stay dark (skyAtten=14)
+        try (LodWorldPyramid lod1Pyramid = new LodWorldPyramid()) {
+            LodSection lod1FloorSec = lod1Pyramid.getOrCreateSection(1, 0, 1, 0);
+            LodSection lod1RoofSec = lod1Pyramid.getOrCreateSection(1, 0, 2, 0);
+            int coarseTagOpaqueFloor = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+            lod1FloorSec.set(4, 3, 4, coarseTagOpaqueFloor, 10L);
+            for (int ry = 2; ry <= 4; ry++) {
+                lod1RoofSec.set(4, ry, 4, coarseTagOpaqueFloor, 10L);
+            }
+            long[] lod1CoverMask = lod1Pyramid.computeCaveCoveredColumnMask(1, 0, 1, 0);
+            assertEquals(true, lod1CoverMask != null,
+                    "LOD1 3-voxel roof must produce non-null caveCoveredMask");
+            LodGreedyMesher.SectionMeshData lod1Mesh = LodGreedyMesher.mesh(
+                    lod1FloorSec, new LodSection[6], null, lod1CoverMask, 0L);
+            boolean checkedLod1CoveredShelf = false;
+            for (int q = 0; q < lod1Mesh.quadCount(); q++) {
+                int w0 = lod1Mesh.packedQuads()[q * 4];
+                int qx = w0 & 0xF, qy = (w0 >>> 4) & 0xF, qz = (w0 >>> 8) & 0xF;
+                int face = (w0 >>> 20) & 0x7;
+                if (qx == 4 && qy == 3 && qz == 4 && face == LodGreedyMesher.FACE_POS_Y) {
+                    int atten = (w0 >>> 28) & 0xF;
+                    assertEquals(14, atten, "LOD1 TAG_OPAQUE cave shelf under 3-voxel roof must keep skyAtten=14");
+                    checkedLod1CoveredShelf = true;
+                }
+            }
+            assertEquals(true, checkedLod1CoveredShelf, "Must emit dark LOD1 cave shelf quad at (4, 3, 4)");
+        }
+    }
+
+    @Test
+    void sparseCavityShellAndCaveSkirtsSealChunkBorders() {
+        // 1) Cross-chunk sparse trilinear cavity shell (7xNyx7 halo):
+        // Half-space cavern crossing x = 16 (wall along x <= 15, cave air for x >= 16)
+        int ny = 10; // -64 .. +8
+        int baseY = -64;
+        int[] fillFloorY = new int[256];
+        Arrays.fill(fillFloorY, 0);
+
+        // Case A: solid for x <= 15.5, air for x >= 15.5 -> Chunk 0 (lx=15) borders cave air at lx=16
+        double[] cornersA0 = new double[7 * ny * 7];
+        for (int gy = 0; gy < ny; gy++) {
+            for (int gz = 0; gz < 7; gz++) {
+                for (int gx = 0; gx < 7; gx++) {
+                    int wx = (gx - 1) * 4;
+                    // Positive (solid) at wx <= 12, negative (air) at wx >= 16 so midpoint <= 0 at wx >= 16, > 0 at wx=15
+                    double d = (wx <= 12) ? 0.5 : (wx == 16 ? -0.05 : -0.5);
+                    cornersA0[gy * 49 + gz * 7 + gx] = d;
+                }
+            }
+        }
+        boolean[] emittedAt15 = {false};
+        AutonomousWorldGenEngine.extractSparseCavityGrid(cornersA0, 7, ny, baseY, fillFloorY,
+                (lx, wy, lz, cgx, cgy, cgz, isFloorCap) -> {
+                    if (!isFloorCap && lx == 15 && wy == -20 && lz == 8) {
+                        emittedAt15[0] = true;
+                    }
+                });
+        assertEquals(true, emittedAt15[0],
+                "Chunk-border wall voxel (lx=15) adjacent to cave air at lx=16 must be emitted");
+
+        // Case B: air for x <= 15, solid for x >= 16 -> Chunk 1 (baseWx=16, lx=0) borders cave air at lx=-1
+        double[] cornersB1 = new double[7 * ny * 7];
+        for (int gy = 0; gy < ny; gy++) {
+            for (int gz = 0; gz < 7; gz++) {
+                for (int gx = 0; gx < 7; gx++) {
+                    int wx = 16 + ((gx - 1) * 4);
+                    double d = (wx <= 12) ? -0.5 : (wx == 16 ? 0.05 : 0.5);
+                    cornersB1[gy * 49 + gz * 7 + gx] = d;
+                }
+            }
+        }
+        boolean[] emittedAt0 = {false};
+        AutonomousWorldGenEngine.extractSparseCavityGrid(cornersB1, 7, ny, baseY, fillFloorY,
+                (lx, wy, lz, cgx, cgy, cgz, isFloorCap) -> {
+                    if (!isFloorCap && lx == 0 && wy == -20 && lz == 8) {
+                        emittedAt0[0] = true;
+                    }
+                });
+        assertEquals(true, emittedAt0[0],
+                "Chunk-border wall voxel (lx=0) adjacent to cave air at lx=-1 must be emitted");
+
+        // 2) GreedyMesher cave seam skirts: lateral air wall (z=6 solid, z=7 air) & shallow cave ceiling keep +X skirts
+        LodSection secA = new LodSection(0, 0, 1, 0);
+        LodSection secB = new LodSection(0, 1, 1, 0);
+        int caveWall = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00555555;
+        int caveRoof = (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D;
+        // Full vertical wall at z=6 (y=0..15) bordering air at z=7, plus shallow ceiling at y=10 (z=10..12)
+        for (int y = 0; y < 16; y++) {
+            secA.set(15, y, 6, caveWall, 10L);
+            secB.set(0, y, 6, caveWall, 10L);
+        }
+        secA.set(15, 10, 11, caveRoof, 10L);
+        secB.set(0, 10, 11, caveRoof, 10L);
+
+        LodSection[] neighbors = new LodSection[6];
+        neighbors[LodGreedyMesher.FACE_POS_X] = secB;
+        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(secA, neighbors);
+        boolean keptLateralWallSkirt = false;
+        boolean keptCeilingSkirt = false;
+        for (int q = 0; q < mesh.quadCount(); q++) {
+            int w0 = mesh.packedQuads()[q * 4];
+            int qx = w0 & 0xF, qy = (w0 >>> 4) & 0xF, qz = (w0 >>> 8) & 0xF;
+            int h = ((w0 >>> 16) & 0xF) + 1;
+            int face = (w0 >>> 20) & 0x7;
+            if (face == LodGreedyMesher.FACE_POS_X && qx == 15) {
+                if (qz == 6 && qy <= 8 && qy + h > 8) {
+                    keptLateralWallSkirt = true;
+                } else if (qz == 11 && qy == 10) {
+                    keptCeilingSkirt = true;
+                }
+            }
+        }
+        assertEquals(true, keptLateralWallSkirt,
+                "Vertical cave wall at chunk seam bordering lateral air must keep seam skirt");
+        assertEquals(true, keptCeilingSkirt,
+                "Shallow TAG_OPAQUE cave ceiling at chunk seam must keep seam skirt");
     }
 }

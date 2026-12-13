@@ -1,8 +1,10 @@
 package dev.seedgenlod.compat.iris;
 
+import dev.seedgenlod.lod.VanillaChunkCoverage;
 import dev.seedgenlod.render.common.ExpandedQuadArena;
 import dev.seedgenlod.render.common.FrameContext;
 import dev.seedgenlod.render.common.FrameState;
+import dev.seedgenlod.render.common.FrustumHiZStage;
 import dev.seedgenlod.render.common.DepthRangeMath;
 import dev.seedgenlod.render.common.ProjectionMath;
 import dev.seedgenlod.render.common.GlStateSnapshot;
@@ -125,7 +127,8 @@ public final class IrisLodRenderer implements LodRenderPipeline {
                 ctx.undergroundCam(),
                 ctx.profiler(),
                 ctx.hiZConsumer(),
-                ctx.sunShadowClipmap()
+                ctx.sunShadowClipmap(),
+                ctx.vanillaCoverage()
         );
     }
 
@@ -152,6 +155,26 @@ public final class IrisLodRenderer implements LodRenderPipeline {
             LodGpuProfiler profiler,
             FrameContext.DepthConsumer hiZConsumer,
             @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
+    ) {
+        return prepareAndRenderOpaque(
+                arena, expandedArena, vanillaProj, modelView, camPos, lodNear, lodFar, lodHorizon,
+                undergroundCam, profiler, hiZConsumer, sunShadowClipmap, null);
+    }
+
+    public boolean prepareAndRenderOpaque(
+            LodGpuArena arena,
+            ExpandedQuadArena expandedArena,
+            Matrix4f vanillaProj,
+            Matrix4f modelView,
+            Vec3 camPos,
+            float lodNear,
+            float lodFar,
+            float lodHorizon,
+            boolean undergroundCam,
+            LodGpuProfiler profiler,
+            FrameContext.DepthConsumer hiZConsumer,
+            @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @javax.annotation.Nullable VanillaChunkCoverage vanillaCoverage
     ) {
         if (!ensureReady(expandedArena)) {
             return false;
@@ -185,7 +208,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         try {
             depthStage.snapshotVanillaRealDepth(irisDepthTex, dims[0], dims[1]);
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
-            expandQuads(arena, expandedArena, camPos, terrainFormat, sunShadowClipmap);
+            expandQuads(arena, expandedArena, camPos, terrainFormat, sunShadowClipmap, vanillaCoverage);
             if (profiler != null) profiler.endPass();
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.DEPTH);
@@ -286,7 +309,8 @@ public final class IrisLodRenderer implements LodRenderPipeline {
             ExpandedQuadArena expandedArena,
             Vec3 camPos,
             VertexFormat terrainFormat,
-            @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
+            @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @javax.annotation.Nullable VanillaChunkCoverage vanillaCoverage
     ) {
         expandedArena.pollAsyncCapacityFeedback();
         syncVaos(expandedArena, terrainFormat);
@@ -330,6 +354,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         GL20C.glUniform1f(expandTerrainShader.getUniformLocation("u_SeaLevel"), seaLevel);
         GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_BlockAtlas"), 0);
         GL20C.glUniform2f(expandTerrainShader.getUniformLocation("u_SolidUv"), solidU, solidV);
+        FrustumHiZStage.uploadVanillaChunkMask(expandTerrainShader, vanillaCoverage);
 
         int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandTerrainShader, sunShadowClipmap, 1, 2);
 

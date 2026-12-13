@@ -69,3 +69,4 @@ final class DhMacros {
         return getRenderDistanceChunks() * 16;
     }
 }
+

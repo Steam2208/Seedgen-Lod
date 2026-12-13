@@ -2,8 +2,10 @@ package dev.seedgenlod.compat.dh;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.lod.VanillaChunkCoverage;
 import dev.seedgenlod.render.common.ExpandedQuadArena;
 import dev.seedgenlod.render.common.FrameContext;
+import dev.seedgenlod.render.common.FrustumHiZStage;
 import dev.seedgenlod.render.common.GlStateSnapshot;
 import dev.seedgenlod.render.common.GlTextureUtils;
 import dev.seedgenlod.render.common.LodGpuArena;
@@ -63,7 +65,8 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                 ctx.maxLodDistBlocks(),
                 ctx.undergroundCam(),
                 ctx.profiler(),
-                ctx.sunShadowClipmap()
+                ctx.sunShadowClipmap(),
+                ctx.vanillaCoverage()
         );
     }
 
@@ -87,6 +90,23 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             boolean undergroundCam,
             @Nullable LodGpuProfiler profiler,
             @Nullable TerrainSunShadowClipmap sunShadowClipmap
+    ) {
+        return renderOpaque(
+                arena, expandedArena, vanillaProj, modelView, camPos, lodHorizon,
+                undergroundCam, profiler, sunShadowClipmap, null);
+    }
+
+    public boolean renderOpaque(
+            LodGpuArena arena,
+            ExpandedQuadArena expandedArena,
+            Matrix4f vanillaProj,
+            Matrix4f modelView,
+            Vec3 camPos,
+            float lodHorizon,
+            boolean undergroundCam,
+            @Nullable LodGpuProfiler profiler,
+            @Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @Nullable VanillaChunkCoverage vanillaCoverage
     ) {
         if (!ensureReady(expandedArena) || !SeedgenDhCompatBridge.isActive()) {
             return false;
@@ -120,7 +140,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         GlStateSnapshot saved = GlStateSnapshot.capture();
         try {
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
-            expandDhQuads(arena, expandedArena, sunShadowClipmap);
+            expandDhQuads(arena, expandedArena, sunShadowClipmap, vanillaCoverage);
             if (profiler != null) profiler.endPass();
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.OPAQUE);
@@ -201,7 +221,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             dhOriginY = shOriginY;
             dhOriginZ = shOriginZ;
             frameCamPos = camPos;
-            expandDhQuads(arena, expandedArena, sunShadowClipmap);
+            expandDhQuads(arena, expandedArena, sunShadowClipmap, null);
             SeedgenDhCompatBridge.renderShadowPassDirect(
                     shadowProj, shadowModelView, camPos,
                     shOriginX, shOriginY, shOriginZ,
@@ -228,7 +248,8 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     private void expandDhQuads(
             LodGpuArena arena,
             ExpandedQuadArena expandedArena,
-            @Nullable TerrainSunShadowClipmap sunShadowClipmap
+            @Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @Nullable VanillaChunkCoverage vanillaCoverage
     ) {
         expandedArena.pollAsyncCapacityFeedback();
         syncVaos(expandedArena);
@@ -252,6 +273,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_Finalize"), 0);
         GL20C.glUniform1f(expandDhTerrainShader.getUniformLocation("u_SeaLevel"), seaLevel);
         GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_BlockAtlas"), 0);
+        FrustumHiZStage.uploadVanillaChunkMask(expandDhTerrainShader, vanillaCoverage);
 
         int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandDhTerrainShader, sunShadowClipmap, 1, 2);
 

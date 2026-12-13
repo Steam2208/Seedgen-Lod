@@ -693,4 +693,50 @@ final class RenderMathVerificationTest {
                 "Distant LOD0 beyond 208m underground limit must stay suppressed");
     }
 
+    @Test
+    void vanillaChunkCoverageSuppressesLoadedChunksAndSplitsPartialBorderNodes() {
+        dev.seedgenlod.lod.VanillaChunkCoverage coverage = new dev.seedgenlod.lod.VanillaChunkCoverage();
+        coverage.reset(-32, -32);
+        // Mark chunks x in [-2..0], z in [-2..1] as loaded & ready in vanilla; chunk (1, 0) and (1, 1) are unloaded!
+        for (int cz = -2; cz <= 1; cz++) {
+            for (int cx = -2; cx <= 0; cx++) {
+                coverage.setChunkCovered(cx, cz);
+            }
+        }
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.FULL, coverage.classify(0, 0, 0));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.NONE, coverage.classify(0, 1, 0));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.FULL, coverage.classify(1, -1, -1));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.PARTIAL, coverage.classify(1, 0, 0));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.PARTIAL, coverage.classify(2, 0, 0));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.PARTIAL, coverage.classify(7, 0, 0));
+
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        // Prepare coarse LOD1 (-1, 0) (fully inside vanilla) and LOD1 (0, 0) (straddling border: x=0 covered, x=1 unloaded),
+        // plus ONLY the two unloaded LOD0 children (1, 0) and (1, 1); leave covered (0, 0) and (0, 1) NOT gpuReady!
+        qt.setColumnGpuReady(1, -1, 0, true);
+        qt.setColumnGpuReady(1, 0, 0, true);
+        qt.setColumnGpuReady(0, 1, 0, true);
+        qt.setColumnGpuReady(0, 1, 1, true);
+
+        // Even with vanillaCutoffBlocks=0 (e.g. underground or high altitude) and low focal,
+        // fully covered LOD1 (-1,0) must suppress, and PARTIAL LOD1 (0,0) must split without blocking on covered LOD0 (0,0)/(0,1)!
+        qt.evaluateCut(
+                8.0, 220.0, 8.0, 2048.0f, 0.0f, 250.0f,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE,
+                null, null, 208.0f, coverage, null
+        );
+
+        assertEquals(false, qt.getNode(1, -1, 0).isCutDrawSelf(),
+                "Fully covered vanilla LOD1 must be suppressed");
+        assertEquals(false, qt.getNode(1, 0, 0).isCutDrawSelf(),
+                "Partial border LOD1 must split instead of projecting coarse pillars into loaded chunks");
+        assertEquals(false, qt.getNode(0, 0, 0) != null && qt.getNode(0, 0, 0).isCutDrawSelf(),
+                "Covered vanilla LOD0 (0,0) must never draw");
+        assertEquals(true, qt.getNode(0, 1, 0).isCutDrawSelf(),
+                "Unloaded border LOD0 (1,0) must remain drawn");
+        assertEquals(true, qt.getNode(0, 1, 1).isCutDrawSelf(),
+                "Unloaded border LOD0 (1,1) must remain drawn");
+    }
+
 }

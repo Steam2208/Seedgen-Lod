@@ -4,6 +4,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.render.common.FrameContext;
+import dev.seedgenlod.render.common.FrustumHiZStage;
 import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodRenderPipeline;
@@ -127,6 +128,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         GL20C.glUniform1f(renderShader.getUniformLocation("u_SeaLevel"), ctx.seaLevel());
         GL20C.glUniform1f(renderShader.getUniformLocation("u_VanillaCutoff"), ctx.vanillaCutoffBlocks());
         GL20C.glUniform1f(renderShader.getUniformLocation("u_TransitionWidth"), ctx.transitionWidth());
+        FrustumHiZStage.uploadVanillaChunkMask(renderShader, ctx.vanillaCoverage());
         int zoomLoc = renderShader.getUniformLocation("u_ZoomScale");
         if (zoomLoc >= 0) {
             float zScale = Math.max(1.0f, Math.min(12.0f, vanillaProj.m11() / LodViewMath.BASE_TAN_HALF_FOV_M11));

@@ -1,5 +1,6 @@
 package dev.seedgenlod.render.common;
 
+import dev.seedgenlod.lod.VanillaChunkCoverage;
 import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
@@ -30,7 +31,8 @@ public record FrameContext(
         int sectionCount,
         LodGpuProfiler profiler,
         @Nullable TerrainSunShadowClipmap sunShadowClipmap,
-        @Nullable DepthConsumer hiZConsumer
+        @Nullable DepthConsumer hiZConsumer,
+        @Nullable VanillaChunkCoverage vanillaCoverage
 ) {
     @FunctionalInterface
     public interface DepthConsumer {

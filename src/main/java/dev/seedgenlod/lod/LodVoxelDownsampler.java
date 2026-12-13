@@ -68,13 +68,13 @@ final class LodVoxelDownsampler {
         int transA = 0;
         double transR = 0.0, transG = 0.0, transB = 0.0;
 
-        for (int dy = 0; dy < dyCount; dy++) {
-            int sliceWeight = (dyCount > 1 && dy == dyCount - 1) ? 3 : 1;
-            int yBase = ((by + dy) << 8) | bx;
-            for (int dz = 0; dz < 2; dz++) {
-                int i0 = yBase | ((bz + dz) << 4);
-                for (int dx = 0; dx < 2; dx++) {
-                    int c = childColors[i0 | dx];
+        for (int dz = 0; dz < 2; dz++) {
+            int zOff = (bz + dz) << 4;
+            for (int dx = 0; dx < 2; dx++) {
+                int xzOff = zOff | (bx + dx);
+                for (int dy = dyCount - 1; dy >= 0; dy--) {
+                    int sliceWeight = (dyCount > 1 && dy == dyCount - 1) ? 3 : 1;
+                    int c = childColors[((by + dy) << 8) | xzOff];
                     if (c == 0) {
                         continue;
                     }
@@ -108,6 +108,9 @@ final class LodVoxelDownsampler {
                         opaqueR += lr * sliceWeight;
                         opaqueG += lg * sliceWeight;
                         opaqueB += lb * sliceWeight;
+                        // Stop at the topmost full-cube block in each sub-column so buried subsurface tints
+                        // (e.g. untinted white 0xFFFFFF dirt/stone at chunk borders) never desaturate surface grass.
+                        break;
                     } else if (baseA == LodSection.TAG_SLAB) {
                         slabCount++;
                         if (LodSection.isEmissiveTag(a)) slabEmissiveCount++;
@@ -212,9 +215,6 @@ final class LodVoxelDownsampler {
                     opaqueB = wideB;
                 } else {
                     opaqueWeightSum = interiorCount;
-                    if (wideSurfaceWeight == 0 && containsAnyCaveOpaque(childColors)) {
-                        caveOpaqueWeightSum = interiorCount;
-                    }
                     opaqueR = SRGB_TO_LINEAR[0x7D] * interiorCount;
                     opaqueG = SRGB_TO_LINEAR[0x7D] * interiorCount;
                     opaqueB = SRGB_TO_LINEAR[0x7D] * interiorCount;
@@ -256,17 +256,6 @@ final class LodVoxelDownsampler {
             return packLinearAverage(transA / transCount, transCount, transR, transG, transB);
         }
         return interiorCount >= 2 ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
-    }
-
-    private static boolean containsAnyCaveOpaque(int[] childColors) {
-        for (int i = 0; i < LodSection.VOLUME; i++) {
-            int c = childColors[i];
-            if (c != 0 && c != LodSection.SOLID_INTERIOR_SENTINEL
-                    && ((c >>> 24) & 0xFF) == LodSection.TAG_CAVE_OPAQUE) {
-                return true;
-            }
-        }
-        return false;
     }
 
     static long downsampleUvBoxArray(int[] childColors, long[] childUvs, int bx, int by, int bz, int dyCount) {
@@ -343,22 +332,8 @@ final class LodVoxelDownsampler {
                     || (z < 15 && !opaqueMask[idx + 16] && (passedCaveRoof[col + 16] || caveSolidCover[col + 16] >= 2))) {
                 return true; // Interior cave wall facing covered cavern air
             }
-            if ((x == 0 || x == 15 || z == 0 || z == 15)
-                    && ((wy < 64 && caveSolidCover[col] >= 4 && wy <= roofY - 6)
-                            || (caveSolidCover[col] >= 10 && wy <= roofY - 12)
-                            || (caveSolidCover[col] >= 4 && wy <= roofY - 5
-                                    && hasAdjacentPassedCaveRoof(x, z, col, passedCaveRoof)))) {
-                return true; // Deep underground border wall beneath solid overburden (lowland & mountain caves)
-            }
         }
         return false;
-    }
-
-    private static boolean hasAdjacentPassedCaveRoof(int x, int z, int col, boolean[] passedCaveRoof) {
-        return (x > 0 && passedCaveRoof[col - 1])
-                || (x < 15 && passedCaveRoof[col + 1])
-                || (z > 0 && passedCaveRoof[col - 16])
-                || (z < 15 && passedCaveRoof[col + 16]);
     }
 }
 

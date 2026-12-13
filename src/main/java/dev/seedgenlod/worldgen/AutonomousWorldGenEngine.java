@@ -414,20 +414,44 @@ public final class AutonomousWorldGenEngine {
     }
 
     /**
+     * Progressive LOD0 generation pass mode:
+     * <ul>
+     *   <li>{@link #SURFACE_ONLY}: Pass 1 — fast surface terrain, SurfaceRules, water/ice, and snow cap only.</li>
+     *   <li>{@link #SURFACE_FEATURES}: Pass 2 (surface) — structures, trees, streams, boulders, and flora without deep caves.</li>
+     *   <li>{@link #FULL_WITH_CAVES}: Pass 2 (underground) — full surface features plus 3D caves and sparse cavity extraction.</li>
+     * </ul>
+     */
+    public enum DetailPassMode {
+        SURFACE_ONLY,
+        SURFACE_FEATURES,
+        FULL_WITH_CAVES
+    }
+
+    /**
      * Generates a high-detail N=1 (lodLevel=0) chunk using a single NoiseChunk for 256 heights + SurfaceRules,
      * Surface Shell cave slicing, seed-exact PlacedFeature trees, and FreezeTopLayer snow plates.
      */
     public GeneratedLodColumn generateDetailChunk(int cx, int cz) {
-        return generateDetailChunk(cx, cz, false);
+        return generateDetailChunk(cx, cz, DetailPassMode.FULL_WITH_CAVES);
     }
 
     /**
      * Fast autonomous LOD0 generator using compiled heights + SurfaceRules + optional shell slicing + trees.
-     * When {@code fastSurfaceOnly} is true (distant / spyglass viewport LOD0), skips 4096-call 3D shell cave
-     * density queries and heavy structure room loops, cutting generation time ~10-50x while keeping exact trees.
+     * When {@code fastSurfaceOnly} is true, runs surface features without 3D deep cave density queries.
      */
     public GeneratedLodColumn generateDetailChunk(int cx, int cz, boolean fastSurfaceOnly) {
-        return detailGenerator.generateDetailChunk(cx, cz, fastSurfaceOnly);
+        return generateDetailChunk(
+                cx,
+                cz,
+                fastSurfaceOnly ? DetailPassMode.SURFACE_FEATURES : DetailPassMode.FULL_WITH_CAVES
+        );
+    }
+
+    /**
+     * Generates an autonomous LOD0 chunk at the requested {@link DetailPassMode} pass.
+     */
+    public GeneratedLodColumn generateDetailChunk(int cx, int cz, DetailPassMode passMode) {
+        return detailGenerator.generateDetailChunk(cx, cz, passMode);
     }
 
     public int chooseCoarseTopBlockId(int biomeId, int y, int seaLevel, float slopePerBlock) {
@@ -519,6 +543,17 @@ public final class AutonomousWorldGenEngine {
             CavityVoxelSink sink
     ) {
         return CoarseCaveCarver.extractSparseCavityGrid(corners5xNy5, ny, baseY, colFillFloorY, sink);
+    }
+
+    public static int extractSparseCavityGrid(
+            double[] corners,
+            int gridSpan,
+            int ny,
+            int baseY,
+            int[] colFillFloorY,
+            CavityVoxelSink sink
+    ) {
+        return CoarseCaveCarver.extractSparseCavityGrid(corners, gridSpan, ny, baseY, colFillFloorY, sink);
     }
 
     public static int computeLod3CanopyVoxelHeight(float excess, float crownHash) {

@@ -465,6 +465,14 @@ public final class SpiralChunkQueue {
         return knownTasks.size();
     }
 
+    /**
+     * Returns true when primary Pass-1 queues (viewport demand, disk preload, or near surface rings)
+     * have work remaining so deferred Pass-2 detail upgrades yield to fast surface completion.
+     */
+    public synchronized boolean hasImmediateWork() {
+        return !demandPending.isEmpty() || !diskPreloadPending.isEmpty() || !pending.isEmpty();
+    }
+
     private void initRing(int ring, int originX, int originZ) {
         if (ring < 0 || ring >= RINGS) {
             return;

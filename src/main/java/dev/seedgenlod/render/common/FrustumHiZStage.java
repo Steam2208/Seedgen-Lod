@@ -1,6 +1,8 @@
 package dev.seedgenlod.render.common;
 
+import dev.seedgenlod.lod.VanillaChunkCoverage;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.lwjgl.opengl.GL11C;
@@ -65,8 +67,27 @@ public final class FrustumHiZStage {
             boolean allowHiZ,
             float hiZRenderScale
     ) {
+        runFrustumCull(
+                arena, gpuProfiler, camPos, vanillaCutoffBlocks, maxLodDistBlocks,
+                sectionCount, planes, allowHiZ, hiZRenderScale, null);
+    }
+
+    public void runFrustumCull(
+            LodGpuArena arena,
+            LodGpuProfiler gpuProfiler,
+            Vec3 camPos,
+            float vanillaCutoffBlocks,
+            float maxLodDistBlocks,
+            int sectionCount,
+            Vector4f[] planes,
+            boolean allowHiZ,
+            float hiZRenderScale,
+            @Nullable VanillaChunkCoverage vanillaCoverage
+    ) {
         gpuProfiler.beginPass(LodGpuProfiler.Pass.CULL);
-        runFrustumCullForPlanes(arena, camPos, vanillaCutoffBlocks, maxLodDistBlocks, sectionCount, planes, allowHiZ, hiZRenderScale);
+        runFrustumCullForPlanes(
+                arena, camPos, vanillaCutoffBlocks, maxLodDistBlocks,
+                sectionCount, planes, allowHiZ, hiZRenderScale, vanillaCoverage);
         gpuProfiler.endPass();
         gpuProfiler.recordCounterReadback(arena.getDrawCounterSsbo());
     }
@@ -81,6 +102,22 @@ public final class FrustumHiZStage {
             boolean allowHiZ,
             float hiZRenderScale
     ) {
+        runFrustumCullForPlanes(
+                arena, camPos, vanillaCutoffBlocks, maxLodDistBlocks,
+                sectionCount, planes, allowHiZ, hiZRenderScale, null);
+    }
+
+    public void runFrustumCullForPlanes(
+            LodGpuArena arena,
+            Vec3 camPos,
+            float vanillaCutoffBlocks,
+            float maxLodDistBlocks,
+            int sectionCount,
+            Vector4f[] planes,
+            boolean allowHiZ,
+            float hiZRenderScale,
+            @Nullable VanillaChunkCoverage vanillaCoverage
+    ) {
         arena.resetDrawCounter();
         arena.bindStorageBuffers();
 
@@ -93,6 +130,7 @@ public final class FrustumHiZStage {
         }
         GL20C.glUniform1f(cullShader.getUniformLocation("u_VanillaCutoffSq"), vanillaCutoffBlocks);
         GL20C.glUniform1f(cullShader.getUniformLocation("u_MaxLodDistSq"), maxLodDistBlocks);
+        uploadVanillaChunkMask(cullShader, vanillaCoverage);
 
         boolean useHiZ = allowHiZ && hiZValid && hiZTex != 0 && hiZShader != null;
         GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZEnabled"), useHiZ ? 1 : 0);
@@ -204,6 +242,29 @@ public final class FrustumHiZStage {
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
         hiZValid = false;
         return true;
+    }
+
+    public static void uploadVanillaChunkMask(
+            LodShaderProgram shader,
+            @Nullable VanillaChunkCoverage vanillaCoverage
+    ) {
+        int enabledLoc = shader.getUniformLocation("u_VanillaMaskEnabled");
+        if (enabledLoc < 0) {
+            return;
+        }
+        if (vanillaCoverage != null && vanillaCoverage.isActive()) {
+            GL20C.glUniform1i(enabledLoc, 1);
+            int originLoc = shader.getUniformLocation("u_VanillaMaskOrigin");
+            if (originLoc >= 0) {
+                GL20C.glUniform2i(originLoc, vanillaCoverage.getOriginChunkX(), vanillaCoverage.getOriginChunkZ());
+            }
+            int maskLoc = shader.getUniformLocation("u_VanillaChunkMask");
+            if (maskLoc >= 0) {
+                GL30C.glUniform1uiv(maskLoc, vanillaCoverage.getMaskWords());
+            }
+        } else {
+            GL20C.glUniform1i(enabledLoc, 0);
+        }
     }
 
     private void uploadMat4(int location, Matrix4f mat) {

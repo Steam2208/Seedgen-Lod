@@ -385,13 +385,6 @@ final class CoarseLodColumnGenerator {
                         }
                         int color = visualMapper.resolveColor(blockId, bId, wx, wz);
                         if (color != 0) {
-                            if (caveGrid != null
-                                    && vy <= topVY - 3
-                                    && vy <= topVY - subDepth - 1
-                                    && ((color >>> 24) & 0xFF) == LodSection.TAG_OPAQUE
-                                    && caveGrid.hasCaveBelowWithin(lx, vy, lz, Math.max(4, 16 / scaleY))) {
-                                color = (LodSection.TAG_CAVE_OPAQUE << 24) | (color & 0x00FFFFFF);
-                            }
                             colors[vIdx] = color;
                             uvs[vIdx] = visualMapper.resolveAtlasUv(blockId);
                             any = true;

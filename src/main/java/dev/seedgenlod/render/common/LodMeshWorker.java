@@ -111,8 +111,10 @@ public final class LodMeshWorker {
                     section.clearDirtyMesh();
                     long[] caveCoveredMask = pyramid.computeCaveCoveredColumnMask(
                             section.lodLevel, section.sx, section.sy, section.sz);
+                    long neighborBorderCaveMask = pyramid.computeNeighborBorderCaveMask(
+                            section.lodLevel, section.sx, section.sy, section.sz);
                     LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(
-                            section, neighbors, quadProvider, caveCoveredMask);
+                            section, neighbors, quadProvider, caveCoveredMask, neighborBorderCaveMask);
                     readyMeshes.add(mesh);
                 } catch (Throwable e) {
                     if (loggedMeshErrors.incrementAndGet() <= 10) {

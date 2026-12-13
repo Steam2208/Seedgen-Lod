@@ -78,6 +78,16 @@ public final class LodGreedyMesher {
             @Nullable ModelQuadProvider modelProvider,
             @Nullable long[] caveCoveredMask
     ) {
+        return mesh(section, neighbors, modelProvider, caveCoveredMask, 0L);
+    }
+
+    public static SectionMeshData mesh(
+            LodSection section,
+            LodSection[] neighbors,
+            @Nullable ModelQuadProvider modelProvider,
+            @Nullable long[] caveCoveredMask,
+            long neighborBorderCaveMask
+    ) {
         if (section.isEmpty()) {
             return new SectionMeshData(
                     section.lodLevel, section.sx, section.sy, section.sz,
@@ -146,16 +156,19 @@ public final class LodGreedyMesher {
 
         // Pass 1: Standard full cubes (solid opaque >= 0xF0 except water)
         meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, 0, 0,
-                sectionHasCaveOpaque, caveCoveredMask, sectionBlockLight, maskColor, maskUv, maskAtten, out);
+                sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
+                sectionBlockLight, maskColor, maskUv, maskAtten, out);
 
         // Pass 2: Thin layers (0.125), half slabs (0.5), and 1/16th partial / exact BakedQuad models in lod0
         if (hasThin) {
             meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_THIN, 1,
-                    sectionHasCaveOpaque, caveCoveredMask, sectionBlockLight, maskColor, maskUv, maskAtten, out);
+                    sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
+                    sectionBlockLight, maskColor, maskUv, maskAtten, out);
         }
         if (hasSlab) {
             meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_SLAB, 2,
-                    sectionHasCaveOpaque, caveCoveredMask, sectionBlockLight, maskColor, maskUv, maskAtten, out);
+                    sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
+                    sectionBlockLight, maskColor, maskUv, maskAtten, out);
         }
         if (hasPartial && lodLevel == 0) {
             emitPartialBoxQuads(secColors, secUvs, secSubBoxes, secBlockIds, hasBlockIds, neighborPlanes,
@@ -173,7 +186,8 @@ public final class LodGreedyMesher {
         // Pass 4: Translucent water surface LAST so riverbed below renders first inside each section
         if (hasWater) {
             meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_WATER, 0,
-                    sectionHasCaveOpaque, caveCoveredMask, null, maskColor, maskUv, maskAtten, out);
+                    sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
+                    null, maskColor, maskUv, maskAtten, out);
         }
 
         return new SectionMeshData(
@@ -211,6 +225,7 @@ public final class LodGreedyMesher {
             int shapeId,
             boolean sectionHasCaveOpaque,
             @Nullable long[] caveCoveredMask,
+            long neighborBorderCaveMask,
             @Nullable byte[] sectionBlockLight,
             int[] maskColor,
             long[] maskUv,
@@ -277,8 +292,10 @@ public final class LodGreedyMesher {
                                         && face != FACE_NEG_Y
                                         && adjColor != 0
                                         && (hasAirWithin3Above(secColors, adjPlane, neighborPlanes[FACE_POS_Y], x, y, z, u, v)
-                                                || (effTag == LodSection.TAG_CAVE_OPAQUE
-                                                        && hasAirWithin3Below(secColors, adjPlane, neighborPlanes[FACE_NEG_Y], x, y, z, u, v)));
+                                                || ((effTag == LodSection.TAG_CAVE_OPAQUE || sectionHasCaveOpaque
+                                                        || ((adjColor >>> 24) & 0xFF) == LodSection.TAG_CAVE_OPAQUE)
+                                                        && (hasAirWithin3Below(secColors, adjPlane, neighborPlanes[FACE_NEG_Y], x, y, z, u, v)
+                                                                || hasAirAdjacentLateral(secColors, adjPlane, face, slice, u, v))));
                                 neighbor = keepSurfaceSkirt ? 0 : adjColor;
                             }
                         } else {
@@ -291,7 +308,8 @@ public final class LodGreedyMesher {
                         if (isFaceVisible(color, neighbor, shapeId, targetTag, face)) {
                             int mIdx = v * SIZE + u;
                             int caveAtten = computeCaveAttenuation(
-                                    secColors, neighborPlanes, x, y, z, rawColor, sectionHasCaveOpaque, caveCoveredMask);
+                                    secColors, neighborPlanes, face, x, y, z, rawColor,
+                                    sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask);
                             int resolvedColor = (rawColor == LodSection.SOLID_INTERIOR_SENTINEL && caveAtten >= 14)
                                     ? ((LodSection.TAG_CAVE_OPAQUE << 24) | 0x626266)
                                     : color;
@@ -424,7 +442,8 @@ public final class LodGreedyMesher {
                         subBox = (15 << 4) | (15 << 12) | (15 << 20);
                     }
                     int partialCaveAtten = computeCaveAttenuation(
-                            secColors, neighborPlanes, x, y, z, color, sectionHasCaveOpaque, caveCoveredMask);
+                            secColors, neighborPlanes, -1, x, y, z, color,
+                            sectionHasCaveOpaque, caveCoveredMask, 0L);
                     int partialAtten = Math.max(partialCaveAtten,
                             computeWaterAttenuationAbove(secColors, neighborPlanes, x, y, z));
                     int emittedColor = color;
@@ -470,7 +489,7 @@ public final class LodGreedyMesher {
         int tintB = voxelColor & 0xFF;
         int clampedBl = Math.max(0, Math.min(15, blockLight));
         int modelFlags = ((computeCaveAttenuation(
-                secColors, neighborPlanes, lx, ly, lz, voxelColor, sectionHasCaveOpaque, caveCoveredMask) & 0xF) << 8)
+                secColors, neighborPlanes, -1, lx, ly, lz, voxelColor, sectionHasCaveOpaque, caveCoveredMask, 0L) & 0xF) << 8)
                 | (clampedBl & 0xF);
         if (LodSection.isEmissiveTag((voxelColor >>> 24) & 0xFF)) {
             modelFlags |= 0x1000 | 0xF;
@@ -722,7 +741,7 @@ public final class LodGreedyMesher {
                     }
                     long uv = secUvs[idx];
                     int caveAtten = computeCaveAttenuation(
-                            secColors, neighborPlanes, x, y, z, color, sectionHasCaveOpaque, caveCoveredMask);
+                            secColors, neighborPlanes, -1, x, y, z, color, sectionHasCaveOpaque, caveCoveredMask, 0L);
                     int emittedColor = color;
                     if (sectionBlockLight != null && !LodSection.isEmissiveTag((color >>> 24) & 0xFF)) {
                         int bl = sectionBlockLight[idx] & 0xFF;
@@ -745,24 +764,78 @@ public final class LodGreedyMesher {
     private static int computeCaveAttenuation(
             int[] secColors,
             @Nullable int[][] neighborPlanes,
+            int face,
             int x,
             int y,
             int z,
             int selfColor,
             boolean sectionHasCaveOpaque,
-            @Nullable long[] caveCoveredMask
+            @Nullable long[] caveCoveredMask,
+            long neighborBorderCaveMask
     ) {
         int selfTag = (selfColor >>> 24) & 0xFF;
-        if (selfTag == LodSection.TAG_CAVE_OPAQUE && selfColor != LodSection.SOLID_INTERIOR_SENTINEL) {
+        boolean isSentinel = (selfColor == LodSection.SOLID_INTERIOR_SENTINEL);
+        int col = (z << 4) | x;
+        boolean colCovered = caveCoveredMask != null && (caveCoveredMask[col >>> 6] & (1L << (col & 63))) != 0L;
+
+        if (face == FACE_POS_Y && !colCovered) {
+            boolean blockedAbove = false;
+            for (int ny = y + 1; ny < SIZE; ny++) {
+                int c = secColors[LodSection.index(x, ny, z)];
+                if (c != 0 && isFullCubeOpaqueTag((c >>> 24) & 0xFF)) {
+                    blockedAbove = true;
+                    break;
+                }
+            }
+            if (!blockedAbove && neighborPlanes != null && neighborPlanes[FACE_POS_Y] != null) {
+                int c = neighborPlanes[FACE_POS_Y][z * SIZE + x];
+                if (c != 0 && isFullCubeOpaqueTag((c >>> 24) & 0xFF)) {
+                    blockedAbove = true;
+                }
+            }
+            if (!blockedAbove) {
+                return 0;
+            }
+        }
+
+        if ((face == FACE_POS_X || face == FACE_NEG_X || face == FACE_POS_Z || face == FACE_NEG_Z)
+                && isSideFacingOpenSky(face, x, y, z, selfTag, colCovered,
+                        secColors, neighborPlanes, caveCoveredMask, neighborBorderCaveMask)) {
+            return 0;
+        }
+
+        if (selfTag == LodSection.TAG_CAVE_OPAQUE && !isSentinel) {
             return 14;
         }
-        int col = (z << 4) | x;
-        if (caveCoveredMask != null && (caveCoveredMask[col >>> 6] & (1L << (col & 63))) != 0L) {
-            if (selfTag != LodSection.TAG_OPAQUE
-                    || selfColor == LodSection.SOLID_INTERIOR_SENTINEL
-                    || x == 0 || x == SIZE - 1 || z == 0 || z == SIZE - 1) {
+        if (colCovered) {
+            return 14;
+        }
+        if (selfTag == LodSection.TAG_OPAQUE && !isSentinel) {
+            int solidAbove = 0;
+            for (int ny = y + 1; ny < SIZE; ny++) {
+                int c = secColors[LodSection.index(x, ny, z)];
+                if (c != 0 && isFullCubeOpaqueTag((c >>> 24) & 0xFF)) {
+                    if (c != LodSection.SOLID_INTERIOR_SENTINEL && ((c >>> 24) & 0xFF) == LodSection.TAG_CAVE_OPAQUE) {
+                        return 14;
+                    }
+                    solidAbove++;
+                }
+            }
+            if (neighborPlanes != null && neighborPlanes[FACE_POS_Y] != null) {
+                int c = neighborPlanes[FACE_POS_Y][z * SIZE + x];
+                if (c != 0 && isFullCubeOpaqueTag((c >>> 24) & 0xFF)) {
+                    if (c != LodSection.SOLID_INTERIOR_SENTINEL && ((c >>> 24) & 0xFF) == LodSection.TAG_CAVE_OPAQUE) {
+                        return 14;
+                    }
+                    solidAbove += 2;
+                }
+            }
+            if (sectionHasCaveOpaque && ((face == FACE_NEG_Y && solidAbove >= 1)
+                    || (face != FACE_POS_Y && solidAbove >= 2)
+                    || solidAbove >= 4)) {
                 return 14;
             }
+            return 0;
         }
         for (int f = 0; f < 6; f++) {
             int nc = readNeighborColor(secColors, neighborPlanes, x, y, z, f);
@@ -811,16 +884,14 @@ public final class LodGreedyMesher {
                 sawOpaqueAbove = true;
             }
         }
-        if (sectionHasCaveOpaque && sawOpaqueAbove) {
-            if (selfColor == LodSection.SOLID_INTERIOR_SENTINEL) {
-                return 14;
-            }
-            if ((x == 0 || x == SIZE - 1 || z == 0 || z == SIZE - 1)
-                    && isBorderExposedToCaveOrUnloaded(x, z, neighborPlanes)) {
-                return 14;
-            }
+        if (sectionHasCaveOpaque && sawOpaqueAbove && ((face != FACE_POS_Y && !isSentinel) || (face == FACE_NEG_Y && isSentinel))) {
+            return 14;
         }
-        if (!sawOpaqueBelow && !sawOpaqueAbove) {
+        if (!sawOpaqueBelow && !sawOpaqueAbove && (isSentinel
+                || selfTag == LodSection.TAG_CROSS
+                || selfTag == LodSection.TAG_PARTIAL
+                || selfTag == LodSection.TAG_THIN
+                || selfTag == LodSection.TAG_SLAB)) {
             int x0 = Math.max(0, x - 2), x1 = Math.min(SIZE - 1, x + 2);
             int z0 = Math.max(0, z - 2), z1 = Math.min(SIZE - 1, z + 2);
             for (int ny = 0; ny < SIZE; ny++) {
@@ -872,28 +943,61 @@ public final class LodGreedyMesher {
         return 0;
     }
 
-    private static boolean isBorderExposedToCaveOrUnloaded(
-            int x, int z, @Nullable int[][] neighborPlanes
+    private static boolean isSideFacingOpenSky(
+            int face,
+            int x,
+            int y,
+            int z,
+            int selfTag,
+            boolean colCovered,
+            int[] secColors,
+            @Nullable int[][] neighborPlanes,
+            @Nullable long[] caveCoveredMask,
+            long neighborBorderCaveMask
     ) {
-        if (neighborPlanes == null) {
+        int nx = x + normalX(face);
+        int nz = z + normalZ(face);
+        if (nx >= 0 && nx < SIZE && nz >= 0 && nz < SIZE) {
+            int ncol = (nz << 4) | nx;
+            if (caveCoveredMask != null && (caveCoveredMask[ncol >>> 6] & (1L << (ncol & 63))) != 0L) {
+                return false;
+            }
+            if (neighborPlanes != null && neighborPlanes[FACE_POS_Y] != null) {
+                int cAbove = neighborPlanes[FACE_POS_Y][nz * SIZE + nx];
+                if (cAbove != 0 && isFullCubeOpaqueTag((cAbove >>> 24) & 0xFF)) {
+                    return false;
+                }
+            }
+            for (int ny = y + 1; ny < SIZE; ny++) {
+                int c = secColors[LodSection.index(nx, ny, nz)];
+                if (c != 0 && isFullCubeOpaqueTag((c >>> 24) & 0xFF)) {
+                    return false;
+                }
+            }
             return true;
         }
-        if (x == 0 && (neighborPlanes[FACE_NEG_X] == null || planeHasCaveOpaque(neighborPlanes[FACE_NEG_X]))) return true;
-        if (x == SIZE - 1 && (neighborPlanes[FACE_POS_X] == null || planeHasCaveOpaque(neighborPlanes[FACE_POS_X]))) return true;
-        if (z == 0 && (neighborPlanes[FACE_NEG_Z] == null || planeHasCaveOpaque(neighborPlanes[FACE_NEG_Z]))) return true;
-        if (z == SIZE - 1 && (neighborPlanes[FACE_POS_Z] == null || planeHasCaveOpaque(neighborPlanes[FACE_POS_Z]))) return true;
-        return false;
-    }
-
-    private static boolean planeHasCaveOpaque(int[] plane) {
-        for (int i = 0; i < plane.length; i++) {
-            int c = plane[i];
-            if (c != 0 && c != LodSection.SOLID_INTERIOR_SENTINEL
-                    && ((c >>> 24) & 0xFF) == LodSection.TAG_CAVE_OPAQUE) {
-                return true;
+        int dir = switch (face) {
+            case FACE_POS_X -> 0;
+            case FACE_NEG_X -> 1;
+            case FACE_POS_Z -> 2;
+            case FACE_NEG_Z -> 3;
+            default -> -1;
+        };
+        int u = (face == FACE_POS_X || face == FACE_NEG_X) ? z : x;
+        if (dir >= 0 && ((neighborBorderCaveMask >>> (dir * 16 + u)) & 1L) != 0L) {
+            return false;
+        }
+        int[] adjPlane = neighborPlanes != null ? neighborPlanes[face] : null;
+        if (adjPlane == null) {
+            return selfTag != LodSection.TAG_CAVE_OPAQUE && !colCovered;
+        }
+        for (int ny = y + 1; ny < SIZE; ny++) {
+            int c = adjPlane[ny * SIZE + u];
+            if (c != 0 && isFullCubeOpaqueTag((c >>> 24) & 0xFF)) {
+                return false;
             }
         }
-        return false;
+        return true;
     }
 
     private static boolean isFullCubeOpaqueTag(int tag) {
@@ -1107,6 +1211,33 @@ public final class LodGreedyMesher {
                 if (p == 0 || !isFullCubeOpaqueTag((p >>> 24) & 0xFF)) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasAirAdjacentLateral(
+            int[] secColors,
+            int[] adjPlane,
+            int face,
+            int slice,
+            int u,
+            int v
+    ) {
+        for (int du = -1; du <= 1; du += 2) {
+            int nu = u + du;
+            if (nu < 0 || nu >= SIZE) {
+                continue;
+            }
+            int nx = mapX(face, slice, nu, v);
+            int ny = mapY(face, slice, nu, v);
+            int nz = mapZ(face, slice, nu, v);
+            int c = secColors[LodSection.index(nx, ny, nz)];
+            int a = adjPlane[v * SIZE + nu];
+            if (c == 0 || a == 0
+                    || !isFullCubeOpaqueTag((c >>> 24) & 0xFF)
+                    || !isFullCubeOpaqueTag((a >>> 24) & 0xFF)) {
+                return true;
             }
         }
         return false;

@@ -1468,4 +1468,53 @@ final class LodPyramidAndQueueTest {
         assertEquals(1, landAtSeaVoxel, "Dry land (y=64 >= seaLevel=63) at LOD7 must remain solid TAG_OPAQUE");
     }
 
+    @Test
+    void tallWorldAboveY320SupportsBoundsQueriesPropagationAndDiskSave(@TempDir Path tempDir) throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            LodRegionStorage storage = new LodRegionStorage(tempDir);
+            pyramid.setStorage(storage);
+
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            // Populate Y = 1312..1327 (sy = 82) across a 2x2 chunk block (0..1, 0..1)
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    colors[LodSection.index(x, 12, z)] = 0xFF55AA44;
+                }
+            }
+            for (int dz = 0; dz < 2; dz++) {
+                for (int dx = 0; dx < 2; dx++) {
+                    pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                            0, dx, dz,
+                            List.of(new AutonomousWorldGenEngine.GeneratedSectionData(82, colors, uvs))
+                    ));
+                }
+            }
+
+            assertEquals(true, pyramid.hasAnyNonEmptySection(0, 0, 0),
+                    "LOD0 column at sy=82 (Y=1312..1327) must be recognized as non-empty");
+            assertEquals(true, pyramid.hasAllFourQuadrantsContent(1, 0, 0),
+                    "LOD1 parent of sy=82 chunks must have all four quadrants populated");
+
+            int[] yRange = pyramid.sampleColumnSurfaceYRange(0, 0, 0);
+            assertNotNull(yRange, "Surface Y range at Y=1325 must not be truncated at Y=320");
+            assertEquals(1312, yRange[0]);
+            assertEquals(1328, yRange[1]);
+
+            float topY = pyramid.sampleTopHeightAtWorldXZ(0, 0, 5, 5);
+            assertEquals(1325.0f, topY, 0.01f, "Top height lookup must resolve above Y=320");
+
+            // Flush to disk, reload from disk in fresh pyramid, verify sy=82 persisted cleanly
+            pyramid.flushDirtyToDisk();
+            try (LodWorldPyramid reloaded = new LodWorldPyramid()) {
+                reloaded.setStorage(new LodRegionStorage(tempDir));
+                assertEquals(true, reloaded.tryLoadColumnFromDisk(0, 0, 0));
+                int[] reloadedRange = reloaded.sampleColumnSurfaceYRange(0, 0, 0);
+                assertNotNull(reloadedRange);
+                assertEquals(1312, reloadedRange[0]);
+                assertEquals(1328, reloadedRange[1]);
+            }
+        }
+    }
+
 }

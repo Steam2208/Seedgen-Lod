@@ -362,4 +362,42 @@ final class LodMesherVerificationTest {
         assertEquals(0, lod1.get(2, 3, 2), "Cross plant in LOD1 sy=2 must not become a coarse opaque block");
     }
 
+    @Test
+    void sheerMountainCliffsStaySunlitWithoutCaveBorderShadowBleed() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // Solid mountain spire column at x=14..15 across sy=81..82 (Y ~ 1300),
+            // plus a small cave voxel far inside at x=4, y=2 (must NOT darken the exterior cliff wall at x=15!)
+            LodSection secLower = pyramid.getOrCreateSection(0, 0, 81, 0);
+            LodSection secUpper = pyramid.getOrCreateSection(0, 0, 82, 0);
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+            for (int y = 0; y < 16; y++) {
+                for (int x = 12; x <= 15; x++) {
+                    secLower.set(x, y, 8, stone, 10L);
+                    secUpper.set(x, y, 8, stone, 10L);
+                }
+            }
+            secLower.set(4, 2, 8, (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00555555, 10L);
+
+            long[] coverMask = pyramid.computeCaveCoveredColumnMask(0, 0, 81, 0);
+            LodSection[] neighbors = new LodSection[6];
+            neighbors[LodGreedyMesher.FACE_POS_Y] = secUpper;
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(secLower, neighbors, null, coverMask);
+
+            boolean checkedCliffFace = false;
+            int[] q = mesh.packedQuads();
+            for (int i = 0; i < mesh.quadCount(); i++) {
+                int w0 = q[i * 4];
+                int qx = w0 & 0xF;
+                int qz = (w0 >>> 8) & 0xF;
+                int face = (w0 >>> 20) & 0x7;
+                int atten = (w0 >>> 28) & 0xF;
+                if (qx == 15 && qz == 8 && face == LodGreedyMesher.FACE_POS_X) {
+                    assertEquals(0, atten, "Sunlit sheer mountain cliff wall must keep skyAtten=0");
+                    checkedCliffFace = true;
+                }
+            }
+            assertEquals(true, checkedCliffFace, "Must emit exposed cliff wall quad at x=15");
+        }
+    }
+
 }

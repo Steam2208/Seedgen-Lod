@@ -6,9 +6,13 @@ import dev.seedgenlod.compat.create.CreateTrackCompat;
 import dev.seedgenlod.worldgen.terrain.SeedTerrainGenerator;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.lighting.LayerLightEventListener;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -34,8 +38,28 @@ public final class LodWorldPyramid implements AutoCloseable {
             ChunkPos pos,
             int minSectionY,
             LevelChunkSection[] sections,
-            CreateTrackCompat.CurvedTrackData curveData
+            CreateTrackCompat.CurvedTrackData curveData,
+            @Nullable DataLayer[] skyLightSections,
+            @Nullable byte[][][] neighborBorderOpenSky
     ) {
+        public ChunkSnapshot(
+                ChunkPos pos,
+                int minSectionY,
+                LevelChunkSection[] sections,
+                CreateTrackCompat.CurvedTrackData curveData
+        ) {
+            this(pos, minSectionY, sections, curveData, null, null);
+        }
+
+        public ChunkSnapshot(
+                ChunkPos pos,
+                int minSectionY,
+                LevelChunkSection[] sections,
+                CreateTrackCompat.CurvedTrackData curveData,
+                @Nullable DataLayer[] skyLightSections
+        ) {
+            this(pos, minSectionY, sections, curveData, skyLightSections, null);
+        }
     }
 
     public static double srgbChannelToLinear(int channel) {
@@ -54,6 +78,7 @@ public final class LodWorldPyramid implements AutoCloseable {
     private final Object poolLock = new Object();
 
     private final ConcurrentHashMap<Long, LodSection> sections = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Long> colSyBounds = new ConcurrentHashMap<>();
     private final Set<Long> dirtyMeshKeys = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Long, Set<Long>> colPendingMeshKeys = new ConcurrentHashMap<>();
     private final Set<Long> dirtyDiskColumns = ConcurrentHashMap.newKeySet();
@@ -67,6 +92,8 @@ public final class LodWorldPyramid implements AutoCloseable {
 
     private volatile int priorityCenterChunkX = 0;
     private volatile int priorityCenterChunkZ = 0;
+    private volatile int minWorldY = -64;
+    private volatile int maxWorldY = 320;
 
     @Nullable
     private volatile LodRegionStorage storage;
@@ -131,8 +158,55 @@ public final class LodWorldPyramid implements AutoCloseable {
         return sections.get(key);
     }
 
+    private static long packSyBounds(int minSy, int maxSy) {
+        return ((long) minSy << 32) | (maxSy & 0xFFFFFFFFL);
+    }
+
+    static int unpackMinSy(long packed) {
+        return (int) (packed >> 32);
+    }
+
+    static int unpackMaxSy(long packed) {
+        return (int) packed;
+    }
+
+    @Nullable
+    Long getColumnSyBounds(int level, int sx, int sz) {
+        return colSyBounds.get(packKey(level, sx, 0, sz));
+    }
+
+    private void recordSectionSy(int level, int sx, int sy, int sz) {
+        int scaleY = scaleY(level);
+        int secMinY = sy * 16 * scaleY;
+        int secMaxY = secMinY + 16 * scaleY;
+        if (secMinY < minWorldY) minWorldY = secMinY;
+        if (secMaxY > maxWorldY) maxWorldY = secMaxY;
+        long colKey = packKey(level, sx, 0, sz);
+        Long cur = colSyBounds.get(colKey);
+        if (cur != null) {
+            long v = cur;
+            if (sy >= unpackMinSy(v) && sy <= unpackMaxSy(v)) {
+                return;
+            }
+        }
+        colSyBounds.compute(colKey, (k, existing) -> {
+            if (existing == null) {
+                return packSyBounds(sy, sy);
+            }
+            long v = existing;
+            int cMin = unpackMinSy(v);
+            int cMax = unpackMaxSy(v);
+            if (sy >= cMin && sy <= cMax) {
+                return existing;
+            }
+            return packSyBounds(Math.min(cMin, sy), Math.max(cMax, sy));
+        });
+    }
+
     LodSection getOrCreateInternalSection(long key, int level, int sx, int sy, int sz) {
-        return sections.computeIfAbsent(key, k -> new LodSection(getBrickPool(), level, sx, sy, sz));
+        LodSection sec = sections.computeIfAbsent(key, k -> new LodSection(getBrickPool(), level, sx, sy, sz));
+        recordSectionSy(level, sx, sy, sz);
+        return sec;
     }
 
     void addDirtyMeshKeyOnly(long secKey) {
@@ -307,10 +381,105 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
         }
         CreateTrackCompat.CurvedTrackData curveData = CreateTrackCompat.CurvedTrackData.EMPTY;
+        DataLayer[] skyLightSections = null;
+        byte[][][] neighborBorderOpenSky = null;
         if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
             curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
+            skyLightSections = captureSkyLightSections(levelChunk, src.length);
+            neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, copied);
         }
-        return new ChunkSnapshot(chunk.getPos(), chunk.getMinSection(), copied, curveData);
+        return new ChunkSnapshot(
+                chunk.getPos(), chunk.getMinSection(), copied, curveData, skyLightSections, neighborBorderOpenSky
+        );
+    }
+
+    @Nullable
+    private static byte[][][] captureNeighborBorderOpenSky(
+            net.minecraft.world.level.chunk.LevelChunk levelChunk,
+            LevelChunkSection[] centerSections
+    ) {
+        var level = levelChunk.getLevel();
+        if (level == null || level.getLightEngine() == null) {
+            return null;
+        }
+        LayerLightEventListener skyListener = level.getLightEngine().getLayerListener(LightLayer.SKY);
+        if (skyListener == null) {
+            return null;
+        }
+        ChunkPos pos = levelChunk.getPos();
+        int minSy = levelChunk.getMinSection();
+        int sectionCount = centerSections.length;
+        int[] dxs = {1, -1, 0, 0};
+        int[] dzs = {0, 0, 1, -1};
+        byte[][][] result = new byte[4][][];
+        boolean anyDir = false;
+        for (int dir = 0; dir < 4; dir++) {
+            int nCx = pos.x + dxs[dir];
+            int nCz = pos.z + dzs[dir];
+            ChunkAccess nChunk = level.getChunkSource().getChunkNow(nCx, nCz);
+            if (nChunk == null) {
+                continue;
+            }
+            LevelChunkSection[] nSecs = nChunk.getSections();
+            byte[][] dirSlices = new byte[sectionCount][];
+            boolean anySlice = false;
+            int nFixed = (dir == 0 || dir == 2) ? 0 : 15;
+            for (int i = 0; i < sectionCount; i++) {
+                if (centerSections[i] == null) {
+                    continue;
+                }
+                DataLayer nSky = skyListener.getDataLayerData(SectionPos.of(nCx, minSy + i, nCz));
+                if (nSky == null) {
+                    continue;
+                }
+                LevelChunkSection nSec = (i < nSecs.length) ? nSecs[i] : null;
+                boolean nSecEmpty = (nSec == null || nSec.hasOnlyAir());
+                byte[] slice = new byte[256];
+                for (int y = 0; y < 16; y++) {
+                    int yRow = y << 4;
+                    for (int u = 0; u < 16; u++) {
+                        int nx = (dir < 2) ? nFixed : u;
+                        int nz = (dir < 2) ? u : nFixed;
+                        boolean open = nSecEmpty || !nSec.getBlockState(nx, y, nz).canOcclude();
+                        slice[yRow | u] = open ? (byte) Math.max(0, Math.min(15, nSky.get(nx, y, nz))) : (byte) -1;
+                    }
+                }
+                dirSlices[i] = slice;
+                anySlice = true;
+            }
+            if (anySlice) {
+                result[dir] = dirSlices;
+                anyDir = true;
+            }
+        }
+        return anyDir ? result : null;
+    }
+
+    @Nullable
+    private static DataLayer[] captureSkyLightSections(
+            net.minecraft.world.level.chunk.LevelChunk levelChunk,
+            int sectionCount
+    ) {
+        var level = levelChunk.getLevel();
+        if (level == null || level.getLightEngine() == null) {
+            return null;
+        }
+        LayerLightEventListener skyListener = level.getLightEngine().getLayerListener(LightLayer.SKY);
+        if (skyListener == null) {
+            return null;
+        }
+        DataLayer[] layers = new DataLayer[sectionCount];
+        boolean any = false;
+        ChunkPos pos = levelChunk.getPos();
+        int minSy = levelChunk.getMinSection();
+        for (int i = 0; i < sectionCount; i++) {
+            DataLayer dl = skyListener.getDataLayerData(SectionPos.of(pos, minSy + i));
+            if (dl != null) {
+                layers[i] = dl.copy();
+                any = true;
+            }
+        }
+        return any ? layers : null;
     }
 
     public void ingestSnapshot(ChunkSnapshot snapshot, boolean fromRealClientChunk) {
@@ -320,7 +489,11 @@ public final class LodWorldPyramid implements AutoCloseable {
         lifecycleLock.readLock().lock();
         try {
             if (closed) return;
-            ingestor.ingestSectionsInternal(snapshot.pos(), snapshot.minSectionY(), snapshot.sections(), snapshot.curveData(), fromRealClientChunk);
+            ingestor.ingestSectionsInternal(
+                    snapshot.pos(), snapshot.minSectionY(), snapshot.sections(),
+                    snapshot.curveData(), fromRealClientChunk,
+                    snapshot.skyLightSections(), snapshot.neighborBorderOpenSky()
+            );
         } finally {
             lifecycleLock.readLock().unlock();
         }
@@ -339,7 +512,11 @@ public final class LodWorldPyramid implements AutoCloseable {
             if (closed || !isStillValid.getAsBoolean()) {
                 return false;
             }
-            ingestor.ingestSectionsInternal(snapshot.pos(), snapshot.minSectionY(), snapshot.sections(), snapshot.curveData(), fromRealClientChunk);
+            ingestor.ingestSectionsInternal(
+                    snapshot.pos(), snapshot.minSectionY(), snapshot.sections(),
+                    snapshot.curveData(), fromRealClientChunk,
+                    snapshot.skyLightSections(), snapshot.neighborBorderOpenSky()
+            );
             return true;
         } finally {
             lifecycleLock.readLock().unlock();
@@ -359,10 +536,17 @@ public final class LodWorldPyramid implements AutoCloseable {
         try {
             if (closed) return;
             CreateTrackCompat.CurvedTrackData curveData = CreateTrackCompat.CurvedTrackData.EMPTY;
+            DataLayer[] skyLightSections = null;
+            byte[][][] neighborBorderOpenSky = null;
             if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
                 curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
+                skyLightSections = captureSkyLightSections(levelChunk, chunk.getSections().length);
+                neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, chunk.getSections());
             }
-            ingestor.ingestSectionsInternal(chunk.getPos(), chunk.getMinSection(), chunk.getSections(), curveData, fromRealClientChunk);
+            ingestor.ingestSectionsInternal(
+                    chunk.getPos(), chunk.getMinSection(), chunk.getSections(),
+                    curveData, fromRealClientChunk, skyLightSections, neighborBorderOpenSky
+            );
         } finally {
             lifecycleLock.readLock().unlock();
         }
@@ -383,7 +567,9 @@ public final class LodWorldPyramid implements AutoCloseable {
     }
 
     public LodSection getOrCreateSection(int level, int sx, int sy, int sz) {
-        return sections.computeIfAbsent(packKey(level, sx, sy, sz), k -> new LodSection(getBrickPool(), level, sx, sy, sz));
+        LodSection sec = sections.computeIfAbsent(packKey(level, sx, sy, sz), k -> new LodSection(getBrickPool(), level, sx, sy, sz));
+        recordSectionSy(level, sx, sy, sz);
+        return sec;
     }
 
     /**
@@ -409,7 +595,7 @@ public final class LodWorldPyramid implements AutoCloseable {
             double wx = camX + dx * t;
             double wy = camY + dy * t;
             double wz = camZ + dz * t;
-            if (wy < -64.0 || wy > 320.0) {
+            if (wy < minWorldY || wy > maxWorldY) {
                 t += 16.0;
                 continue;
             }
@@ -573,6 +759,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                     continue;
                 }
                 activeSections.add(sec);
+                recordSectionSy(sec.lodLevel, sec.sx, sec.sy, sec.sz);
                 markSectionMeshDirty(key);
                 markNeighborMeshesDirty(sec.lodLevel, sec.sx, sec.sy, sec.sz);
             }
@@ -788,6 +975,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                 }
             }
             colPendingMeshKeys.remove(colKey);
+            colSyBounds.remove(colKey);
             for (LodSection sec : colSections) {
                 long secKey = packKey(sec.lodLevel, sec.sx, sec.sy, sec.sz);
                 if (sections.remove(secKey, sec)) {
@@ -808,14 +996,16 @@ public final class LodWorldPyramid implements AutoCloseable {
 
     @Nullable
     public int[] sampleColumnSurfaceYRange(int level, int sx, int sz) {
+        Long bounds = colSyBounds.get(packKey(level, sx, 0, sz));
+        if (bounds == null) {
+            return null;
+        }
         int scaleY = scaleY(level);
         int secBlocksY = 16 * scaleY;
-        int minSy = Math.floorDiv(-64, secBlocksY);
-        int maxSy = Math.floorDiv(320, secBlocksY);
+        int minSy = unpackMinSy(bounds);
+        int maxSy = unpackMaxSy(bounds);
         int foundMin = Integer.MAX_VALUE;
         int foundMax = Integer.MIN_VALUE;
-        long populatedMask = 0L;
-        int minPopulatedSy = Integer.MAX_VALUE;
         for (int sy = minSy; sy <= maxSy; sy++) {
             LodSection sec = sections.get(packKey(level, sx, sy, sz));
             if (sec != null && !sec.isEmpty()) {
@@ -839,11 +1029,14 @@ public final class LodWorldPyramid implements AutoCloseable {
             int spanXZ = 16 * sXZ;
             int sx = Math.floorDiv(wx, spanXZ);
             int sz = Math.floorDiv(wz, spanXZ);
+            Long bounds = colSyBounds.get(packKey(level, sx, 0, sz));
+            if (bounds == null) {
+                continue;
+            }
             int lx = Math.floorDiv(Math.floorMod(wx, spanXZ), sXZ);
             int lz = Math.floorDiv(Math.floorMod(wz, spanXZ), sXZ);
-            int secBlocksY = 16 * sY;
-            int minSy = Math.floorDiv(-64, secBlocksY);
-            int maxSy = Math.floorDiv(320, secBlocksY);
+            int minSy = unpackMinSy(bounds);
+            int maxSy = unpackMaxSy(bounds);
             for (int sy = maxSy; sy >= minSy; sy--) {
                 LodSection sec = sections.get(packKey(level, sx, sy, sz));
                 if (sec == null || sec.isEmpty()) {
@@ -864,10 +1057,13 @@ public final class LodWorldPyramid implements AutoCloseable {
      */
     public boolean extractColumnHeightmap256(int level, int sx, int sz, float[] out256) {
         Arrays.fill(out256, Float.NEGATIVE_INFINITY);
+        Long bounds = colSyBounds.get(packKey(level, sx, 0, sz));
+        if (bounds == null) {
+            return false;
+        }
         int sY = scaleY(level);
-        int secBlocksY = 16 * sY;
-        int minSy = Math.floorDiv(-64, secBlocksY);
-        int maxSy = Math.floorDiv(320, secBlocksY);
+        int minSy = unpackMinSy(bounds);
+        int maxSy = unpackMaxSy(bounds);
         LodPyramidScratch ws = LodPyramidScratch.get();
         int[] colors = ws.secColors;
         long[] uvs = ws.secUvs;
@@ -913,12 +1109,14 @@ public final class LodWorldPyramid implements AutoCloseable {
     }
 
     private boolean hasRefinedQuadrant(int parentLevel, int psx, int psz, int childSx, int childSz) {
+        Long bounds = colSyBounds.get(packKey(parentLevel, psx, 0, psz));
+        if (bounds == null) {
+            return false;
+        }
         int octX = Math.floorMod(childSx, 2) * 8;
         int octZ = Math.floorMod(childSz, 2) * 8;
-        int minSy = -4;
-        int maxSy = (parentLevel == 0) ? 20 : 12;
-        long populatedMask = 0L;
-        int minPopulatedSy = Integer.MAX_VALUE;
+        int minSy = unpackMinSy(bounds);
+        int maxSy = unpackMaxSy(bounds);
         for (int sy = minSy; sy <= maxSy; sy++) {
             LodSection sec = sections.get(packKey(parentLevel, psx, sy, psz));
             if (sec == null || sec.isEmpty()) {
@@ -933,12 +1131,14 @@ public final class LodWorldPyramid implements AutoCloseable {
     }
 
     public boolean hasQuadrantContent(int parentLevel, int psx, int psz, int childSx, int childSz) {
+        Long bounds = colSyBounds.get(packKey(parentLevel, psx, 0, psz));
+        if (bounds == null) {
+            return false;
+        }
         int octX = Math.floorMod(childSx, 2) * 8;
         int octZ = Math.floorMod(childSz, 2) * 8;
-        int minSy = -4;
-        int maxSy = (parentLevel == 0) ? 20 : 12;
-        long populatedMask = 0L;
-        int minPopulatedSy = Integer.MAX_VALUE;
+        int minSy = unpackMinSy(bounds);
+        int maxSy = unpackMaxSy(bounds);
         for (int sy = minSy; sy <= maxSy; sy++) {
             LodSection sec = sections.get(packKey(parentLevel, psx, sy, psz));
             if (sec != null && !sec.isEmpty() && sec.hasQuadrantContent(octX, octZ)) {
@@ -952,9 +1152,13 @@ public final class LodWorldPyramid implements AutoCloseable {
         if (level == 0) {
             return hasAnyNonEmptySection(0, sx, sz);
         }
+        Long bounds = colSyBounds.get(packKey(level, sx, 0, sz));
+        if (bounds == null) {
+            return false;
+        }
         int quadMask = 0;
-        int minSy = -4;
-        int maxSy = 12;
+        int minSy = unpackMinSy(bounds);
+        int maxSy = unpackMaxSy(bounds);
         for (int sy = minSy; sy <= maxSy && quadMask != 0xF; sy++) {
             LodSection sec = sections.get(packKey(level, sx, sy, sz));
             if (sec == null || sec.isEmpty()) {
@@ -969,10 +1173,12 @@ public final class LodWorldPyramid implements AutoCloseable {
     }
 
     private boolean hasAnyDirtyMeshSection(int level, int sx, int sz) {
-        int minSy = -4;
-        int maxSy = (level == 0) ? 20 : 12;
-        long populatedMask = 0L;
-        int minPopulatedSy = Integer.MAX_VALUE;
+        Long bounds = colSyBounds.get(packKey(level, sx, 0, sz));
+        if (bounds == null) {
+            return false;
+        }
+        int minSy = unpackMinSy(bounds);
+        int maxSy = unpackMaxSy(bounds);
         for (int sy = minSy; sy <= maxSy; sy++) {
             LodSection sec = sections.get(packKey(level, sx, sy, sz));
             if (sec != null && sec.isDirtyMesh()) {
@@ -1044,15 +1250,20 @@ public final class LodWorldPyramid implements AutoCloseable {
             int sx = unpackSx(colKey);
             int sz = unpackSz(colKey);
             List<LodSection> colSections = new ArrayList<>();
-            for (int sy = -8; sy <= 32; sy++) {
-                LodSection sec = sections.get(packKey(level, sx, sy, sz));
-                if (sec == null) {
-                    continue;
-                }
-                if (sec.isEmpty()) {
-                    sec.clearDirtyDisk();
-                } else {
-                    colSections.add(sec);
+            Long bounds = colSyBounds.get(colKey);
+            if (bounds != null) {
+                int minSy = unpackMinSy(bounds);
+                int maxSy = unpackMaxSy(bounds);
+                for (int sy = minSy; sy <= maxSy; sy++) {
+                    LodSection sec = sections.get(packKey(level, sx, sy, sz));
+                    if (sec == null) {
+                        continue;
+                    }
+                    if (sec.isEmpty()) {
+                        sec.clearDirtyDisk();
+                    } else {
+                        colSections.add(sec);
+                    }
                 }
             }
             if (colSections.isEmpty()) {
@@ -1064,10 +1275,12 @@ public final class LodWorldPyramid implements AutoCloseable {
     }
 
     public boolean hasAnyNonEmptySection(int level, int sx, int sz) {
-        int minSy = -4;
-        int maxSy = (level == 0) ? 20 : 12;
-        long populatedMask = 0L;
-        int minPopulatedSy = Integer.MAX_VALUE;
+        Long bounds = colSyBounds.get(packKey(level, sx, 0, sz));
+        if (bounds == null) {
+            return false;
+        }
+        int minSy = unpackMinSy(bounds);
+        int maxSy = unpackMaxSy(bounds);
         for (int sy = minSy; sy <= maxSy; sy++) {
             LodSection sec = sections.get(packKey(level, sx, sy, sz));
             if (sec != null && !sec.isEmpty()) {
@@ -1161,22 +1374,51 @@ public final class LodWorldPyramid implements AutoCloseable {
 
     @Nullable
     public long[] computeCaveCoveredColumnMask(int lodLevel, int sx, int sy, int sz) {
-        if (sy >= 20) {
+        Long bounds = colSyBounds.get(packKey(lodLevel, sx, 0, sz));
+        if (bounds == null) {
             return null;
         }
+        int maxCheckSy = unpackMaxSy(bounds);
+        if (sy >= maxCheckSy) {
+            return null;
+        }
+        int minRoofVoxels = computeMinRoofVoxels(lodLevel);
         long[] mask = null;
         int[] solidCounts = null;
+        boolean[] sawAirBelow = null;
         LodPyramidScratch ws = LodPyramidScratch.get();
         int[] scanColors = ws.childColors;
         long[] scanUvs = ws.childUvs;
-        int maxCheckSy = (lodLevel == 0) ? 20 : 8;
+        LodSection currentSec = sections.get(packKey(lodLevel, sx, sy, sz));
+        if (currentSec == null || currentSec.isEmpty()) {
+            sawAirBelow = new boolean[256];
+            Arrays.fill(sawAirBelow, true);
+        } else {
+            synchronized (currentSec) {
+                currentSec.extractToScratch(scanColors, scanUvs, null, null);
+            }
+            sawAirBelow = new boolean[256];
+            int topYOff = 15 << 8;
+            for (int col = 0; col < 256; col++) {
+                if (scanColors[topYOff | col] == 0) {
+                    sawAirBelow[col] = true;
+                }
+            }
+        }
         for (int testSy = sy + 1; testSy <= maxCheckSy; testSy++) {
             LodSection above = sections.get(packKey(lodLevel, sx, testSy, sz));
             if (above == null || above.isEmpty()) {
+                if (sawAirBelow == null) {
+                    sawAirBelow = new boolean[256];
+                }
+                Arrays.fill(sawAirBelow, true);
                 continue;
             }
             if (solidCounts == null) {
                 solidCounts = new int[256];
+            }
+            if (sawAirBelow == null) {
+                sawAirBelow = new boolean[256];
             }
             synchronized (above) {
                 above.extractToScratch(scanColors, scanUvs, null, null);
@@ -1189,14 +1431,15 @@ public final class LodWorldPyramid implements AutoCloseable {
                     }
                     int c = scanColors[yOff | col];
                     if (c == 0) {
+                        sawAirBelow[col] = true;
                         continue;
                     }
                     int tag = (c >>> 24) & 0xFF;
                     if (c != LodSection.SOLID_INTERIOR_SENTINEL && tag == LodSection.TAG_CAVE_OPAQUE) {
                         if (mask == null) mask = new long[4];
                         mask[col >>> 6] |= (1L << (col & 63));
-                    } else if (c == LodSection.SOLID_INTERIOR_SENTINEL || tag == LodSection.TAG_OPAQUE) {
-                        if (++solidCounts[col] >= 5) {
+                    } else if (sawAirBelow[col] && (c == LodSection.SOLID_INTERIOR_SENTINEL || tag == LodSection.TAG_OPAQUE)) {
+                        if (++solidCounts[col] >= minRoofVoxels) {
                             if (mask == null) mask = new long[4];
                             mask[col >>> 6] |= (1L << (col & 63));
                         }
@@ -1205,6 +1448,101 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
         }
         return mask;
+    }
+
+    /**
+     * Computes a 64-bit mask over the 4 horizontal section edges (16 border columns each)
+     * indicating where the adjacent neighbor column has an overhead cave/solid ceiling above {@code sy}.
+     * Layout: bits 0..15 = +X neighbor (0, z); bits 16..31 = -X neighbor (15, z);
+     *         bits 32..47 = +Z neighbor (x, 0); bits 48..63 = -Z neighbor (x, 15).
+     */
+    public long computeNeighborBorderCaveMask(int lodLevel, int sx, int sy, int sz) {
+        int minRoofVoxels = computeMinRoofVoxels(lodLevel);
+        long borderMask = 0L;
+        int[] dxs = {1, -1, 0, 0};
+        int[] dzs = {0, 0, 1, -1};
+        LodPyramidScratch ws = LodPyramidScratch.get();
+        int[] scanColors = ws.childColors;
+        long[] scanUvs = ws.childUvs;
+        for (int dir = 0; dir < 4; dir++) {
+            int nSx = sx + dxs[dir];
+            int nSz = sz + dzs[dir];
+            Long bounds = colSyBounds.get(packKey(lodLevel, nSx, 0, nSz));
+            if (bounds == null) {
+                continue;
+            }
+            int maxCheckSy = unpackMaxSy(bounds);
+            if (sy >= maxCheckSy) {
+                continue;
+            }
+            int dirMask = 0;
+            int[] solidCounts = new int[16];
+            boolean[] sawAirBelow = new boolean[16];
+            int nFixed = (dir == 0 || dir == 2) ? 0 : 15;
+            LodSection curNeighbor = sections.get(packKey(lodLevel, nSx, sy, nSz));
+            if (curNeighbor == null || curNeighbor.isEmpty()) {
+                Arrays.fill(sawAirBelow, true);
+            } else {
+                synchronized (curNeighbor) {
+                    curNeighbor.extractToScratch(scanColors, scanUvs, null, null);
+                }
+                int topYOff = 15 << 8;
+                for (int u = 0; u < 16; u++) {
+                    int lx = (dir < 2) ? nFixed : u;
+                    int lz = (dir < 2) ? u : nFixed;
+                    if (scanColors[topYOff | (lz << 4) | lx] == 0) {
+                        sawAirBelow[u] = true;
+                    }
+                }
+            }
+            for (int testSy = sy + 1; testSy <= maxCheckSy && dirMask != 0xFFFF; testSy++) {
+                LodSection above = sections.get(packKey(lodLevel, nSx, testSy, nSz));
+                if (above == null || above.isEmpty()) {
+                    Arrays.fill(sawAirBelow, true);
+                    continue;
+                }
+                synchronized (above) {
+                    above.extractToScratch(scanColors, scanUvs, null, null);
+                }
+                for (int y = 0; y < 16; y++) {
+                    int yOff = y << 8;
+                    for (int u = 0; u < 16; u++) {
+                        int bit = 1 << u;
+                        if ((dirMask & bit) != 0) {
+                            continue;
+                        }
+                        int lx = (dir < 2) ? nFixed : u;
+                        int lz = (dir < 2) ? u : nFixed;
+                        int c = scanColors[yOff | (lz << 4) | lx];
+                        if (c == 0) {
+                            sawAirBelow[u] = true;
+                            continue;
+                        }
+                        int tag = (c >>> 24) & 0xFF;
+                        if (c != LodSection.SOLID_INTERIOR_SENTINEL && tag == LodSection.TAG_CAVE_OPAQUE) {
+                            dirMask |= bit;
+                        } else if (sawAirBelow[u] && (c == LodSection.SOLID_INTERIOR_SENTINEL || tag == LodSection.TAG_OPAQUE)) {
+                            if (++solidCounts[u] >= minRoofVoxels) {
+                                dirMask |= bit;
+                            }
+                        }
+                    }
+                }
+            }
+            borderMask |= ((long) dirMask & 0xFFFFL) << (dir * 16);
+        }
+        return borderMask;
+    }
+
+    private static int computeMinRoofVoxels(int lodLevel) {
+        int sY = scaleY(lodLevel);
+        if (sY <= 1) {
+            return 4;
+        }
+        if (sY == 2) {
+            return 3;
+        }
+        return 2;
     }
 
     // Delegator preserved for existing unit tests invoking isUndergroundCaveVoxel via reflection
@@ -1248,6 +1586,9 @@ public final class LodWorldPyramid implements AutoCloseable {
                 sec.close();
             }
             sections.clear();
+            colSyBounds.clear();
+            minWorldY = -64;
+            maxWorldY = 320;
             dirtyMeshKeys.clear();
             colPendingMeshKeys.clear();
             dirtyDiskColumns.clear();

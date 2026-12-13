@@ -61,6 +61,9 @@ public final class SeedgenManager {
     private final java.util.concurrent.ConcurrentHashMap<Long, Integer> taskFailures = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<Long> upgradedUndergroundQueued = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Set<Long> undergroundCavesCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.ConcurrentLinkedQueue<Long> detailUpgradeQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.Set<Long> detailUpgradeQueuedSet = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Set<Long> detailUpgradeCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile boolean undergroundMode = false;
     private volatile double avgChunkGenMs = 0.0;
 
@@ -166,10 +169,7 @@ public final class SeedgenManager {
         }
 
         int desiredThreads = resolveThreadCount();
-        if (executor.getCorePoolSize() != desiredThreads) {
-            executor.setCorePoolSize(desiredThreads);
-            executor.setMaximumPoolSize(desiredThreads);
-        }
+        resizeExecutorPool(executor, desiredThreads);
 
         ChunkPos playerChunk = mc.player.chunkPosition();
         LodWorldPyramid activePyramid = this.lodPyramid;
@@ -242,12 +242,14 @@ public final class SeedgenManager {
             }
         }
 
+        int vanillaRenderDist = mc.options != null ? Math.max(2, mc.options.getEffectiveRenderDistance()) : 12;
         boolean pausedForRailways = RailwayCompat.isPlanningBusy();
         this.waitingForExternalWorldgen = pausedForRailways;
         int maxInFlight = desiredThreads * 3;
         int availableSlots = pausedForRailways ? 0 : (maxInFlight - inFlight.get());
         if (availableSlots > 0) {
-            long[] batch = new long[Math.min(availableSlots, 24)];
+            int batchLimit = Math.min(availableSlots, Math.max(8, desiredThreads * 2));
+            long[] batch = new long[batchLimit];
             int count = queue.pollBatch(batch, batch.length);
             SeedTerrainGenerator generator = this.activeGenerator;
             if (generator != null) {
@@ -255,7 +257,30 @@ public final class SeedgenManager {
                     long key = batch[i];
                     inFlightTasks.add(key);
                     inFlight.incrementAndGet();
-                    executor.execute(() -> runTask(generator, key, playerChunk.x, playerChunk.z, spyglassZoom));
+                    executor.execute(() -> runTask(generator, key, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, false));
+                }
+                int remainingSlots = availableSlots - count;
+                if (remainingSlots > 0 && !undergroundMode && !queue.hasImmediateWork() && !detailUpgradeQueue.isEmpty()) {
+                    int maxUpgrades = Math.min(remainingSlots, Math.max(4, desiredThreads));
+                    int queuedUpgrades = 0;
+                    Long upgradeKey;
+                    while (queuedUpgrades < maxUpgrades && (upgradeKey = detailUpgradeQueue.poll()) != null) {
+                        long uKey = upgradeKey;
+                        detailUpgradeQueuedSet.remove(uKey);
+                        int ux = LodWorldPyramid.unpackSx(uKey);
+                        int uz = LodWorldPyramid.unpackSz(uKey);
+                        int uDist = Math.max(Math.abs(ux - playerChunk.x), Math.abs(uz - playerChunk.z));
+                        if (uDist < Math.max(0, vanillaRenderDist - 2)
+                                || (activePyramid != null && activePyramid.isChunkAuthored(ux, uz))
+                                || detailUpgradeCompleted.contains(uKey)
+                                || inFlightTasks.contains(uKey)) {
+                            continue;
+                        }
+                        inFlightTasks.add(uKey);
+                        inFlight.incrementAndGet();
+                        queuedUpgrades++;
+                        executor.execute(() -> runTask(generator, uKey, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, true));
+                    }
                 }
             }
         }
@@ -470,6 +495,9 @@ public final class SeedgenManager {
         missingHealingQueue.clear();
         upgradedUndergroundQueued.clear();
         undergroundCavesCompleted.clear();
+        detailUpgradeQueue.clear();
+        detailUpgradeQueuedSet.clear();
+        detailUpgradeCompleted.clear();
         undergroundMode = false;
         sessionTickCounter = 0;
         healTickCounter = 0;
@@ -655,7 +683,16 @@ public final class SeedgenManager {
         }
     }
 
-    private void runTask(SeedTerrainGenerator generator, long taskKey, int playerChunkX, int playerChunkZ, boolean spyglassActive) {
+    private void runTask(
+            SeedTerrainGenerator generator,
+            long taskKey,
+            int playerChunkX,
+            int playerChunkZ,
+            boolean spyglassActive,
+            int vanillaRenderDist,
+            boolean isDetailUpgradePass
+    ) {
+        boolean scheduleDetailUpgrade = false;
         try {
             if (generator != this.activeGenerator) {
                 return;
@@ -683,7 +720,7 @@ public final class SeedgenManager {
                     && autoEngine.getTerrain().supportsCoarseCaves()
                     && (!Config.SPEC.isLoaded() || Config.ENABLE_LOD_CAVES.get())
                     && !undergroundCavesCompleted.contains(taskKey);
-            boolean bypassCacheForCaves = forceUndergroundLod0 || forceUndergroundCoarse;
+            boolean bypassCacheForCaves = isDetailUpgradePass || forceUndergroundLod0 || forceUndergroundCoarse;
             if (pyramid != null && !bypassCacheForCaves) {
                 boolean alreadyCompleteInRam = (lodLevel == 0)
                         ? pyramid.hasAnyNonEmptySection(0, sx, sz)
@@ -718,10 +755,30 @@ public final class SeedgenManager {
                 }
                 undergroundCavesCompleted.add(taskKey);
             } else if (Config.USE_AUTONOMOUS_ENGINE.get() && autoEngine != null && autoCons != null) {
-                boolean fastSurfaceOnly = !undergroundMode && (spyglassActive || distChunks > 18 || Config.FAST_SURFACE_MODE.get());
-                AutonomousWorldGenEngine.GeneratedLodColumn col = (lodLevel == 0)
-                        ? autoEngine.generateDetailChunk(sx, sz, fastSurfaceOnly)
-                        : autoEngine.generateCoarseColumn(lodLevel, sx, sz);
+                AutonomousWorldGenEngine.DetailPassMode passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
+                AutonomousWorldGenEngine.GeneratedLodColumn col;
+                if (lodLevel == 0) {
+                    if (undergroundMode) {
+                        passMode = AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES;
+                    } else if (isDetailUpgradePass || Config.FAST_SURFACE_MODE.get()) {
+                        passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_FEATURES;
+                    } else {
+                        passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
+                    }
+                    col = autoEngine.generateDetailChunk(sx, sz, passMode);
+                    if (passMode == AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY) {
+                        scheduleDetailUpgrade = !detailUpgradeCompleted.contains(taskKey)
+                                && distChunks >= Math.max(0, vanillaRenderDist - 2)
+                                && (pyramid == null || !pyramid.isChunkAuthored(sx, sz));
+                    } else {
+                        if (detailUpgradeCompleted.size() > 65536) {
+                            detailUpgradeCompleted.clear();
+                        }
+                        detailUpgradeCompleted.add(taskKey);
+                    }
+                } else {
+                    col = autoEngine.generateCoarseColumn(lodLevel, sx, sz);
+                }
                 if (forceUndergroundCoarse) {
                     if (undergroundCavesCompleted.size() > 8192) {
                         undergroundCavesCompleted.clear();
@@ -771,6 +828,9 @@ public final class SeedgenManager {
         } finally {
             inFlightTasks.remove(taskKey);
             inFlight.decrementAndGet();
+            if (scheduleDetailUpgrade && generator == this.activeGenerator && detailUpgradeQueuedSet.add(taskKey)) {
+                detailUpgradeQueue.offer(taskKey);
+            }
         }
     }
 
@@ -784,7 +844,23 @@ public final class SeedgenManager {
         if (configured > 0) {
             return configured;
         }
-        return Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 3));
+        int cores = Runtime.getRuntime().availableProcessors();
+        return Math.max(2, Math.max(cores - 2, (cores * 2) / 3));
+    }
+
+    static void resizeExecutorPool(ThreadPoolExecutor pool, int desiredThreads) {
+        int clamped = Math.max(1, desiredThreads);
+        if (pool.getCorePoolSize() == clamped && pool.getMaximumPoolSize() == clamped) {
+            return;
+        }
+        // ThreadPoolExecutor enforces corePoolSize <= maximumPoolSize on every setter call.
+        if (clamped > pool.getMaximumPoolSize()) {
+            pool.setMaximumPoolSize(clamped);
+            pool.setCorePoolSize(clamped);
+        } else {
+            pool.setCorePoolSize(clamped);
+            pool.setMaximumPoolSize(clamped);
+        }
     }
 
     private static ThreadPoolExecutor createExecutor(int threads) {

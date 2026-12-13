@@ -25,6 +25,9 @@ uniform float u_VanillaCutoff;
 uniform float u_TransitionWidth;
 uniform vec3 u_CameraPos;
 uniform float u_ZoomScale;
+uniform int u_VanillaMaskEnabled;
+uniform ivec2 u_VanillaMaskOrigin;
+uniform uint u_VanillaChunkMask[128];
 uniform int u_SunShadowEnabled;
 uniform sampler2D u_SunShadowNear;
 uniform sampler2D u_SunShadowFar;
@@ -81,7 +84,23 @@ float hash31(vec3 p) {
     return fract((p.x + p.y) * p.z);
 }
 
+bool isVanillaChunkCovered(int cx, int cz) {
+    int dx = cx - u_VanillaMaskOrigin.x;
+    int dz = cz - u_VanillaMaskOrigin.y;
+    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
+        return false;
+    }
+    uint bitIdx = uint((dz << 6) | dx);
+    return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
+}
+
 void main() {
+    if (u_VanillaMaskEnabled != 0 && v_LodLevel >= 0.5) {
+        ivec2 cXZ = ivec2(floor(v_WorldPos.xz)) >> 4;
+        if (isVanillaChunkCovered(cXZ.x, cXZ.y)) {
+            discard;
+        }
+    }
     float bayer = bayer4x4(ivec2(gl_FragCoord.xy));
     if (u_ClipVanillaDepth != 0) {
         float vanillaDepth = texelFetch(u_VanillaDepth, ivec2(gl_FragCoord.xy), 0).r;
@@ -157,7 +176,8 @@ void main() {
         // True screen-space MIP anti-aliasing: crisp 16x16 textures when close/zoomed on LOD1..3, smooth mip only at sub-pixel range
         pxPerTexel = max(length(rawDx), length(rawDy)) * 16.0;
         float smoothAmt = (v_CrispTex == 0u) ? smoothstep(1.15, 4.25, pxPerTexel) : 0.0;
-        float targetMip = clamp(v_LodLevel * 0.65 + log2(max(1.0, v_Dist / 96.0)) * 0.55, 0.0, 3.25);
+        // Clamp mip level to <= 2.0 (4x4 within each 16x16 sprite) so high-altitude LODs never bleed adjacent atlas sprites into gray
+        float targetMip = clamp(v_LodLevel * 0.55 + log2(max(1.0, v_Dist / 96.0)) * 0.45, 0.0, 2.0);
         vec3 coarseRgb = texel.rgb;
         if (smoothAmt > 0.001 || (v_LodLevel >= 0.5 && !isTranslucentWater)) {
             vec4 mipCenter = textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.5) * v_AtlasSize, targetMip);

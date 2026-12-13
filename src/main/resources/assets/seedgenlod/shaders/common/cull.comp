@@ -50,6 +50,9 @@ uniform vec3 u_CameraPos;
 uniform vec4 u_FrustumPlanes[6];
 uniform float u_VanillaCutoffSq;
 uniform float u_MaxLodDistSq;
+uniform int u_VanillaMaskEnabled;
+uniform ivec2 u_VanillaMaskOrigin;
+uniform uint u_VanillaChunkMask[128];
 
 uniform int u_HiZEnabled;
 uniform mat4 u_PrevViewProj;
@@ -121,6 +124,39 @@ bool isOccludedByPrevHiZ(vec3 minWorld, vec3 maxWorld) {
     return minZ > occDepth + 0.0004;
 }
 
+bool isVanillaChunkCovered(int cx, int cz) {
+    int dx = cx - u_VanillaMaskOrigin.x;
+    int dz = cz - u_VanillaMaskOrigin.y;
+    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
+        return false;
+    }
+    uint bitIdx = uint((dz << 6) | dx);
+    return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
+}
+
+bool isSectionCoveredByVanilla(int originX, int originZ, int scaleXZ) {
+    if (u_VanillaMaskEnabled == 0 || scaleXZ > 32) {
+        return false;
+    }
+    int cx0 = originX >> 4;
+    int cz0 = originZ >> 4;
+    if (scaleXZ == 1) {
+        return isVanillaChunkCovered(cx0, cz0);
+    }
+    if (cx0 < u_VanillaMaskOrigin.x || cx0 + scaleXZ > u_VanillaMaskOrigin.x + 64
+            || cz0 < u_VanillaMaskOrigin.y || cz0 + scaleXZ > u_VanillaMaskOrigin.y + 64) {
+        return false;
+    }
+    for (int dz = 0; dz < scaleXZ; dz++) {
+        for (int dx = 0; dx < scaleXZ; dx++) {
+            if (!isVanillaChunkCovered(cx0 + dx, cz0 + dz)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool shouldDrawLodLevel(uint lodLevel, float scaleXZ, float horizontalDist, float chebDist, uint metaFlags) {
     if (chebDist > u_MaxLodDistSq) {
         return false;
@@ -149,7 +185,8 @@ void main() {
         return;
     }
 
-    float scaleXZ = float(sec.originAndScale.w & 0xFF);
+    int iScaleXZ = sec.originAndScale.w & 0xFF;
+    float scaleXZ = float(iScaleXZ);
     float scaleY = float((sec.originAndScale.w >> 8) & 0xFF);
     vec3 minWorld = vec3(sec.originAndScale.xyz);
     vec3 maxWorld = minWorld + vec3(16.0 * scaleXZ, 16.0 * scaleY, 16.0 * scaleXZ);
@@ -159,7 +196,8 @@ void main() {
     float horizontalDist = length(centerRel.xz);
     float chebDist = max(abs(centerRel.x), abs(centerRel.z));
 
-    if (!shouldDrawLodLevel(sec.drawInfo.z, scaleXZ, horizontalDist, chebDist, sec.modelDrawInfo.z)) {
+    if (isSectionCoveredByVanilla(sec.originAndScale.x, sec.originAndScale.z, iScaleXZ)
+            || !shouldDrawLodLevel(sec.drawInfo.z, scaleXZ, horizontalDist, chebDist, sec.modelDrawInfo.z)) {
         atomicAdd(ringCulled, 1u);
         return;
     }

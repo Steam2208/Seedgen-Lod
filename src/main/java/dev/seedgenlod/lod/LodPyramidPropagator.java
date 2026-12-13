@@ -111,77 +111,90 @@ final class LodPyramidPropagator {
      * Never allocates new parent sections when none exist in RAM.
      */
     void clearStaleParentSkyQuadrants(int chunkSx, int chunkSz, int minPopulatedSy, long populatedMask) {
+        clearStaleParentSkyQuadrants(chunkSx, chunkSz, minPopulatedSy);
+    }
+
+    void clearStaleParentSkyQuadrants(int chunkSx, int chunkSz, int minPopulatedSy) {
         if (minPopulatedSy == Integer.MAX_VALUE) {
             return;
         }
-        int startSy = Math.max(-4, minPopulatedSy + 1);
-        for (int skySy = startSy; skySy <= 20; skySy++) {
-            if ((populatedMask & (1L << (skySy + 4))) != 0L) {
+        for (int parentLevel = 1; parentLevel <= 4; parentLevel++) {
+            int xzSpan = 1 << parentLevel;
+            int psx = Math.floorDiv(chunkSx, xzSpan);
+            int psz = Math.floorDiv(chunkSz, xzSpan);
+            Long bounds = pyramid.getColumnSyBounds(parentLevel, psx, psz);
+            if (bounds == null) {
                 continue;
             }
-            clearEmptyChildSliceInParents(chunkSx, skySy, chunkSz);
+            int sY = LodWorldPyramid.scaleY(parentLevel);
+            int pMinSy = LodWorldPyramid.unpackMinSy(bounds);
+            int pMaxSy = LodWorldPyramid.unpackMaxSy(bounds);
+            int startSy = Math.max(minPopulatedSy + 1, pMinSy * sY);
+            int endSy = (pMaxSy + 1) * sY - 1;
+            for (int skySy = startSy; skySy <= endSy; skySy++) {
+                LodSection existing = pyramid.getInternalSection(LodWorldPyramid.packKey(0, chunkSx, skySy, chunkSz));
+                if (existing != null && !existing.isEmpty()) {
+                    continue;
+                }
+                clearEmptyChildSliceInParentLevel(parentLevel, psx, psz, chunkSx, skySy, chunkSz);
+            }
         }
     }
 
-    private void clearEmptyChildSliceInParents(int childSx, int childSy, int childSz) {
+    private void clearEmptyChildSliceInParentLevel(int parentLevel, int psx, int psz, int childSx, int childSy, int childSz) {
         LodPyramidScratch ws = LodPyramidScratch.get();
         int[] pColors = ws.parentColors;
         long[] pUvs = ws.parentUvs;
         int[] pSubs = ws.parentSubBoxes;
         int[] pBids = ws.parentBlockIds;
 
-        // Clear exact LOD0 chunk sky sub-box inside existing LOD1..LOD4 parent sections
-        for (int parentLevel = 1; parentLevel <= 4; parentLevel++) {
-            int xzSpan = 1 << parentLevel;
-            int boxW = 16 >> parentLevel; // 8, 4, 2, 1
-            int psx = Math.floorDiv(childSx, xzSpan);
-            int psz = Math.floorDiv(childSz, xzSpan);
-            int sY = LodWorldPyramid.scaleY(parentLevel);
-            int psy = Math.floorDiv(childSy, sY);
-            long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
-            LodSection parent = pyramid.getInternalSection(parentKey);
-            if (parent == null || parent.isEmpty()) {
-                continue;
-            }
-            int px0 = Math.floorMod(childSx, xzSpan) * boxW;
-            int pz0 = Math.floorMod(childSz, xzSpan) * boxW;
-            int vyCount = 16 / sY;
-            int vy0 = Math.floorMod(childSy, sY) * vyCount;
+        int xzSpan = 1 << parentLevel;
+        int boxW = 16 >> parentLevel; // 8, 4, 2, 1
+        int sY = LodWorldPyramid.scaleY(parentLevel);
+        int psy = Math.floorDiv(childSy, sY);
+        long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
+        LodSection parent = pyramid.getInternalSection(parentKey);
+        if (parent == null || parent.isEmpty()) {
+            return;
+        }
+        int px0 = Math.floorMod(childSx, xzSpan) * boxW;
+        int pz0 = Math.floorMod(childSz, xzSpan) * boxW;
+        int vyCount = 16 / sY;
+        int vy0 = Math.floorMod(childSy, sY) * vyCount;
 
-            boolean anyChanged = false;
-            synchronized (parent) {
-                boolean hasSub = parent.hasSubBoxes();
-                boolean hasBid = parent.hasBlockIds();
-                Arrays.fill(pUvs, 0L);
-                if (hasSub) Arrays.fill(pSubs, 0);
-                if (hasBid) Arrays.fill(pBids, 0);
-                parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
-                for (int z = 0; z < boxW; z++) {
-                    int pz = pz0 + z;
-                    for (int x = 0; x < boxW; x++) {
-                        int px = px0 + x;
-                        for (int y = 0; y < vyCount; y++) {
-                            int pIdx = LodSection.index(px, vy0 + y, pz);
-                            if (pColors[pIdx] != 0 || pUvs[pIdx] != 0L
-                                    || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
-                                pColors[pIdx] = 0;
-                                pUvs[pIdx] = 0L;
-                                if (hasSub) pSubs[pIdx] = 0;
-                                if (hasBid) pBids[pIdx] = 0;
-                                anyChanged = true;
-                            }
+        boolean anyChanged = false;
+        synchronized (parent) {
+            boolean hasSub = parent.hasSubBoxes();
+            boolean hasBid = parent.hasBlockIds();
+            Arrays.fill(pUvs, 0L);
+            if (hasSub) Arrays.fill(pSubs, 0);
+            if (hasBid) Arrays.fill(pBids, 0);
+            parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+            for (int z = 0; z < boxW; z++) {
+                int pz = pz0 + z;
+                for (int x = 0; x < boxW; x++) {
+                    int px = px0 + x;
+                    for (int y = 0; y < vyCount; y++) {
+                        int pIdx = LodSection.index(px, vy0 + y, pz);
+                        if (pColors[pIdx] != 0 || pUvs[pIdx] != 0L
+                                || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
+                            pColors[pIdx] = 0;
+                            pUvs[pIdx] = 0L;
+                            if (hasSub) pSubs[pIdx] = 0;
+                            if (hasBid) pBids[pIdx] = 0;
+                            anyChanged = true;
                         }
                     }
                 }
-                if (anyChanged) {
-                    parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
-                }
             }
             if (anyChanged) {
-                pyramid.markSectionMeshDirty(parentKey);
-                pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
-                pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
+                parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
             }
+        }
+        if (anyChanged) {
+            pyramid.markSectionMeshDirty(parentKey);
+            pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+            pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
         }
     }
 

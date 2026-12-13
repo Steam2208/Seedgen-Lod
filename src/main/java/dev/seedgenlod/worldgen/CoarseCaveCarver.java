@@ -392,20 +392,22 @@ final class CoarseCaveCarver {
             Int2ObjectOpenHashMap<long[]> caveShellMask
     ) {
         int baseY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16; // -64
-        int topY = Math.min(engine.terrain.getMaxY(), ((maxFillFloorY + 7) & ~7));
+        int topY = Math.min(engine.terrain.getMaxY(), ((maxFillFloorY + 8) & ~7));
         if (topY <= baseY + 8) {
             return;
         }
         int ny = ((topY - baseY) >> 3) + 1;
-        double[] corners = new double[5 * ny * 5];
+        // Sample 7xNyx7 (gx=-1..5, gz=-1..5) so chunk-border voxels lx=0/15, lz=0/15 inspect adjacent chunk density identically
+        final int gridSpan = 7;
+        double[] corners = new double[gridSpan * ny * gridSpan];
         for (int gy = 0; gy < ny; gy++) {
             int wy = baseY + (gy << 3);
-            int yOff = gy * 25;
-            for (int gz = 0; gz < 5; gz++) {
-                int wz = baseWz + (gz << 2);
-                int zOff = yOff + gz * 5;
-                for (int gx = 0; gx < 5; gx++) {
-                    corners[zOff + gx] = engine.terrain.sampleDensity(baseWx + (gx << 2), wy, wz);
+            int yOff = gy * gridSpan * gridSpan;
+            for (int gz = 0; gz < gridSpan; gz++) {
+                int wz = baseWz + ((gz - 1) << 2);
+                int zOff = yOff + gz * gridSpan;
+                for (int gx = 0; gx < gridSpan; gx++) {
+                    corners[zOff + gx] = engine.terrain.sampleDensity(baseWx + ((gx - 1) << 2), wy, wz);
                 }
             }
         }
@@ -413,7 +415,7 @@ final class CoarseCaveCarver {
         int[] cellBiomeIds = new int[4 * Math.max(1, ny - 1) * 4];
         Arrays.fill(cellBiomeIds, -1);
 
-        extractSparseCavityGrid(corners, ny, baseY, colFillFloorY, (lx, wy, lz, cgx, cgy, cgz, isFloorCap) -> {
+        extractSparseCavityGrid(corners, gridSpan, ny, baseY, colFillFloorY, (lx, wy, lz, cgx, cgy, cgz, isFloorCap) -> {
             int existing = getVoxel(blockSections, lx, wy, lz);
             if (existing != BlockPalette.AIR_ID) {
                 return;
@@ -452,38 +454,78 @@ final class CoarseCaveCarver {
             int[] colFillFloorY,
             AutonomousWorldGenEngine.CavityVoxelSink sink
     ) {
-        if (ny < 2 || corners5xNy5.length < 25 * ny) {
+        return extractSparseCavityGrid(corners5xNy5, 5, ny, baseY, colFillFloorY, sink);
+    }
+
+    static int extractSparseCavityGrid(
+            double[] corners,
+            int gridSpan,
+            int ny,
+            int baseY,
+            int[] colFillFloorY,
+            AutonomousWorldGenEngine.CavityVoxelSink sink
+    ) {
+        int strideY = gridSpan * gridSpan;
+        if (ny < 2 || (gridSpan != 5 && gridSpan != 7) || corners.length < strideY * ny) {
             return 0;
         }
-        int emitted = 0;
-        for (int gy = 0; gy < ny - 1; gy++) {
-            int cellBaseY = baseY + (gy << 3);
-            int yOff0 = gy * 25;
-            int yOff1 = (gy + 1) * 25;
-            for (int gz = 0; gz < 4; gz++) {
-                int zOff0 = gz * 5;
-                int zOff1 = (gz + 1) * 5;
-                for (int gx = 0; gx < 4; gx++) {
-                    double d000 = corners5xNy5[yOff0 + zOff0 + gx];
-                    double d100 = corners5xNy5[yOff0 + zOff0 + gx + 1];
-                    double d001 = corners5xNy5[yOff0 + zOff1 + gx];
-                    double d101 = corners5xNy5[yOff0 + zOff1 + gx + 1];
-                    double d010 = corners5xNy5[yOff1 + zOff0 + gx];
-                    double d110 = corners5xNy5[yOff1 + zOff0 + gx + 1];
-                    double d011 = corners5xNy5[yOff1 + zOff1 + gx];
-                    double d111 = corners5xNy5[yOff1 + zOff1 + gx + 1];
-
+        int haloOffset = (gridSpan == 7) ? 1 : 0;
+        int minCheckXZ = (gridSpan == 7) ? -1 : 0;
+        int maxCheckXZ = (gridSpan == 7) ? 16 : 15;
+        int cellsXZ = gridSpan - 1;
+        int cellsY = ny - 1;
+        boolean[] cellHasAir = new boolean[cellsY * cellsXZ * cellsXZ];
+        for (int iy = 0; iy < cellsY; iy++) {
+            int yOff0 = iy * strideY;
+            int yOff1 = (iy + 1) * strideY;
+            int cellYBase = iy * cellsXZ * cellsXZ;
+            for (int iz = 0; iz < cellsXZ; iz++) {
+                int zOff0 = iz * gridSpan;
+                int zOff1 = (iz + 1) * gridSpan;
+                int cellRowBase = cellYBase + iz * cellsXZ;
+                for (int ix = 0; ix < cellsXZ; ix++) {
+                    double d000 = corners[yOff0 + zOff0 + ix];
+                    double d100 = corners[yOff0 + zOff0 + ix + 1];
+                    double d001 = corners[yOff0 + zOff1 + ix];
+                    double d101 = corners[yOff0 + zOff1 + ix + 1];
+                    double d010 = corners[yOff1 + zOff0 + ix];
+                    double d110 = corners[yOff1 + zOff0 + ix + 1];
+                    double d011 = corners[yOff1 + zOff1 + ix];
+                    double d111 = corners[yOff1 + zOff1 + ix + 1];
                     double minD = Math.min(Math.min(Math.min(d000, d100), Math.min(d001, d101)),
                             Math.min(Math.min(d010, d110), Math.min(d011, d111)));
+                    if (minD <= 0.0) {
+                        cellHasAir[cellRowBase + ix] = true;
+                    }
+                }
+            }
+        }
+
+        int emitted = 0;
+        for (int gy = 0; gy < cellsY; gy++) {
+            int cellBaseY = baseY + (gy << 3);
+            int yOff0 = gy * strideY;
+            int yOff1 = (gy + 1) * strideY;
+            for (int gz = 0; gz < 4; gz++) {
+                int cz = gz + haloOffset;
+                int zOff0 = cz * gridSpan;
+                int zOff1 = (cz + 1) * gridSpan;
+                for (int gx = 0; gx < 4; gx++) {
+                    int cx = gx + haloOffset;
+                    double d000 = corners[yOff0 + zOff0 + cx];
+                    double d100 = corners[yOff0 + zOff0 + cx + 1];
+                    double d001 = corners[yOff0 + zOff1 + cx];
+                    double d101 = corners[yOff0 + zOff1 + cx + 1];
+                    double d010 = corners[yOff1 + zOff0 + cx];
+                    double d110 = corners[yOff1 + zOff0 + cx + 1];
+                    double d011 = corners[yOff1 + zOff1 + cx];
+                    double d111 = corners[yOff1 + zOff1 + cx + 1];
+
                     double maxD = Math.max(Math.max(Math.max(d000, d100), Math.max(d001, d101)),
                             Math.max(Math.max(d010, d110), Math.max(d011, d111)));
 
-                    // All-solid interior rock: skip 100%
-                    if (minD > 0.08) {
-                        continue;
-                    }
                     // All-air cavern interior: skip (except bottom bedrock safety floor at gy == 0)
-                    if (maxD < -0.08) {
+                    if (maxD <= 0.0) {
                         if (gy == 0) {
                             for (int dz = 0; dz < 4; dz++) {
                                 int lz = (gz << 2) + dz;
@@ -499,25 +541,20 @@ final class CoarseCaveCarver {
                         continue;
                     }
 
-                    // Active crossing cell: check macro gate (skip tiny <6 voxel cracks)
-                    int airCount = 0;
-                    for (int dy = 0; dy < 8; dy++) {
-                        int wy = cellBaseY + dy;
-                        for (int dz = 0; dz < 4; dz++) {
-                            int lz = (gz << 2) + dz;
-                            for (int dx = 0; dx < 4; dx++) {
-                                int lx = (gx << 2) + dx;
-                                if (evalTrilinearGrid(corners5xNy5, ny, baseY, lx, wy, lz) <= 0.0) {
-                                    airCount++;
-                                }
-                            }
-                        }
-                    }
-                    if (airCount < 6) {
+                    // Skip only if neither this cell nor any 6-adjacent cell can contain air (guarantees watertight walls across 4x8x4 and 16x16 chunk borders)
+                    int cellIdx = (gy * cellsXZ + cz) * cellsXZ + cx;
+                    boolean nearbyAir = cellHasAir[cellIdx]
+                            || (cx > 0 && cellHasAir[cellIdx - 1])
+                            || (cx + 1 < cellsXZ && cellHasAir[cellIdx + 1])
+                            || (cz > 0 && cellHasAir[cellIdx - cellsXZ])
+                            || (cz + 1 < cellsXZ && cellHasAir[cellIdx + cellsXZ])
+                            || (gy > 0 && cellHasAir[cellIdx - cellsXZ * cellsXZ])
+                            || (gy + 1 < cellsY && cellHasAir[cellIdx + cellsXZ * cellsXZ]);
+                    if (!nearbyAir) {
                         continue;
                     }
 
-                    // Emit exposed cavity wall voxels (any solid voxel whose 6-neighbor is cavern air)
+                    // Emit exposed cavity wall voxels (any solid voxel whose 6-neighbor is cavern air, including cross-chunk halo)
                     for (int dy = 0; dy < 8; dy++) {
                         int wy = cellBaseY + dy;
                         for (int dz = 0; dz < 4; dz++) {
@@ -528,7 +565,7 @@ final class CoarseCaveCarver {
                                 if (wy >= floorLimit) {
                                     continue;
                                 }
-                                double center = evalTrilinearGrid(corners5xNy5, ny, baseY, lx, wy, lz);
+                                double center = evalTrilinearGrid(corners, gridSpan, ny, baseY, lx, wy, lz);
                                 if (center <= 0.0) {
                                     if (gy == 0 && dy == 0) {
                                         sink.emit(lx, wy, lz, gx, 0, gz, true);
@@ -537,12 +574,12 @@ final class CoarseCaveCarver {
                                     continue;
                                 }
                                 boolean exposed =
-                                        (lx > 0 && evalTrilinearGrid(corners5xNy5, ny, baseY, lx - 1, wy, lz) <= 0.0)
-                                        || (lx < 15 && evalTrilinearGrid(corners5xNy5, ny, baseY, lx + 1, wy, lz) <= 0.0)
-                                        || (wy > baseY && evalTrilinearGrid(corners5xNy5, ny, baseY, lx, wy - 1, lz) <= 0.0)
-                                        || (wy + 1 < floorLimit && evalTrilinearGrid(corners5xNy5, ny, baseY, lx, wy + 1, lz) <= 0.0)
-                                        || (lz > 0 && evalTrilinearGrid(corners5xNy5, ny, baseY, lx, wy, lz - 1) <= 0.0)
-                                        || (lz < 15 && evalTrilinearGrid(corners5xNy5, ny, baseY, lx, wy, lz + 1) <= 0.0);
+                                        (lx - 1 >= minCheckXZ && evalTrilinearGrid(corners, gridSpan, ny, baseY, lx - 1, wy, lz) <= 0.0)
+                                        || (lx + 1 <= maxCheckXZ && evalTrilinearGrid(corners, gridSpan, ny, baseY, lx + 1, wy, lz) <= 0.0)
+                                        || (wy > baseY && evalTrilinearGrid(corners, gridSpan, ny, baseY, lx, wy - 1, lz) <= 0.0)
+                                        || (wy + 1 < floorLimit && evalTrilinearGrid(corners, gridSpan, ny, baseY, lx, wy + 1, lz) <= 0.0)
+                                        || (lz - 1 >= minCheckXZ && evalTrilinearGrid(corners, gridSpan, ny, baseY, lx, wy, lz - 1) <= 0.0)
+                                        || (lz + 1 <= maxCheckXZ && evalTrilinearGrid(corners, gridSpan, ny, baseY, lx, wy, lz + 1) <= 0.0);
                                 if (exposed) {
                                     sink.emit(lx, wy, lz, gx, gy, gz, false);
                                     emitted++;
@@ -556,20 +593,22 @@ final class CoarseCaveCarver {
         return emitted;
     }
 
-    private static double evalTrilinearGrid(double[] corners, int ny, int baseY, int lx, int wy, int lz) {
-        int gx = Math.min(3, Math.max(0, lx >> 2));
-        int gz = Math.min(3, Math.max(0, lz >> 2));
+    private static double evalTrilinearGrid(double[] corners, int gridSpan, int ny, int baseY, int lx, int wy, int lz) {
+        int haloOffset = (gridSpan == 7) ? 1 : 0;
+        int gx = Math.min(gridSpan - 2, Math.max(0, Math.floorDiv(lx, 4) + haloOffset));
+        int gz = Math.min(gridSpan - 2, Math.max(0, Math.floorDiv(lz, 4) + haloOffset));
         int relY = Math.max(0, Math.min((ny - 1) * 8 - 1, wy - baseY));
         int gy = Math.min(ny - 2, relY >> 3);
 
-        double tx = Math.max(0.0, Math.min(1.0, (lx - (gx << 2)) * 0.25));
+        double tx = Math.max(0.0, Math.min(1.0, (lx - ((gx - haloOffset) << 2)) * 0.25));
         double ty = Math.max(0.0, Math.min(1.0, (relY - (gy << 3)) * 0.125));
-        double tz = Math.max(0.0, Math.min(1.0, (lz - (gz << 2)) * 0.25));
+        double tz = Math.max(0.0, Math.min(1.0, (lz - ((gz - haloOffset) << 2)) * 0.25));
 
-        int yOff0 = gy * 25;
-        int yOff1 = (gy + 1) * 25;
-        int zOff0 = gz * 5;
-        int zOff1 = (gz + 1) * 5;
+        int strideY = gridSpan * gridSpan;
+        int yOff0 = gy * strideY;
+        int yOff1 = (gy + 1) * strideY;
+        int zOff0 = gz * gridSpan;
+        int zOff1 = (gz + 1) * gridSpan;
 
         double c000 = corners[yOff0 + zOff0 + gx];
         double c100 = corners[yOff0 + zOff0 + gx + 1];

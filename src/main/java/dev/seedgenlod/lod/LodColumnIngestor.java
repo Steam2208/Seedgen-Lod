@@ -14,6 +14,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
 import javax.annotation.Nullable;
@@ -254,7 +255,6 @@ final class LodColumnIngestor {
         int[] bufC = ws.secColors;
         long[] bufUv = ws.secUvs;
 
-        long populatedMask = 0L;
         int minPopulatedSy = Integer.MAX_VALUE;
         for (int sy = minSy; sy <= maxSy; sy++) {
             final int secY = sy;
@@ -321,9 +321,8 @@ final class LodColumnIngestor {
             }
 
             if (changed) {
-                if (sy >= -4 && sy <= 20) {
-                    populatedMask |= (1L << (sy + 4));
-                    if (sy < minPopulatedSy) minPopulatedSy = sy;
+                if (sy < minPopulatedSy) {
+                    minPopulatedSy = sy;
                 }
                 synchronized (lod0) {
                     lod0.fillFromArray(bufC, bufUv);
@@ -334,8 +333,8 @@ final class LodColumnIngestor {
                 propagator.propagateUpward(0, fast.chunkX(), sy, fast.chunkZ(), lod0);
             }
         }
-        if (populatedMask != 0L) {
-            propagator.clearStaleParentSkyQuadrants(fast.chunkX(), fast.chunkZ(), minPopulatedSy, populatedMask);
+        if (minPopulatedSy != Integer.MAX_VALUE) {
+            propagator.clearStaleParentSkyQuadrants(fast.chunkX(), fast.chunkZ(), minPopulatedSy);
         }
     }
 
@@ -346,7 +345,6 @@ final class LodColumnIngestor {
             pendingOverhangs.remove(centerKey);
             return;
         }
-        long populatedMask = 0L;
         int minPopulatedSy = Integer.MAX_VALUE;
         for (AutonomousWorldGenEngine.GeneratedSectionData secData : col.sections()) {
             long key = LodWorldPyramid.packKey(level, col.sx(), secData.sy(), col.sz());
@@ -369,9 +367,8 @@ final class LodColumnIngestor {
             }
             if (level == 0) {
                 int sy = secData.sy();
-                if (sy >= -4 && sy <= 20 && !sec.isEmpty()) {
-                    populatedMask |= (1L << (sy + 4));
-                    if (sy < minPopulatedSy) minPopulatedSy = sy;
+                if (!sec.isEmpty() && sy < minPopulatedSy) {
+                    minPopulatedSy = sy;
                 }
                 propagator.propagateUpward(0, col.sx(), sy, col.sz(), sec);
             } else if (!sec.isEmpty()) {
@@ -379,8 +376,8 @@ final class LodColumnIngestor {
             }
         }
         if (level == 0) {
-            if (populatedMask != 0L) {
-                propagator.clearStaleParentSkyQuadrants(col.sx(), col.sz(), minPopulatedSy, populatedMask);
+            if (minPopulatedSy != Integer.MAX_VALUE) {
+                propagator.clearStaleParentSkyQuadrants(col.sx(), col.sz(), minPopulatedSy);
             }
             recordAndApplyOverhangs(col.sx(), col.sz(), col.neighborOverhangs());
         }
@@ -496,6 +493,29 @@ final class LodColumnIngestor {
             LevelChunkSection[] chunkSections,
             CreateTrackCompat.CurvedTrackData curveData,
             boolean fromRealClientChunk
+    ) {
+        ingestSectionsInternal(pos, minSectionY, chunkSections, curveData, fromRealClientChunk, null);
+    }
+
+    void ingestSectionsInternal(
+            ChunkPos pos,
+            int minSectionY,
+            LevelChunkSection[] chunkSections,
+            CreateTrackCompat.CurvedTrackData curveData,
+            boolean fromRealClientChunk,
+            @Nullable DataLayer[] skyLightSections
+    ) {
+        ingestSectionsInternal(pos, minSectionY, chunkSections, curveData, fromRealClientChunk, skyLightSections, null);
+    }
+
+    void ingestSectionsInternal(
+            ChunkPos pos,
+            int minSectionY,
+            LevelChunkSection[] chunkSections,
+            CreateTrackCompat.CurvedTrackData curveData,
+            boolean fromRealClientChunk,
+            @Nullable DataLayer[] skyLightSections,
+            @Nullable byte[][][] neighborBorderOpenSky
     ) {
         long chunkKey = pos.toLong();
         if (!fromRealClientChunk && pyramid.isChunkAuthoredInternal(chunkKey)) {
@@ -623,10 +643,25 @@ final class LodColumnIngestor {
                                 ? !opaqueMask[idx - 256]
                                 : (i <= 0 || chunkSections[i - 1] == null || chunkSections[i - 1].hasOnlyAir()
                                         || !chunkSections[i - 1].getBlockState(x, 15, z).canOcclude());
-                        if (color != 0 && ((color >>> 24) & 0xFF) == LodSection.TAG_OPAQUE
-                                && LodVoxelDownsampler.isUndergroundCaveVoxel(x, y, z, wy, idx, col, belowNonOccluding,
-                                        opaqueMask, caveSolidCover, caveSurfaceRoofY, passedCaveRoof)) {
-                            color = (LodSection.TAG_CAVE_OPAQUE << 24) | (color & 0x00FFFFFF);
+                        if (color != 0 && ((color >>> 24) & 0xFF) == LodSection.TAG_OPAQUE) {
+                            int vanillaAdjSky = sampleMaxAdjacentSkyLight(
+                                    i, x, y, z, idx, opaqueMask, chunkSections, skyLightSections, neighborBorderOpenSky
+                            );
+                            boolean isDarkCave;
+                            if (vanillaAdjSky >= 0) {
+                                // Real vanilla skylight (including cross-chunk open borders):
+                                // sunlit cliffs/slopes never darken; only enclosed faces at skyLight <= 1 are caves.
+                                isDarkCave = vanillaAdjSky <= 1;
+                            } else {
+                                boolean onChunkBorder = (x == 0 || x == 15 || z == 0 || z == 15);
+                                isDarkCave = !(skyLightSections != null && onChunkBorder)
+                                        && LodVoxelDownsampler.isUndergroundCaveVoxel(
+                                                x, y, z, wy, idx, col, belowNonOccluding,
+                                                opaqueMask, caveSolidCover, caveSurfaceRoofY, passedCaveRoof);
+                            }
+                            if (isDarkCave) {
+                                color = (LodSection.TAG_CAVE_OPAQUE << 24) | (color & 0x00FFFFFF);
+                            }
                         }
                         buffer[idx] = color;
                         uvBuffer[idx] = atlasUv;
@@ -678,20 +713,16 @@ final class LodColumnIngestor {
             }
         }
         if (fromRealClientChunk || !Config.FAST_SURFACE_MODE.get()) {
-            long populatedMask = 0L;
             int minPopulatedSy = Integer.MAX_VALUE;
             for (int secIdx = 0; secIdx < chunkSections.length; secIdx++) {
                 int sy = minSectionY + secIdx;
-                if (sy >= -4 && sy <= 20) {
-                    LodSection s = pyramid.getInternalSection(LodWorldPyramid.packKey(0, pos.x, sy, pos.z));
-                    if (s != null && !s.isEmpty()) {
-                        populatedMask |= (1L << (sy + 4));
-                        if (sy < minPopulatedSy) minPopulatedSy = sy;
-                    }
+                LodSection s = pyramid.getInternalSection(LodWorldPyramid.packKey(0, pos.x, sy, pos.z));
+                if (s != null && !s.isEmpty() && sy < minPopulatedSy) {
+                    minPopulatedSy = sy;
                 }
             }
-            if (populatedMask != 0L) {
-                propagator.clearStaleParentSkyQuadrants(pos.x, pos.z, minPopulatedSy, populatedMask);
+            if (minPopulatedSy != Integer.MAX_VALUE) {
+                propagator.clearStaleParentSkyQuadrants(pos.x, pos.z, minPopulatedSy);
             }
         }
         if (fromRealClientChunk && anyVisibleInChunk) {
@@ -798,6 +829,91 @@ final class LodColumnIngestor {
                 }
             }
         }
+    }
+
+    /**
+     * Reads vanilla SKY light (0..15) in non-occluding air blocks directly adjacent to (x, y, z).
+     * Returns -1 when no vanilla light data is available or no in-chunk non-occluding neighbor exists.
+     */
+    static int sampleMaxAdjacentSkyLight(
+            int sectionIdx,
+            int x,
+            int y,
+            int z,
+            int idx,
+            boolean[] opaqueMask,
+            LevelChunkSection[] chunkSections,
+            @Nullable DataLayer[] skyLightSections
+    ) {
+        return sampleMaxAdjacentSkyLight(
+                sectionIdx, x, y, z, idx, opaqueMask, chunkSections, skyLightSections, null
+        );
+    }
+
+    /**
+     * Reads vanilla SKY light (0..15) in non-occluding air blocks directly adjacent to (x, y, z),
+     * including open neighbors across chunk borders when captured.
+     * Returns -1 when no vanilla light data is available or no non-occluding neighbor exists.
+     */
+    static int sampleMaxAdjacentSkyLight(
+            int sectionIdx,
+            int x,
+            int y,
+            int z,
+            int idx,
+            boolean[] opaqueMask,
+            LevelChunkSection[] chunkSections,
+            @Nullable DataLayer[] skyLightSections,
+            @Nullable byte[][][] neighborBorderOpenSky
+    ) {
+        int maxSky = -1;
+        if (skyLightSections != null && sectionIdx >= 0 && sectionIdx < skyLightSections.length) {
+            DataLayer curSky = skyLightSections[sectionIdx];
+            if (curSky != null) {
+                if (x > 0 && !opaqueMask[idx - 1]) maxSky = Math.max(maxSky, curSky.get(x - 1, y, z));
+                if (x < 15 && !opaqueMask[idx + 1]) maxSky = Math.max(maxSky, curSky.get(x + 1, y, z));
+                if (z > 0 && !opaqueMask[idx - 16]) maxSky = Math.max(maxSky, curSky.get(x, y, z - 1));
+                if (z < 15 && !opaqueMask[idx + 16]) maxSky = Math.max(maxSky, curSky.get(x, y, z + 1));
+                if (y > 0 && !opaqueMask[idx - 256]) maxSky = Math.max(maxSky, curSky.get(x, y - 1, z));
+                if (y < 15 && !opaqueMask[idx + 256]) maxSky = Math.max(maxSky, curSky.get(x, y + 1, z));
+            }
+            if (y == 15 && sectionIdx + 1 < skyLightSections.length) {
+                DataLayer aboveSky = skyLightSections[sectionIdx + 1];
+                LevelChunkSection aboveSec = chunkSections[sectionIdx + 1];
+                boolean aboveOpen = aboveSec == null || aboveSec.hasOnlyAir() || !aboveSec.getBlockState(x, 0, z).canOcclude();
+                if (aboveOpen && aboveSky != null) {
+                    maxSky = Math.max(maxSky, aboveSky.get(x, 0, z));
+                }
+            }
+            if (y == 0 && sectionIdx - 1 >= 0) {
+                DataLayer belowSky = skyLightSections[sectionIdx - 1];
+                LevelChunkSection belowSec = chunkSections[sectionIdx - 1];
+                boolean belowOpen = belowSec == null || belowSec.hasOnlyAir() || !belowSec.getBlockState(x, 15, z).canOcclude();
+                if (belowOpen && belowSky != null) {
+                    maxSky = Math.max(maxSky, belowSky.get(x, 15, z));
+                }
+            }
+        }
+        if (neighborBorderOpenSky != null && sectionIdx >= 0) {
+            int yRow = y << 4;
+            if (x == 15 && neighborBorderOpenSky[0] != null && sectionIdx < neighborBorderOpenSky[0].length) {
+                byte[] slice = neighborBorderOpenSky[0][sectionIdx];
+                if (slice != null && slice[yRow | z] >= 0) maxSky = Math.max(maxSky, slice[yRow | z]);
+            }
+            if (x == 0 && neighborBorderOpenSky[1] != null && sectionIdx < neighborBorderOpenSky[1].length) {
+                byte[] slice = neighborBorderOpenSky[1][sectionIdx];
+                if (slice != null && slice[yRow | z] >= 0) maxSky = Math.max(maxSky, slice[yRow | z]);
+            }
+            if (z == 15 && neighborBorderOpenSky[2] != null && sectionIdx < neighborBorderOpenSky[2].length) {
+                byte[] slice = neighborBorderOpenSky[2][sectionIdx];
+                if (slice != null && slice[yRow | x] >= 0) maxSky = Math.max(maxSky, slice[yRow | x]);
+            }
+            if (z == 0 && neighborBorderOpenSky[3] != null && sectionIdx < neighborBorderOpenSky[3].length) {
+                byte[] slice = neighborBorderOpenSky[3][sectionIdx];
+                if (slice != null && slice[yRow | x] >= 0) maxSky = Math.max(maxSky, slice[yRow | x]);
+            }
+        }
+        return maxSky;
     }
 }
 

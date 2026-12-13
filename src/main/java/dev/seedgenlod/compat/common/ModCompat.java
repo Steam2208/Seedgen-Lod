@@ -20,3 +20,4 @@ public interface ModCompat {
     default void reset() {
     }
 }
+

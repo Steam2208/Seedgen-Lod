@@ -115,3 +115,4 @@ final class IrisTaaState {
         getStringValueOrDefaultHandle = ReflectLookup.findVirtual(ovClass, "getStringValueOrDefault", String.class);
     }
 }
+

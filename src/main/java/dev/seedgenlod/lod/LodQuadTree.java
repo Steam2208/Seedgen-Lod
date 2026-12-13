@@ -442,6 +442,28 @@ public final class LodQuadTree {
             float maxLod0SplitDistBlocks,
             @Nullable CutDrawConsumer syncConsumer
     ) {
+        evaluateCut(
+                camX, camY, camZ, maxLodDistBlocks, vanillaCutoffBlocks, effectiveFocal,
+                splitSseThreshold, mergeSseThreshold, frustumPlanes, focusTarget,
+                maxLod0SplitDistBlocks, null, syncConsumer
+        );
+    }
+
+    public synchronized void evaluateCut(
+            double camX,
+            double camY,
+            double camZ,
+            float maxLodDistBlocks,
+            float vanillaCutoffBlocks,
+            float effectiveFocal,
+            float splitSseThreshold,
+            float mergeSseThreshold,
+            @Nullable Vector4f[] frustumPlanes,
+            @Nullable FocusTarget focusTarget,
+            float maxLod0SplitDistBlocks,
+            @Nullable VanillaChunkCoverage vanillaCoverage,
+            @Nullable CutDrawConsumer syncConsumer
+    ) {
         demandScratch.clear();
 
         int rootSize = 16 << MAX_LEVEL; // 2048
@@ -463,7 +485,7 @@ public final class LodQuadTree {
             evaluateSubtree(
                     root, camX, camY, camZ, maxLodDistBlocks, vanillaCutoffBlocks,
                     effectiveFocal, splitSseThreshold, mergeSseThreshold, frustumPlanes,
-                    focusTarget, maxLod0SplitDistBlocks, syncConsumer
+                    focusTarget, maxLod0SplitDistBlocks, vanillaCoverage, syncConsumer
             );
         }
 
@@ -498,8 +520,17 @@ public final class LodQuadTree {
             @Nullable Vector4f[] frustumPlanes,
             @Nullable FocusTarget focusTarget,
             float maxLod0SplitDistBlocks,
+            @Nullable VanillaChunkCoverage vanillaCoverage,
             @Nullable CutDrawConsumer syncConsumer
     ) {
+        VanillaChunkCoverage.State vanillaCov = (vanillaCoverage != null)
+                ? vanillaCoverage.classify(node.level, node.sx, node.sz)
+                : VanillaChunkCoverage.State.NONE;
+        if (vanillaCov == VanillaChunkCoverage.State.FULL) {
+            suppressSubtree(node, syncConsumer);
+            return;
+        }
+
         double size = 16.0 * (1 << node.level);
         double minX = node.sx * size;
         double minZ = node.sz * size;
@@ -562,28 +593,33 @@ public final class LodQuadTree {
                 : effectiveFocal;
         float sse = computeNodeSse(node.level, distToAabb3D, colFocal) * focusMult;
         boolean wantsSplit = node.level > 0 && (node.wasSplit ? (sse >= mergeSseThreshold) : (sse > splitSseThreshold));
-        if (wantsSplit && node.level == 1 && maxLod0SplitDistBlocks < Float.POSITIVE_INFINITY) {
-            if (chebCenter > maxLod0SplitDistBlocks) {
-                wantsSplit = false;
+        if (vanillaCov == VanillaChunkCoverage.State.PARTIAL && node.level > 0) {
+            // Always refine coarse nodes straddling the vanilla border so loaded chunks are suppressed cleanly
+            wantsSplit = true;
+        } else {
+            if (wantsSplit && node.level == 1 && maxLod0SplitDistBlocks < Float.POSITIVE_INFINITY) {
+                if (chebCenter > maxLod0SplitDistBlocks) {
+                    wantsSplit = false;
+                }
             }
-        }
-        if (wantsSplit && node.level == 1 && distToAabb3D > 320.0f) {
-            // Distant LOD0 is reserved for center crosshair cone <=1400m & inner frustum <=900m; outer stays fast LOD1
-            boolean allowFocusZone = isFocusHotspot
-                    || (inCenterCone && distToAabb3D <= 1400.0f)
-                    || (inMonitorFrustum && distToAabb3D <= 900.0f);
-            if (!allowFocusZone || focusTarget == null || !focusTarget.allowLod0()) {
-                wantsSplit = false;
+            if (wantsSplit && node.level == 1 && distToAabb3D > 320.0f) {
+                // Distant LOD0 is reserved for center crosshair cone <=1400m & inner frustum <=900m; outer stays fast LOD1
+                boolean allowFocusZone = isFocusHotspot
+                        || (inCenterCone && distToAabb3D <= 1400.0f)
+                        || (inMonitorFrustum && distToAabb3D <= 900.0f);
+                if (!allowFocusZone || focusTarget == null || !focusTarget.allowLod0()) {
+                    wantsSplit = false;
+                }
             }
         }
 
         if (!node.gpuReady) {
             node.cutDrawSelf = false;
             node.wasSplit = wantsSplit;
-            if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks) {
-                if (!wantsSplit || node.level <= 6) {
-                    demandScratch.add(new DemandItem(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq));
-                }
+            if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && !wantsSplit) {
+                demandScratch.add(new DemandItem(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq));
+            } else if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && node.level <= 6) {
+                demandScratch.add(new DemandItem(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq));
             }
             if (node.children != null) {
                 for (ColumnNode child : node.children) {
@@ -591,7 +627,7 @@ public final class LodQuadTree {
                         evaluateSubtree(
                                 child, camX, camY, camZ, maxLodDistBlocks, vanillaCutoffBlocks,
                                 effectiveFocal, splitSseThreshold, mergeSseThreshold, frustumPlanes,
-                                focusTarget, maxLod0SplitDistBlocks, syncConsumer
+                                focusTarget, maxLod0SplitDistBlocks, vanillaCoverage, syncConsumer
                         );
                     }
                 }
@@ -609,7 +645,9 @@ public final class LodQuadTree {
                     int csx = cx0 + dx;
                     int csz = cz0 + dz;
                     ColumnNode child = node.children != null ? node.children[(dz << 1) | dx] : null;
-                    boolean ready = child != null && child.gpuReady;
+                    boolean coveredByVanilla = vanillaCoverage != null
+                            && vanillaCoverage.classify(childLevel, csx, csz) == VanillaChunkCoverage.State.FULL;
+                    boolean ready = coveredByVanilla || (child != null && child.gpuReady);
                     if (!ready && childLevel == 0 && vanillaCutoffBlocks > 32.0f) {
                         // A LOD0 chunk well inside vanilla loaded radius does not need to block splitting sibling LOD0
                         float childCenterDist = computeNodeCenterDistXZ(camX, camZ, 0, csx, csz);
@@ -658,7 +696,7 @@ public final class LodQuadTree {
                         evaluateSubtree(
                                 child, camX, camY, camZ, maxLodDistBlocks, vanillaCutoffBlocks,
                                 effectiveFocal, splitSseThreshold, mergeSseThreshold, frustumPlanes,
-                                focusTarget, maxLod0SplitDistBlocks, syncConsumer
+                                focusTarget, maxLod0SplitDistBlocks, vanillaCoverage, syncConsumer
                         );
                     }
                 }

@@ -152,3 +152,4 @@ public final class ReflectLookup {
         return fixed.asType(MethodType.genericMethodType(fixed.type().parameterCount()));
     }
 }
+

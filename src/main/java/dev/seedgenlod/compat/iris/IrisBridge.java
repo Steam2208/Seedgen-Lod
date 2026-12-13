@@ -355,3 +355,4 @@ final class IrisBridge {
         getBlockStateIdsHandle = getBlockIds;
     }
 }
+
