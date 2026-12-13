@@ -1615,4 +1615,47 @@ final class LodPyramidAndQueueTest {
         assertNotNull(qt.getNode(7, 5, 0));
     }
 
+    @Test
+    void interiorPropagationSkipsUnnecessaryNeighborRemesh() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // Prepare neighbor LOD1 at (1, 0, 0) and clean its dirty flags
+            LodSection neighborLod1 = pyramid.getOrCreateSection(1, 1, 0, 0);
+            neighborLod1.set(0, 4, 0, 0xFF777777, 10L);
+            pyramid.drainDirtyMeshKeys(64);
+            assertEquals(0, pyramid.getDirtyMeshCount());
+
+            // Populate interior of LOD0 (0, 0, 0) at local (4..7, 4..5, 4..7) -> maps into LOD1 (0,0,0) interior (2..3)
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            for (int y = 4; y <= 5; y++) {
+                for (int z = 4; z <= 7; z++) {
+                    for (int x = 4; x <= 7; x++) {
+                        colors[LodSection.index(x, y, z)] = 0xFF55AA44;
+                    }
+                }
+            }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(0, colors, uvs))
+            ));
+            var dirtyAfterInterior = pyramid.drainDirtyMeshKeys(64);
+            assertEquals(false, dirtyAfterInterior.contains(LodWorldPyramid.packKey(1, 1, 0, 0)),
+                    "Interior-only LOD1 update must NOT force neighbor LOD1 (1, 0, 0) to re-mesh");
+
+            // Now populate LOD0 (1, 0, 0) at x=14..15 -> maps into LOD1 (0,0,0) border x=15 -> neighbor LOD1 (1, 0, 0) MUST re-mesh
+            int[] borderColors = new int[LodSection.VOLUME];
+            for (int y = 4; y <= 5; y++) {
+                for (int z = 4; z <= 5; z++) {
+                    borderColors[LodSection.index(14, y, z)] = 0xFF55AA44;
+                    borderColors[LodSection.index(15, y, z)] = 0xFF55AA44;
+                }
+            }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 1, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(0, borderColors, uvs))
+            ));
+            var dirtyAfterBorder = pyramid.drainDirtyMeshKeys(64);
+            assertEquals(true, dirtyAfterBorder.contains(LodWorldPyramid.packKey(1, 1, 0, 0)),
+                    "Border LOD1 change at x=15 must dirty adjacent neighbor LOD1 (1, 0, 0)");
+        }
+    }
+
 }

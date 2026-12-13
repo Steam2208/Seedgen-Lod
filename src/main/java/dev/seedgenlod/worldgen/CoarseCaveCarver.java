@@ -441,7 +441,7 @@ final class CoarseCaveCarver {
         int vIdx = LodSection.index(lx, ly, lz);
         long[] bits = caveShellMask.get(secY);
         if (bits == null) {
-            bits = new long[64];
+            bits = DetailLodChunkGenerator.borrowMaskLongs();
             caveShellMask.put(secY, bits);
         }
         bits[vIdx >>> 6] |= (1L << (vIdx & 63));
@@ -658,8 +658,8 @@ final class CoarseCaveCarver {
         int[] blocks = blockSections.get(sy);
         int[] biomes = biomeSections.get(sy);
         if (blocks == null) {
-            blocks = new int[LodSection.VOLUME];
-            biomes = new int[LodSection.VOLUME];
+            blocks = DetailLodChunkGenerator.borrowSectionInts();
+            biomes = DetailLodChunkGenerator.borrowSectionInts();
             blockSections.put(sy, blocks);
             biomeSections.put(sy, biomes);
         }

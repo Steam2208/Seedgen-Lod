@@ -32,7 +32,7 @@
     - Добавить free-list освобождённых индексов `SectionSlot` при `removeSection(...)`, удалять выселенные секции из `keyToSectionIdx` и `colToSlotIndices`, переиспользовать свободные слоты перед инкрементом `sectionCount` и сдвигать верхний активный предел для `cull.comp`.
 - **Проверка:** unit-тест на повторное добавление/удаление секций без монотонного роста `sectionCount`.
 
-## [x] Шаг 4. Дистанционное отсечение микро-детализации и ускорение мешинга `LOD2+` (Таблица п. 4)
+## [x] (4a06458) Шаг 4. Дистанционное отсечение микро-детализации и ускорение мешинга `LOD2+` (Таблица п. 4)
 **Цель:** снизить нагрузку на мешинг, VRAM и GPU-проход моделей без потери детализации вблизи и при зуме.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/render/common/LodGreedyMesher.java`:
@@ -41,7 +41,7 @@
     - Ввести динамическую дистанцию отсечения `BakedQuad`-моделей (`modelCommands`) и/или мелких `shape != 0` на основе проекции вокселя и активного зума (`effectiveFocal` / `spyglassFocus`), чтобы вблизи ваниллы и при прицеливании биноклем/зумом рельсы Create, заборы и фонари оставались 1:1, а далеко за порогом видимости не тратили draw-вызовы.
 - **Проверка:** `LodMesherVerificationTest`, `ShaderResourcesVerificationTest`, `RenderMathVerificationTest`.
 
-## [ ] Шаг 5. `ThreadLocal` scratch-буферы, отключение тяжёлого `NoiseChunk` на `LOD2` и пакетная пропагация
+## [x] Шаг 5. `ThreadLocal` scratch-буферы, отключение тяжёлого `NoiseChunk` на `LOD2` и пакетная пропагация
 **Цель:** кратно ускорить среднее кольцо `LOD2` и снизить аллокации GC в генераторе и пирамиде.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/worldgen/DetailLodChunkGenerator.java`:

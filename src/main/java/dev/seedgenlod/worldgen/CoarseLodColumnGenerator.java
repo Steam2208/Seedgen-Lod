@@ -76,7 +76,7 @@ final class CoarseLodColumnGenerator {
         int originWz = sz * 16 * scaleXZ;
         int sampleOffset = scaleXZ >> 1;
 
-        boolean useExactChunkCache = (lodLevel <= 2);
+        boolean useExactChunkCache = (lodLevel <= 1);
         boolean[] snowColumn = new boolean[256];
 
         for (int lz = 0; lz < 16; lz++) {
@@ -97,7 +97,7 @@ final class CoarseLodColumnGenerator {
             }
         }
 
-        boolean evalSurfaceRules = (lodLevel <= 2 && terrain.hasSurfaceRules());
+        boolean evalSurfaceRules = (lodLevel <= 1 && terrain.hasSurfaceRules());
         Long2ObjectOpenHashMap<NoiseGraphCompiler.SurfaceRuleSession> chunkSurfaceSessions =
                 evalSurfaceRules ? new Long2ObjectOpenHashMap<>(16) : null;
 

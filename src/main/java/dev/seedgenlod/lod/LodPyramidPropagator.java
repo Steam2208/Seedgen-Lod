@@ -49,6 +49,8 @@ final class LodPyramidPropagator {
             LodSection parent = pyramid.getOrCreateInternalSection(parentKey, parentLevel, psx, psy, psz);
 
             boolean anyChanged = false;
+            boolean borderChanged = false;
+            boolean refinedAdded = false;
             synchronized (parent) {
                 boolean hasSub = parent.hasSubBoxes();
                 boolean hasBid = parent.hasBlockIds();
@@ -68,14 +70,19 @@ final class LodPyramidPropagator {
                         }
                         int px = octX + x;
                         int pz = octZ + z;
-                        parent.markColumnRefined(px, pz);
+                        if (!parent.isColumnRefined(px, pz)) {
+                            parent.markColumnRefined(px, pz);
+                            refinedAdded = true;
+                        }
+                        boolean xzBorder = (px == 0 || px == 15 || pz == 0 || pz == 15);
                         for (int y = 0; y < yCount; y++) {
                             int cy = y * dyStep;
                             long downsampledUv = LodVoxelDownsampler.downsampleUvBoxArray(
                                     childColors, childUvs, cx, cy, cz, dyStep);
                             int downsampled = LodVoxelDownsampler.downsampleBoxArray(
                                     childColors, cx, cy, cz, dyStep);
-                            int pIdx = LodSection.index(px, octY + y, pz);
+                            int py = octY + y;
+                            int pIdx = LodSection.index(px, py, pz);
                             if (pColors[pIdx] != downsampled || pUvs[pIdx] != downsampledUv
                                     || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
                                 pColors[pIdx] = downsampled;
@@ -83,6 +90,9 @@ final class LodPyramidPropagator {
                                 if (hasSub) pSubs[pIdx] = 0;
                                 if (hasBid) pBids[pIdx] = 0;
                                 anyChanged = true;
+                                if (xzBorder || py == 0 || py == 15) {
+                                    borderChanged = true;
+                                }
                             }
                         }
                     }
@@ -94,9 +104,15 @@ final class LodPyramidPropagator {
 
             if (anyChanged) {
                 pyramid.markSectionMeshDirty(parentKey);
-                pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+                if (borderChanged) {
+                    pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+                }
+                pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
+            } else if (refinedAdded) {
+                pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
+            } else {
+                break;
             }
-            pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
             currentLevel = parentLevel;
             sx = psx;
             sy = psy;
@@ -260,6 +276,7 @@ final class LodPyramidPropagator {
             long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
             LodSection parent = pyramid.getOrCreateInternalSection(parentKey, parentLevel, psx, psy, psz);
             boolean anyChanged = false;
+            boolean borderChanged = false;
             synchronized (parent) {
                 boolean hasSub = parent.hasSubBoxes();
                 boolean hasBid = parent.hasBlockIds();
@@ -277,11 +294,13 @@ final class LodPyramidPropagator {
                             ptr += yCount;
                             continue;
                         }
+                        boolean xzBorder = (px == 0 || px == 15 || pz == 0 || pz == 15);
                         for (int y = 0; y < yCount; y++) {
                             int colVal = sampledColors[ptr];
                             long uvVal = sampledUvs[ptr];
                             ptr++;
-                            int pIdx = LodSection.index(px, octY + y, pz);
+                            int py = octY + y;
+                            int pIdx = LodSection.index(px, py, pz);
                             if (colVal != 0 || pColors[pIdx] != 0) {
                                 if (pColors[pIdx] != colVal || pUvs[pIdx] != uvVal
                                         || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
@@ -290,6 +309,9 @@ final class LodPyramidPropagator {
                                     if (hasSub) pSubs[pIdx] = 0;
                                     if (hasBid) pBids[pIdx] = 0;
                                     anyChanged = true;
+                                    if (xzBorder || py == 0 || py == 15) {
+                                        borderChanged = true;
+                                    }
                                 }
                             }
                         }
@@ -302,8 +324,12 @@ final class LodPyramidPropagator {
 
             if (anyChanged) {
                 pyramid.markSectionMeshDirty(parentKey);
-                pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+                if (borderChanged) {
+                    pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+                }
                 pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
+            } else {
+                break;
             }
             boxX0 = octX + cX0;
             boxZ0 = octZ + cZ0;

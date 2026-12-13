@@ -29,6 +29,69 @@ import java.util.Map;
  * ground flora, and cold snow caps.
  */
 final class DetailLodChunkGenerator {
+    private static final int MAX_POOLED_SECTION_ARRAYS = 48;
+
+    private static final class DetailChunkScratch {
+        final int[] biomeIds = new int[256];
+        final int[] resolvedTopBlocks = new int[256];
+        final int[] colFillFloorY = new int[256];
+        final boolean[] gradedColumns = new boolean[256];
+        final Int2ObjectOpenHashMap<int[]> blockSections = new Int2ObjectOpenHashMap<>(16);
+        final Int2ObjectOpenHashMap<int[]> biomeSections = new Int2ObjectOpenHashMap<>(16);
+        final Int2ObjectOpenHashMap<long[]> caveShellMask = new Int2ObjectOpenHashMap<>(16);
+        final java.util.ArrayDeque<int[]> int4096Pool = new java.util.ArrayDeque<>(32);
+        final java.util.ArrayDeque<long[]> long64Pool = new java.util.ArrayDeque<>(16);
+
+        int[] borrowSectionInts() {
+            int[] arr = int4096Pool.pollLast();
+            if (arr != null) {
+                java.util.Arrays.fill(arr, 0);
+                return arr;
+            }
+            return new int[LodSection.VOLUME];
+        }
+
+        long[] borrowMaskLongs() {
+            long[] arr = long64Pool.pollLast();
+            if (arr != null) {
+                java.util.Arrays.fill(arr, 0L);
+                return arr;
+            }
+            return new long[64];
+        }
+
+        void recycleAndClear() {
+            for (int[] arr : blockSections.values()) {
+                if (int4096Pool.size() < MAX_POOLED_SECTION_ARRAYS) {
+                    int4096Pool.addLast(arr);
+                }
+            }
+            blockSections.clear();
+            for (int[] arr : biomeSections.values()) {
+                if (int4096Pool.size() < MAX_POOLED_SECTION_ARRAYS) {
+                    int4096Pool.addLast(arr);
+                }
+            }
+            biomeSections.clear();
+            for (long[] bits : caveShellMask.values()) {
+                if (long64Pool.size() < 24) {
+                    long64Pool.addLast(bits);
+                }
+            }
+            caveShellMask.clear();
+        }
+    }
+
+    private static final ThreadLocal<DetailChunkScratch> SCRATCH = ThreadLocal.withInitial(DetailChunkScratch::new);
+
+    static int[] borrowSectionInts() {
+        return SCRATCH.get().borrowSectionInts();
+    }
+
+    static long[] borrowMaskLongs() {
+        return SCRATCH.get().borrowMaskLongs();
+    }
+
     private final AutonomousWorldGenEngine engine;
     private final MacroSurfaceClassifier surfaceClassifier;
     private final CoarseCaveCarver caveCarver;
@@ -66,17 +129,25 @@ final class DetailLodChunkGenerator {
         List<StructureStart> overlappingStarts = (structurePlacer != null)
                 ? structurePlacer.collectOverlappingStarts(cx, cz)
                 : Collections.emptyList();
+        DetailChunkScratch scratch = SCRATCH.get();
+        Int2ObjectOpenHashMap<int[]> blockSections = scratch.blockSections;
+        Int2ObjectOpenHashMap<int[]> biomeSections = scratch.biomeSections;
+        blockSections.clear();
+        biomeSections.clear();
+        scratch.caveShellMask.clear();
+        try {
         int chunkStructFloorY = Integer.MAX_VALUE;
         boolean[] gradedColumns = null;
         if (!overlappingStarts.isEmpty()) {
             surfaceYs = surfaceYs.clone();
-            gradedColumns = new boolean[256];
+            gradedColumns = scratch.gradedColumns;
+            java.util.Arrays.fill(gradedColumns, false);
             chunkStructFloorY = MacroSurfaceClassifier.applyStructureTerrainGradingAndComputeFloorY(
                     overlappingStarts, baseWx, baseWz, surfaceYs, gradedColumns
             );
         }
 
-        int[] biomeIds = new int[256];
+        int[] biomeIds = scratch.biomeIds;
         for (int lz = 0; lz < 16; lz++) {
             int wz = baseWz + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -87,18 +158,14 @@ final class DetailLodChunkGenerator {
         }
 
         int waterTopBlockY = seaLevel - 1;
-        int[] resolvedTopBlocks = new int[256];
-
-        // Allocate sparse section map of internal BlockPalette IDs for Surface Shell + tree headroom
-        Int2ObjectOpenHashMap<int[]> blockSections = new Int2ObjectOpenHashMap<>();
-        Int2ObjectOpenHashMap<int[]> biomeSections = new Int2ObjectOpenHashMap<>();
+        int[] resolvedTopBlocks = scratch.resolvedTopBlocks;
 
         // Cached 1-NoiseChunk-per-chunk neighbor heights prevent vertical cliff sky slits along chunk edges
         int[] leftChunkYs = terrain.getOrComputeChunkHeights(cx - 1, cz);
         int[] rightChunkYs = terrain.getOrComputeChunkHeights(cx + 1, cz);
         int[] upChunkYs = terrain.getOrComputeChunkHeights(cx, cz - 1);
         int[] downChunkYs = terrain.getOrComputeChunkHeights(cx, cz + 1);
-        int[] colFillFloorY = new int[256];
+        int[] colFillFloorY = scratch.colFillFloorY;
         int maxFillFloorY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16;
         Int2ObjectOpenHashMap<long[]> caveShellMask = null;
 
@@ -198,7 +265,7 @@ final class DetailLodChunkGenerator {
                         CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, blockId, bId);
                         if (seenAirBelowSurface && y >= shellMinY && blockId != engine.waterId && y < sy - 4) {
                             if (caveShellMask == null) {
-                                caveShellMask = new Int2ObjectOpenHashMap<>();
+                                caveShellMask = scratch.caveShellMask;
                             }
                             CoarseCaveCarver.markCaveShellBit(caveShellMask, lx, y, lz);
                         }
@@ -213,7 +280,7 @@ final class DetailLodChunkGenerator {
                 && (!Config.SPEC.isLoaded() || Config.ENABLE_LOD_CAVES.get());
         if (enableCaves && maxFillFloorY > AutonomousWorldGenEngine.SECTION_SY_MIN * 16 + 8) {
             if (caveShellMask == null) {
-                caveShellMask = new Int2ObjectOpenHashMap<>();
+                caveShellMask = scratch.caveShellMask;
             }
             caveCarver.extractChunkSparseCavityShell(
                     baseWx, baseWz, maxFillFloorY, colFillFloorY, blockSections, biomeSections, caveShellMask
@@ -374,6 +441,9 @@ final class DetailLodChunkGenerator {
             }
         }
         return new AutonomousWorldGenEngine.GeneratedLodColumn(0, cx, cz, resultSections, neighborOverhangs);
+        } finally {
+            scratch.recycleAndClear();
+        }
     }
 
     private void placeZeroLockTrees(
@@ -535,8 +605,8 @@ final class DetailLodChunkGenerator {
         int[] blocks = blockSections.get(sy);
         int[] biomes = biomeSections.get(sy);
         if (blocks == null) {
-            blocks = new int[LodSection.VOLUME];
-            biomes = new int[LodSection.VOLUME];
+            blocks = borrowSectionInts();
+            biomes = borrowSectionInts();
             blockSections.put(sy, blocks);
             biomeSections.put(sy, biomes);
         }
