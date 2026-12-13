@@ -63,29 +63,30 @@ void main() {
     }
 
     vec2 dirXZ = (horizLen > 1e-4) ? (u_SunDir.xz / horizLen) : vec2(1.0, 0.0);
-    // Step past voxel stair-step quantization so gentle mountain slopes never self-shadow into blotches
-    float selfBias = (u_Cascade == 0) ? 5.0 : 12.0;
-    float dist = (u_Cascade == 0) ? 10.0 : 32.0;
-    float maxStep = (u_Cascade == 0) ? 32.0 : 96.0;
+    // Keep anti-stairstep bias near the ray start so distant mountain ridges keep full height (~4km near / ~6.5km far)
+    float nearBias = (u_Cascade == 0) ? 3.5 : 8.0;
+    float dist = (u_Cascade == 0) ? 10.0 : 28.0;
+    float maxStep = (u_Cascade == 0) ? 54.0 : 84.0;
     float minVis = 1.0;
     float shadowCeilingY = -2048.0;
 
-    for (int s = 0; s < 64; s++) {
+    for (int s = 0; s < 96; s++) {
         vec2 samplePosXZ = worldXZ + dirXZ * dist;
         float occH = sampleCascadeHeight(samplePosXZ);
         if (occH > EMPTY_SENTINEL) {
+            float localBias = mix(nearBias, 0.5, smoothstep(16.0, 128.0, dist));
             float shadowTopAtSample = occH - dist * slopeY;
             shadowCeilingY = max(shadowCeilingY, shadowTopAtSample);
             float rayY = h0 + dist * slopeY;
-            float clearance = rayY - (occH - selfBias);
+            float clearance = rayY - (occH - localBias);
             if (clearance <= 0.0) {
                 minVis = 0.0;
             } else {
-                float penumbra = clearance / max(8.0, dist * 0.042);
+                float penumbra = clearance / max(6.0, dist * 0.036);
                 minVis = min(minVis, clamp(penumbra, 0.0, 1.0));
             }
         }
-        float stepDist = clamp(dist * 0.085, cellSize, maxStep);
+        float stepDist = clamp(dist * 0.052, cellSize, maxStep);
         dist += stepDist;
     }
 

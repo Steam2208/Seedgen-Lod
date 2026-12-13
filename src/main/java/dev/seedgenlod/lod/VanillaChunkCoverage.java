@@ -17,20 +17,50 @@ public final class VanillaChunkCoverage {
     }
 
     private final int[] maskWords = new int[WORD_COUNT];
+    private final int[] loadedWords = new int[WORD_COUNT];
     private int originChunkX = 0;
     private int originChunkZ = 0;
     private boolean active = false;
+    private boolean loadedActive = false;
 
     public void reset(int originChunkX, int originChunkZ) {
         this.originChunkX = originChunkX;
         this.originChunkZ = originChunkZ;
         this.active = false;
+        this.loadedActive = false;
         Arrays.fill(this.maskWords, 0);
+        Arrays.fill(this.loadedWords, 0);
     }
 
     public void clear() {
         this.active = false;
+        this.loadedActive = false;
         Arrays.fill(this.maskWords, 0);
+        Arrays.fill(this.loadedWords, 0);
+    }
+
+    public void setChunkLoaded(int chunkX, int chunkZ) {
+        int dx = chunkX - originChunkX;
+        int dz = chunkZ - originChunkZ;
+        if ((dx & ~63) != 0 || (dz & ~63) != 0) {
+            return;
+        }
+        int bitIdx = (dz << 6) | dx;
+        loadedWords[bitIdx >>> 5] |= (1 << (bitIdx & 31));
+        loadedActive = true;
+    }
+
+    public boolean isChunkLoaded(int chunkX, int chunkZ) {
+        if (!loadedActive) {
+            return false;
+        }
+        int dx = chunkX - originChunkX;
+        int dz = chunkZ - originChunkZ;
+        if ((dx & ~63) != 0 || (dz & ~63) != 0) {
+            return false;
+        }
+        int bitIdx = (dz << 6) | dx;
+        return (loadedWords[bitIdx >>> 5] & (1 << (bitIdx & 31))) != 0;
     }
 
     public void setChunkCovered(int chunkX, int chunkZ) {
@@ -104,7 +134,7 @@ public final class VanillaChunkCoverage {
     }
 
     public boolean isActive() {
-        return active;
+        return active || loadedActive;
     }
 
     public int getOriginChunkX() {
@@ -117,6 +147,10 @@ public final class VanillaChunkCoverage {
 
     public int[] getMaskWords() {
         return maskWords;
+    }
+
+    public int[] getLoadedWords() {
+        return loadedWords;
     }
 }
 

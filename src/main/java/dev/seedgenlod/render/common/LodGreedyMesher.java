@@ -934,12 +934,9 @@ public final class LodGreedyMesher {
                     }
                 }
             }
-            if (sectionHasCaveOpaque && (selfTag == LodSection.TAG_CROSS
-                    || selfTag == LodSection.TAG_PARTIAL
-                    || selfTag == LodSection.TAG_THIN
-                    || selfTag == LodSection.TAG_SLAB)) {
-                return 14;
-            }
+            // Do NOT blindly darken sunlit open-sky cross/partial blocks (> 2 blocks from any cave voxel
+            // and with neither overhead roof nor solid ceiling) just because another part of the 16x16x16
+            // section has an overhang or cave pocket.
         }
         return 0;
     }

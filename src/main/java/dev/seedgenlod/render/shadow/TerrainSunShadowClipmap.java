@@ -338,7 +338,7 @@ public final class TerrainSunShadowClipmap {
             if (!pyramid.extractColumnHeightmap256(level, sx, sz, tmpColHeights256)) {
                 continue;
             }
-            if (level <= 3) {
+            if (level <= 5) {
                 splatColumnToCascade(true, level, sx, sz, tmpColHeights256);
             }
             if (level >= 2) {
@@ -368,6 +368,10 @@ public final class TerrainSunShadowClipmap {
             if (near) {
                 if (pyramid.extractColumnHeightmap256(3, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256)) {
                     splatColumnToCascade(true, 3, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256);
+                } else if (pyramid.extractColumnHeightmap256(4, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256)) {
+                    splatColumnToCascade(true, 4, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256);
+                } else if (pyramid.extractColumnHeightmap256(5, Math.floorDiv(sx, 8), Math.floorDiv(sz, 8), tmpColHeights256)) {
+                    splatColumnToCascade(true, 5, Math.floorDiv(sx, 8), Math.floorDiv(sz, 8), tmpColHeights256);
                 }
             } else {
                 // Hydrate coarse LOD5/LOD6 first so distant ranges fill evenly without leaving partial LOD4 holes

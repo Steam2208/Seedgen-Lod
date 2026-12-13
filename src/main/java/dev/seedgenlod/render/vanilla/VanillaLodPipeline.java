@@ -274,6 +274,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_FogStart"), fogStart);
         GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_FogEnd"), fogEnd);
         GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_SkyBrightness"), ctx.skyBrightness());
+        FrustumHiZStage.uploadVanillaChunkMask(modelRenderShader, ctx.vanillaCoverage());
 
         GL11C.glDepthMask(true);
         GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getModelIndirectCmdSsbo());

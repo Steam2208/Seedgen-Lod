@@ -98,9 +98,9 @@ final class GlslPatchVerificationTest {
             assertEquals(true, realFrag.contains("u_DepthScale"));
             assertEquals(true, realFrag.contains("sampleSunVisibility"));
             assertEquals(true, realFrag.contains("smoothstep(0.015, 0.085, luma)"));
-            assertEquals(true, compSrc.contains("s < 64"));
-            assertEquals(true, cullSrc.contains("u_HiZRenderScale"));
-            assertEquals(true, irisSrc.contains("vec3(0.42, 0.49, 0.63)"));
+            assertEquals(true, compSrc.contains("s < 96"));
+            assertEquals(true, cullSrc.contains("u_HiZRenderScale") && cullSrc.contains("u_VanillaLoadedMask"));
+            assertEquals(true, irisSrc.contains("vec3(0.42, 0.49, 0.63)") && irisSrc.contains("u_VanillaLoadedMask"));
         }
 
         // Verify Sodium G-buffer vertex shader injection runs before deferred/TAAU and is idempotent

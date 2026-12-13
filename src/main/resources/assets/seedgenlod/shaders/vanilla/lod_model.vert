@@ -31,6 +31,7 @@ out float v_Dist;
 out vec2 v_AtlasUV;
 out float v_SkyLightCoord;
 out float v_BlockLightCoord;
+out vec3 v_WorldPos;
 
 const int CORNER_INDICES[6] = int[6](0, 1, 2, 2, 3, 0);
 
@@ -57,6 +58,7 @@ void main() {
 
     SectionMeta sec = sections[mq.meta.y];
     vec3 worldPos = vec3(sec.originAndScale.xyz) + localPos;
+    v_WorldPos = worldPos;
     vec3 relPos = worldPos - u_CameraPos;
 
     gl_Position = u_ViewProj * vec4(relPos, 1.0);

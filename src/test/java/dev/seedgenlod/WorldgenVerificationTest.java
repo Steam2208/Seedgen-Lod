@@ -898,12 +898,15 @@ final class WorldgenVerificationTest {
         sentinelRoofSec.set(8, 8, 8, LodSection.SOLID_INTERIOR_SENTINEL, 0L);
         sentinelRoofSec.set(8, 9, 8, LodSection.SOLID_INTERIOR_SENTINEL, 0L);
         sentinelRoofSec.set(3, 4, 3, (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00555555, 10L);
-        sentinelRoofSec.set(14, 10, 14, (LodSection.TAG_CROSS << 24) | 0x0077AA44, 14L); // hanging cave_vines > 2 blocks away
+        sentinelRoofSec.set(14, 14, 14, (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00555555, 10L); // cave ceiling above hanging vine
+        sentinelRoofSec.set(14, 10, 14, (LodSection.TAG_CROSS << 24) | 0x0077AA44, 14L); // hanging cave_vines under cave ceiling
+        sentinelRoofSec.set(1, 13, 14, (LodSection.TAG_CROSS << 24) | 0x0066AA33, 14L); // open-sky outdoor plant in same section
         LodGreedyMesher.SectionMeshData sentinelMesh = LodGreedyMesher.mesh(sentinelRoofSec, null, null);
         int[] sq = sentinelMesh.packedQuads();
         boolean sawDarkSentinelCeiling = false;
         boolean sawLitSentinelSide = false;
         boolean sawDarkFarVine = false;
+        boolean sawLitOpenAirPlant = false;
         for (int q = 0; q < sentinelMesh.quadCount(); q++) {
             int w0 = sq[q * 4];
             int color = sq[q * 4 + 1];
@@ -921,12 +924,27 @@ final class WorldgenVerificationTest {
                 }
             }
             if (qx == 14 && qz == 14 && qy == 10) {
-                assertEquals(14, atten, "Hanging TAG_CROSS vine far from walls in cave section must get skyAtten=14");
+                assertEquals(14, atten, "Hanging TAG_CROSS vine under cave ceiling must get skyAtten=14");
                 sawDarkFarVine = true;
             }
+            if (qx == 1 && qz == 14 && qy == 13) {
+                assertEquals(0, atten, "Open-sky outdoor plant/vine must NOT blacken from unrelated cave block in section");
+                sawLitOpenAirPlant = true;
+            }
         }
-        assertEquals(true, sawDarkSentinelCeiling && sawLitSentinelSide && sawDarkFarVine,
-                "Sentinel ceiling underside & cave vine darken while open-sky sides stay sunlit");
+        assertEquals(true, sawDarkSentinelCeiling && sawLitSentinelSide && sawDarkFarVine && sawLitOpenAirPlant,
+                "Sentinel ceiling underside & cave vine darken while open-sky sides and outdoor plants stay sunlit");
+
+        // 9b) VineBlock must NOT classify as cross-shaped grass in BlockPalette and loaded chunk mask tracks immediately
+        String paletteSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/visual/BlockPalette.java"));
+        String crossSection = paletteSrc.substring(paletteSrc.indexOf("isCrossPlant("), paletteSrc.indexOf("usesCustomModel("));
+        assertEquals(false, crossSection.contains("Blocks.VINE") || crossSection.contains("VineBlock"),
+                "Vines must use wall-hugging PARTIAL_BOX / BakedQuad geometry rather than X-cross grass");
+        var vCov = new dev.seedgenlod.lod.VanillaChunkCoverage();
+        vCov.reset(-32, -32);
+        vCov.setChunkLoaded(3, -4);
+        assertEquals(true, vCov.isActive() && vCov.isChunkLoaded(3, -4),
+                "Loaded real chunk mask must activate immediately even before 4-neighbor light padding completes");
 
         // 10) Distant unrelated cave in corner must NOT darken sunlit interior rock across the section
         int[] deepCaveSentinelChild = new int[LodSection.VOLUME];

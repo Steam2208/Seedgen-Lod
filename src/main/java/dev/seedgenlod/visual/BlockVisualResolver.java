@@ -255,12 +255,11 @@ public final class BlockVisualResolver {
         if (state.is(BlockTags.FLOWERS) || state.is(BlockTags.SAPLINGS) || state.is(BlockTags.CROPS)
                 || state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS)
                 || state.is(Blocks.FERN) || state.is(Blocks.LARGE_FERN)
-                || state.is(Blocks.DEAD_BUSH) || state.is(Blocks.VINE)
+                || state.is(Blocks.DEAD_BUSH)
                 || state.is(Blocks.SUGAR_CANE) || state.is(Blocks.BAMBOO)
                 || state.is(Blocks.RED_MUSHROOM) || state.is(Blocks.BROWN_MUSHROOM)
                 || state.is(Blocks.SWEET_BERRY_BUSH)
-                || state.getBlock() instanceof BushBlock
-                || state.getBlock() instanceof VineBlock) {
+                || state.getBlock() instanceof BushBlock) {
             return 0;
         }
         try {

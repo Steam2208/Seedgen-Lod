@@ -267,7 +267,7 @@ public final class LodRenderer {
             long nowNs = System.nanoTime();
             if (camChunkX != cachedVanillaChunkX || camChunkZ != cachedVanillaChunkZ
                     || vanillaDistChunks != cachedVanillaDist
-                    || (nowNs - cachedVanillaSampleNs) >= 150_000_000L) {
+                    || (nowNs - cachedVanillaSampleNs) >= 50_000_000L) {
                 cachedVanillaRadius = sampleVanillaCoverageAndRadius(
                         mc.level, camChunkX, camChunkZ, vanillaDistChunks, vanillaCoverage);
                 cachedVanillaChunkX = camChunkX;
@@ -555,7 +555,11 @@ public final class LodRenderer {
         for (int dz = -padR; dz <= padR; dz++) {
             int row = (dz + padR) * gridSpan;
             for (int dx = -padR; dx <= padR; dx++) {
-                readyGrid[row + (dx + padR)] = isVanillaChunkReady(chunkSource.getChunkNow(camChunkX + dx, camChunkZ + dz));
+                LevelChunk lc = chunkSource.getChunkNow(camChunkX + dx, camChunkZ + dz);
+                if (lc != null && !(lc instanceof EmptyLevelChunk) && Math.abs(dx) <= maxR && Math.abs(dz) <= maxR) {
+                    outCoverage.setChunkLoaded(camChunkX + dx, camChunkZ + dz);
+                }
+                readyGrid[row + (dx + padR)] = isVanillaChunkReady(lc);
             }
         }
 

@@ -301,6 +301,10 @@ public final class FrustumHiZStage {
             if (maskLoc >= 0) {
                 GL30C.glUniform1uiv(maskLoc, vanillaCoverage.getMaskWords());
             }
+            int loadedLoc = shader.getUniformLocation("u_VanillaLoadedMask");
+            if (loadedLoc >= 0) {
+                GL30C.glUniform1uiv(loadedLoc, vanillaCoverage.getLoadedWords());
+            }
         } else {
             GL20C.glUniform1i(enabledLoc, 0);
         }
