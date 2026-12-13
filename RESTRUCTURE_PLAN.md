@@ -76,7 +76,7 @@ client/      events, commands, ui, config
 - [ ] **10. Разрезать god-классы данных и генерации**: `LodWorldPyramid` (116 КБ), `AutonomousWorldGenEngine` (133 КБ), `SeedTerrainGenerator` (56 КБ), `LodRegionStorage` (44 КБ), `NoiseGraphCompiler` (68 КБ).
   - [x] `10a` (`LodRegionStorage` → `LodColumnCodec` + `LodRegionFile` + координатор `LodRegionStorage`)
   - [x] `10b` (`LodWorldPyramid` → `LodPyramidScratch` + `LodVoxelDownsampler` + `LodPyramidPropagator` + `LodColumnIngestor` + `LodWorldPyramid`)
-  - [ ] `10c` (`SeedTerrainGenerator`)
+  - [x] `10c` (`SeedTerrainGenerator` → `SeedTierDetector` + `FastLodColumnGenerator` + `SeedTerrainGenerator`)
   - [ ] `10d` (`NoiseGraphCompiler`)
   - [ ] `10e` (`AutonomousWorldGenEngine`)
 - [ ] **11. Клиент**: разрезать `SeedgenLodClient` на `events`, `commands`, `ui`; `Config`/`ServerConfig` → `core` или `client/config`.
