@@ -6,9 +6,11 @@ import dev.seedgenlod.render.common.DepthRangeMath;
 
 import dev.seedgenlod.render.common.ProjectionMath;
 
+import dev.seedgenlod.render.common.GlStateSnapshot;
 import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodShaderProgram;
+import dev.seedgenlod.render.shadow.ShadowResources;
 import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
@@ -618,7 +620,7 @@ public final class IrisLodRenderer {
         GL20C.glUniform1f(expandDhTerrainShader.getUniformLocation("u_SeaLevel"), seaLevel);
         GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_BlockAtlas"), 0);
 
-        int[] savedShadowTex = bindSunShadowUniforms(expandDhTerrainShader, sunShadowClipmap);
+        int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandDhTerrainShader, sunShadowClipmap, 1, 2);
 
         GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getDrawCounterSsbo());
         GL43C.glDispatchComputeIndirect(4L);
@@ -636,13 +638,13 @@ public final class IrisLodRenderer {
         GL30C.glUniform3i(expandDhModelShader.getUniformLocation("u_DhRenderOrigin"),
                 dhOriginX, dhOriginY, dhOriginZ);
         GL30C.glUniform1ui(expandDhModelShader.getUniformLocation("u_MaxOpaqueQuads"), opaqueQuadCapacity);
-        uploadSunShadowUniforms(expandDhModelShader, sunShadowClipmap);
+        ShadowResources.uploadClipmapUniforms(expandDhModelShader, sunShadowClipmap, 1, 2);
 
         GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getModelDrawCounterSsbo());
         GL43C.glDispatchComputeIndirect(4L);
         GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
 
-        restoreSunShadowTextures(savedShadowTex);
+        ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
 
         // Pass C: Finalize DrawElementsIndirectCommand structs inside irisDrawSsbo
         bindTerrainExpandBuffers(arena);
@@ -657,52 +659,6 @@ public final class IrisLodRenderer {
         LodShaderProgram.unbind();
         recordAsyncCounterReadback();
         arena.bindStorageBuffers();
-    }
-
-    private int[] bindSunShadowUniforms(
-            LodShaderProgram shader,
-            @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
-    ) {
-        int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-        int prevTex1 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-        int prevTex2 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        if (sunShadowClipmap != null && sunShadowClipmap.isEnabledAndReady()) {
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, sunShadowClipmap.getVisNearTex());
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, sunShadowClipmap.getVisFarTex());
-        }
-        GL13C.glActiveTexture(prevActiveTex);
-        uploadSunShadowUniforms(shader, sunShadowClipmap);
-        return new int[]{prevActiveTex, prevTex1, prevTex2};
-    }
-
-    private void uploadSunShadowUniforms(
-            LodShaderProgram shader,
-            @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
-    ) {
-        boolean hasShadows = sunShadowClipmap != null && sunShadowClipmap.isEnabledAndReady();
-        GL20C.glUniform1i(shader.getUniformLocation("u_SunShadowEnabled"), hasShadows ? 1 : 0);
-        if (hasShadows) {
-            GL20C.glUniform1i(shader.getUniformLocation("u_SunShadowNear"), 1);
-            GL20C.glUniform1i(shader.getUniformLocation("u_SunShadowFar"), 2);
-            GL20C.glUniform2f(shader.getUniformLocation("u_ShadowNearOrigin"),
-                    sunShadowClipmap.getNearOriginX(), sunShadowClipmap.getNearOriginZ());
-            GL20C.glUniform2f(shader.getUniformLocation("u_ShadowFarOrigin"),
-                    sunShadowClipmap.getFarOriginX(), sunShadowClipmap.getFarOriginZ());
-            GL20C.glUniform1f(shader.getUniformLocation("u_ShadowNearSpan"), TerrainSunShadowClipmap.NEAR_SPAN);
-            GL20C.glUniform1f(shader.getUniformLocation("u_ShadowFarSpan"), TerrainSunShadowClipmap.FAR_SPAN);
-        }
-    }
-
-    private void restoreSunShadowTextures(int[] saved) {
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, saved[1]);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, saved[2]);
-        GL13C.glActiveTexture(saved[0]);
     }
 
     private void expandQuads(
@@ -756,38 +712,13 @@ public final class IrisLodRenderer {
         GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_BlockAtlas"), 0);
         GL20C.glUniform2f(expandTerrainShader.getUniformLocation("u_SolidUv"), solidU, solidV);
 
-        boolean hasShadows = sunShadowClipmap != null && sunShadowClipmap.isEnabledAndReady();
-        GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_SunShadowEnabled"), hasShadows ? 1 : 0);
-        int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-        int prevTex1 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-        int prevTex2 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        if (hasShadows) {
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, sunShadowClipmap.getVisNearTex());
-            GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_SunShadowNear"), 1);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, sunShadowClipmap.getVisFarTex());
-            GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_SunShadowFar"), 2);
-            GL20C.glUniform2f(expandTerrainShader.getUniformLocation("u_ShadowNearOrigin"),
-                    sunShadowClipmap.getNearOriginX(), sunShadowClipmap.getNearOriginZ());
-            GL20C.glUniform2f(expandTerrainShader.getUniformLocation("u_ShadowFarOrigin"),
-                    sunShadowClipmap.getFarOriginX(), sunShadowClipmap.getFarOriginZ());
-            GL20C.glUniform1f(expandTerrainShader.getUniformLocation("u_ShadowNearSpan"), TerrainSunShadowClipmap.NEAR_SPAN);
-            GL20C.glUniform1f(expandTerrainShader.getUniformLocation("u_ShadowFarSpan"), TerrainSunShadowClipmap.FAR_SPAN);
-        }
-        GL13C.glActiveTexture(prevActiveTex);
+        int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandTerrainShader, sunShadowClipmap, 1, 2);
 
         GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getDrawCounterSsbo());
         GL43C.glDispatchComputeIndirect(4L);
         GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
 
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex1);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex2);
-        GL13C.glActiveTexture(prevActiveTex);
+        ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
 
         // Pass B: Expand Baked/Curved ModelQuads -> opaqueVbo
         GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 0, arena.getSectionMetaSsbo());
@@ -1419,69 +1350,5 @@ public final class IrisLodRenderer {
         if (zeroDrawBuffer != null) { MemoryUtil.memFree(zeroDrawBuffer); zeroDrawBuffer = null; }
         if (readbackScratch != null) { MemoryUtil.memFree(readbackScratch); readbackScratch = null; }
         initialized = false;
-    }
-
-    private record GlStateSnapshot(
-            int drawFbo, int readFbo, int program, int vao, int activeTex,
-            int tex0, int tex1, int tex2,
-            int depthFunc, boolean depthTest, boolean depthMask, boolean cullFace, boolean blend,
-            boolean scissorTest, boolean stencilTest,
-            int[] viewport
-    ) {
-        static GlStateSnapshot capture() {
-            int[] vp = new int[4];
-            GL11C.glGetIntegerv(GL11C.GL_VIEWPORT, vp);
-            int curActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-            int t0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
-            int t1 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
-            int t2 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-            RenderSystem.activeTexture(curActive);
-            return new GlStateSnapshot(
-                    GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING),
-                    GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING),
-                    GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM),
-                    GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING),
-                    curActive,
-                    t0, t1, t2,
-                    GL11C.glGetInteger(GL11C.GL_DEPTH_FUNC),
-                    GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST),
-                    GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK),
-                    GL11C.glIsEnabled(GL11C.GL_CULL_FACE),
-                    GL11C.glIsEnabled(GL11C.GL_BLEND),
-                    GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST),
-                    GL11C.glIsEnabled(GL11C.GL_STENCIL_TEST),
-                    vp
-            );
-        }
-
-        void restore(Matrix4f vanillaProj) {
-            RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
-            GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, drawFbo);
-            GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, readFbo);
-            GL11C.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-            GL20C.glUseProgram(program);
-            GL30C.glBindVertexArray(vao);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-            RenderSystem.bindTexture(0);
-            RenderSystem.bindTexture(tex0);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
-            RenderSystem.bindTexture(0);
-            RenderSystem.bindTexture(tex1);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
-            RenderSystem.bindTexture(0);
-            RenderSystem.bindTexture(tex2);
-            RenderSystem.activeTexture(activeTex);
-            RenderSystem.depthFunc(depthFunc);
-            if (depthTest) RenderSystem.enableDepthTest(); else RenderSystem.disableDepthTest();
-            RenderSystem.depthMask(depthMask);
-            if (cullFace) RenderSystem.enableCull(); else RenderSystem.disableCull();
-            if (blend) RenderSystem.enableBlend(); else RenderSystem.disableBlend();
-            if (scissorTest) GL11C.glEnable(GL11C.GL_SCISSOR_TEST); else RenderSystem.disableScissor();
-            if (stencilTest) GL11C.glEnable(GL11C.GL_STENCIL_TEST); else GL11C.glDisable(GL11C.GL_STENCIL_TEST);
-            RenderSystem.colorMask(true, true, true, true);
-        }
     }
 }

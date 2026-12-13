@@ -1,11 +1,8 @@
 package dev.seedgenlod.compat.iris;
 
-import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
+
 
 import dev.seedgenlod.SeedgenLodMod;
-import org.joml.Vector2f;
-import org.joml.Vector3f;
-
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -16,7 +13,7 @@ import java.util.regex.Pattern;
 /**
  * Patches Iris's Sodium terrain shaders (solid/cutout) and deferred/composite surface-lighting
  * passes so real loaded chunks both inside and beyond {@code shadowDistance} receive accurate
- * long-range mountain shadows from {@link TerrainSunShadowClipmap} before specular/SSS/TAAU passes.
+ * long-range mountain shadows before specular/SSS/TAAU passes.
  */
 public final class IrisSodiumShadowPatcher {
     private static final Pattern MAIN_PATTERN = Pattern.compile("(?m)^\\s*void\\s+main\\s*\\(");
@@ -174,16 +171,6 @@ public final class IrisSodiumShadowPatcher {
     private static volatile boolean sodiumHookActive = false;
     private static volatile boolean sodiumShadowFragActive = false;
     private static volatile boolean compositeShadowHookActive = false;
-    private static volatile boolean shadowEnabled = false;
-    private static volatile int visNearTexId = 0;
-    private static volatile int visFarTexId = 0;
-    private static final Vector3f camPos = new Vector3f();
-    private static final Vector2f nearOrigin = new Vector2f();
-    private static final Vector2f farOrigin = new Vector2f();
-    private static volatile float nearSpan = TerrainSunShadowClipmap.NEAR_SPAN;
-    private static volatile float farSpan = TerrainSunShadowClipmap.FAR_SPAN;
-    private static volatile float taaRenderScale = 1.0f;
-    private static volatile float caveFactor = 0.0f;
 
     private IrisSodiumShadowPatcher() {
     }
@@ -673,77 +660,5 @@ public final class IrisSodiumShadowPatcher {
             i = lineEnd;
         }
         return lastTopDirectiveEnd >= 0 ? lastTopDirectiveEnd : 0;
-    }
-
-    public static void updateFrameState(
-            boolean enabled,
-            int nearTex,
-            int farTex,
-            double camX,
-            double camY,
-            double camZ,
-            float nearOrigX,
-            float nearOrigZ,
-            float farOrigX,
-            float farOrigZ,
-            float nearSpn,
-            float farSpn,
-            float caveSuppressFactor
-    ) {
-        shadowEnabled = enabled && nearTex > 0 && farTex > 0;
-        visNearTexId = nearTex;
-        visFarTexId = farTex;
-        camPos.set((float) camX, (float) camY, (float) camZ);
-        nearOrigin.set(nearOrigX, nearOrigZ);
-        farOrigin.set(farOrigX, farOrigZ);
-        nearSpan = nearSpn;
-        farSpan = farSpn;
-        taaRenderScale = Math.max(0.25f, dev.seedgenlod.compat.iris.IrisCompat.getActiveTaaRenderScale());
-        caveFactor = Math.max(0.0f, Math.min(1.0f, caveSuppressFactor));
-    }
-
-    public static void clearFrameState() {
-        shadowEnabled = false;
-        caveFactor = 0.0f;
-    }
-
-    public static int getShadowEnabledInt() {
-        return shadowEnabled ? 1 : 0;
-    }
-
-    public static int getVisNearTexId() {
-        return visNearTexId;
-    }
-
-    public static int getVisFarTexId() {
-        return visFarTexId;
-    }
-
-    public static Vector3f getCamPos() {
-        return camPos;
-    }
-
-    public static Vector2f getNearOrigin() {
-        return nearOrigin;
-    }
-
-    public static Vector2f getFarOrigin() {
-        return farOrigin;
-    }
-
-    public static double getNearSpan() {
-        return nearSpan;
-    }
-
-    public static double getFarSpan() {
-        return farSpan;
-    }
-
-    public static double getTaaRenderScale() {
-        return taaRenderScale;
-    }
-
-    public static double getCaveFactor() {
-        return caveFactor;
     }
 }

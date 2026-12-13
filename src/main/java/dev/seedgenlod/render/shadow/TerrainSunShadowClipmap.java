@@ -5,7 +5,6 @@ import dev.seedgenlod.render.common.LodShaderProgram;
 import com.mojang.math.Axis;
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -92,15 +91,18 @@ public final class TerrainSunShadowClipmap {
      * CelestialUniforms (Axis.YP(-90) -> Axis.ZP(sunPathRotation) -> Axis.XP(skyAngle * 360)).
      */
     public static Vec3 computeSunDirection(@Nullable ClientLevel level) {
+        return computeSunDirection(level, 0.0f);
+    }
+
+    public static Vec3 computeSunDirection(@Nullable ClientLevel level, float sunPathRotation) {
         if (level == null) {
             return new Vec3(0.45, 0.85, 0.27).normalize();
         }
         float skyAngle = level.getTimeOfDay(1.0f);
-        float sunPathRot = IrisCompat.getSunPathRotation();
         Matrix4f m = new Matrix4f()
                 .identity()
                 .rotate(Axis.YP.rotationDegrees(-90.0f))
-                .rotate(Axis.ZP.rotationDegrees(sunPathRot))
+                .rotate(Axis.ZP.rotationDegrees(sunPathRotation))
                 .rotate(Axis.XP.rotationDegrees(skyAngle * 360.0f));
         Vector4f v = new Vector4f(0.0f, 100.0f, 0.0f, 0.0f);
         m.transform(v);
@@ -218,6 +220,10 @@ public final class TerrainSunShadowClipmap {
     public int getFarOriginZ() { return farOriginZ; }
 
     public void update(LodWorldPyramid pyramid, Vec3 camPos, ClientLevel level) {
+        update(pyramid, camPos, level, 0.0f);
+    }
+
+    public void update(LodWorldPyramid pyramid, Vec3 camPos, ClientLevel level, float sunPathRotation) {
         if (Config.SPEC.isLoaded() && !Config.TERRAIN_SUN_SHADOWS.get()) {
             return;
         }
@@ -270,7 +276,7 @@ public final class TerrainSunShadowClipmap {
         }
 
         // 3. Check sun angle delta (~0.45 deg threshold keeps shadow contours rock-steady when standing still)
-        Vec3 sunDir = computeSunDirection(level);
+        Vec3 sunDir = computeSunDirection(level, sunPathRotation);
         float sunDot = (float) (sunDir.x * lastSunX + sunDir.y * lastSunY + sunDir.z * lastSunZ);
         if (sunDot < 0.99997f) {
             lastSunX = (float) sunDir.x;

@@ -10,6 +10,7 @@ import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodMeshWorker;
 import dev.seedgenlod.render.common.LodShaderProgram;
+import dev.seedgenlod.render.shadow.ShadowResources;
 import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
 import dev.seedgenlod.compat.iris.IrisLodRenderer;
@@ -175,11 +176,11 @@ public final class LodRenderer {
                 if (mcSky.level != null && event.getCamera() != null) {
                     updateSunShadowsForFrame(mcSky.level, event.getCamera().getPosition(), true);
                 } else {
-                    IrisSodiumShadowPatcher.clearFrameState();
+                    ShadowResources.clearFrameState();
                 }
                 return;
             }
-            IrisSodiumShadowPatcher.clearFrameState();
+            ShadowResources.clearFrameState();
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_CUTOUT_BLOCKS) {
             if (!universalIris) {
                 return;
@@ -455,22 +456,8 @@ public final class LodRenderer {
         boolean hasSunShadows = shaderActive
                 && TerrainSunShadowClipmap.shouldRunSunShadows(shaderActive, !Config.SPEC.isLoaded() || Config.TERRAIN_SUN_SHADOWS.get())
                 && sunShadowClipmap.isEnabledAndReady();
-        GL20C.glUniform1i(renderShader.getUniformLocation("u_SunShadowEnabled"), hasSunShadows ? 1 : 0);
-        if (hasSunShadows) {
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, sunShadowClipmap.getVisNearTex());
-            GL20C.glUniform1i(renderShader.getUniformLocation("u_SunShadowNear"), 3);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE4);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, sunShadowClipmap.getVisFarTex());
-            GL20C.glUniform1i(renderShader.getUniformLocation("u_SunShadowFar"), 4);
-            GL20C.glUniform2f(renderShader.getUniformLocation("u_ShadowNearOrigin"),
-                    sunShadowClipmap.getNearOriginX(), sunShadowClipmap.getNearOriginZ());
-            GL20C.glUniform2f(renderShader.getUniformLocation("u_ShadowFarOrigin"),
-                    sunShadowClipmap.getFarOriginX(), sunShadowClipmap.getFarOriginZ());
-            GL20C.glUniform1f(renderShader.getUniformLocation("u_ShadowNearSpan"), TerrainSunShadowClipmap.NEAR_SPAN);
-            GL20C.glUniform1f(renderShader.getUniformLocation("u_ShadowFarSpan"), TerrainSunShadowClipmap.FAR_SPAN);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        }
+        ShadowResources.bindClipmapUniforms(renderShader, hasSunShadows ? sunShadowClipmap : null, 3, 4);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
 
         GL30C.glBindVertexArray(arena.getEmptyVao());
         GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getIndirectCmdSsbo());
@@ -690,17 +677,17 @@ public final class LodRenderer {
         boolean runSunShadows = TerrainSunShadowClipmap.shouldRunSunShadows(
                 shaderActive, !Config.SPEC.isLoaded() || Config.TERRAIN_SUN_SHADOWS.get());
         if (!runSunShadows) {
-            IrisSodiumShadowPatcher.clearFrameState();
+            ShadowResources.clearFrameState();
             return;
         }
-        sunShadowClipmap.update(meshWorker.getPyramid(), camPos, level);
+        sunShadowClipmap.update(meshWorker.getPyramid(), camPos, level, IrisCompat.getSunPathRotation());
         int camSkyLight = level.getBrightness(
                 net.minecraft.world.level.LightLayer.SKY,
                 net.minecraft.core.BlockPos.containing(camPos));
         float caveSuppressFactor = (camSkyLight <= 1)
                 ? 1.0f
                 : ((camSkyLight >= 5) ? 0.0f : (5.0f - camSkyLight) / 4.0f);
-        IrisSodiumShadowPatcher.updateFrameState(
+        ShadowResources.updateFrameState(
                 sunShadowClipmap.isEnabledAndReady(),
                 sunShadowClipmap.getVisNearTex(),
                 sunShadowClipmap.getVisFarTex(),
@@ -713,6 +700,7 @@ public final class LodRenderer {
                 sunShadowClipmap.getFarOriginZ(),
                 TerrainSunShadowClipmap.NEAR_SPAN,
                 TerrainSunShadowClipmap.FAR_SPAN,
+                IrisCompat.getActiveTaaRenderScale(),
                 caveSuppressFactor
         );
     }
@@ -732,7 +720,7 @@ public final class LodRenderer {
         hiZValid = false;
         gpuProfiler.resetStats();
         FrameState.setUniversalGbufferActive(false);
-        IrisSodiumShadowPatcher.clearFrameState();
+        ShadowResources.clearFrameState();
     }
 
     public LodGpuProfiler getGpuProfiler() {

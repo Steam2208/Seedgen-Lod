@@ -2,7 +2,7 @@ package dev.seedgenlod.compat.iris;
 
 import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher;
+import dev.seedgenlod.render.shadow.ShadowResources;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.world.level.block.Blocks;
@@ -429,23 +429,23 @@ public final class IrisCompat {
             // Register via UniformHolder(..., PER_FRAME, ...) rather than DynamicUniformHolder(..., null)
             // because ProgramUniforms$Builder.addDynamicUniform rejects a null ValueUpdateNotifier.
             dynUniform1iMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenShadowEnabled",
-                    (IntSupplier) IrisSodiumShadowPatcher::getShadowEnabledInt);
+                    (IntSupplier) ShadowResources::getShadowEnabledInt);
             dynUniform1iMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenSubtleVertexTint",
                     (IntSupplier) IrisSodiumShadowPatcher::getSubtleVertexTintInt);
             dynUniform3fMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenCamPos",
-                    (Supplier<?>) IrisSodiumShadowPatcher::getCamPos);
+                    (Supplier<?>) ShadowResources::getCamPos);
             dynUniform2fMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenNearOrigin",
-                    (Supplier<?>) IrisSodiumShadowPatcher::getNearOrigin);
+                    (Supplier<?>) ShadowResources::getNearOrigin);
             dynUniform2fMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenFarOrigin",
-                    (Supplier<?>) IrisSodiumShadowPatcher::getFarOrigin);
+                    (Supplier<?>) ShadowResources::getFarOrigin);
             dynUniform1fDoubleMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenNearSpan",
-                    (DoubleSupplier) IrisSodiumShadowPatcher::getNearSpan);
+                    (DoubleSupplier) ShadowResources::getNearSpan);
             dynUniform1fDoubleMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenFarSpan",
-                    (DoubleSupplier) IrisSodiumShadowPatcher::getFarSpan);
+                    (DoubleSupplier) ShadowResources::getFarSpan);
             dynUniform1fDoubleMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenTaaScale",
-                    (DoubleSupplier) IrisSodiumShadowPatcher::getTaaRenderScale);
+                    (DoubleSupplier) ShadowResources::getTaaRenderScale);
             dynUniform1fDoubleMethod.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenCaveFactor",
-                    (DoubleSupplier) IrisSodiumShadowPatcher::getCaveFactor);
+                    (DoubleSupplier) ShadowResources::getCaveFactor);
         } catch (Throwable t) {
             if (!sodiumShadowWarned) {
                 sodiumShadowWarned = true;
@@ -478,9 +478,9 @@ public final class IrisCompat {
         }
         try {
             samplerAddDynamicMethod.invoke(samplerHolder,
-                    (IntSupplier) IrisSodiumShadowPatcher::getVisNearTexId, new String[]{"u_SeedgenShadowNear"});
+                    (IntSupplier) ShadowResources::getVisNearTexId, new String[]{"u_SeedgenShadowNear"});
             samplerAddDynamicMethod.invoke(samplerHolder,
-                    (IntSupplier) IrisSodiumShadowPatcher::getVisFarTexId, new String[]{"u_SeedgenShadowFar"});
+                    (IntSupplier) ShadowResources::getVisFarTexId, new String[]{"u_SeedgenShadowFar"});
         } catch (Throwable ignored) {
         }
     }
