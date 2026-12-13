@@ -32,12 +32,14 @@ public final class LodSection implements AutoCloseable {
     public static final int TAG_CAVE_OPAQUE     = 0xFE;
     public static final int TAG_EMISSIVE_OPAQUE = 0xFD;
     public static final int TAG_LAVA            = 0xFC;
+    public static final int TAG_FOLIAGE_OPAQUE  = 0xFB;
     public static final int TAG_WATER           = 0xFA;
     public static final int TAG_CROSS           = 0xD1;
     public static final int TAG_THIN            = 0xD2;
     public static final int TAG_SLAB            = 0xD3;
     public static final int TAG_PARTIAL         = 0xD4;
     public static final int EMISSIVE_PARTIAL_BIT = 0x08;
+    public static final int SKY_LIGHT_PACKED_BYTES = VOLUME / 2;
 
     public static final byte ORIGIN_SEEDGEN = 0;
     public static final byte ORIGIN_GENERATED = 1;
@@ -50,6 +52,10 @@ public final class LodSection implements AutoCloseable {
 
     public static boolean isSolidOpaqueTag(int tag) {
         return tag >= 0xF0 && tag != TAG_WATER;
+    }
+
+    public static boolean isLightBlockingOpaqueTag(int tag) {
+        return tag >= 0xF0 && tag != TAG_WATER && tag != TAG_FOLIAGE_OPAQUE;
     }
 
     public static int baseShapeTag(int tag) {
@@ -83,6 +89,9 @@ public final class LodSection implements AutoCloseable {
     private Map<Long, int[]> curveQuadsBySource = null;
     @Nullable
     private byte[] blockLights = null;
+    private byte skyLightUniform = -1; // -1 = unset/legacy, 0..15 = uniform sky light, -2 = packed 4-bit array
+    @Nullable
+    private byte[] skyLights = null;
 
     private int nonEmptyCount = 0;
     private final long[] refinedCols = new long[4]; // 256 bits, 1 per (x, z) column
@@ -1048,6 +1057,184 @@ public final class LodSection implements AutoCloseable {
         }
     }
 
+    public synchronized boolean hasSkyLights() {
+        return skyLightUniform != -1;
+    }
+
+    public synchronized int getSkyLightMode() {
+        return skyLightUniform;
+    }
+
+    @Nullable
+    public synchronized byte[] copyPackedSkyLights() {
+        return skyLights != null ? skyLights.clone() : null;
+    }
+
+    public synchronized int getSkyLight(int x, int y, int z) {
+        if (skyLightUniform == -1) {
+            return -1;
+        }
+        if (skyLightUniform >= 0) {
+            return skyLightUniform & 0xF;
+        }
+        byte[] sl = this.skyLights;
+        if (sl == null) {
+            return 0;
+        }
+        int idx = index(x, y, z);
+        int b = sl[idx >>> 1] & 0xFF;
+        return (idx & 1) == 0 ? (b & 0xF) : ((b >>> 4) & 0xF);
+    }
+
+    public synchronized void setSkyLightGrid(@Nullable byte[] unpacked4096) {
+        if (unpacked4096 == null) {
+            if (this.skyLightUniform != -1 || this.skyLights != null) {
+                this.skyLightUniform = -1;
+                this.skyLights = null;
+                this.dirtyMesh = true;
+            }
+            return;
+        }
+        int first = Math.max(0, Math.min(15, unpacked4096[0] & 0xFF));
+        boolean uniform = true;
+        for (int i = 1; i < VOLUME; i++) {
+            int v = Math.max(0, Math.min(15, unpacked4096[i] & 0xFF));
+            if (v != first) {
+                uniform = false;
+                break;
+            }
+        }
+        if (uniform) {
+            if (this.skyLightUniform != (byte) first || this.skyLights != null) {
+                this.skyLightUniform = (byte) first;
+                this.skyLights = null;
+                this.dirtyMesh = true;
+            }
+            return;
+        }
+        byte[] packed = new byte[SKY_LIGHT_PACKED_BYTES];
+        for (int i = 0; i < VOLUME; i += 2) {
+            int lo = Math.max(0, Math.min(15, unpacked4096[i] & 0xFF));
+            int hi = Math.max(0, Math.min(15, unpacked4096[i + 1] & 0xFF));
+            packed[i >>> 1] = (byte) (lo | (hi << 4));
+        }
+        if (this.skyLightUniform != -2 || this.skyLights == null || !Arrays.equals(this.skyLights, packed)) {
+            this.skyLightUniform = -2;
+            this.skyLights = packed;
+            this.dirtyMesh = true;
+        }
+    }
+
+    public synchronized void setPackedSkyLightState(int mode, @Nullable byte[] packed2048) {
+        if (mode >= 0 && mode <= 15) {
+            if (this.skyLightUniform != (byte) mode || this.skyLights != null) {
+                this.skyLightUniform = (byte) mode;
+                this.skyLights = null;
+                this.dirtyMesh = true;
+            }
+        } else if (mode == -2 && packed2048 != null && packed2048.length == SKY_LIGHT_PACKED_BYTES) {
+            if (this.skyLightUniform != -2 || this.skyLights == null || !Arrays.equals(this.skyLights, packed2048)) {
+                this.skyLightUniform = -2;
+                this.skyLights = packed2048.clone();
+                this.dirtyMesh = true;
+            }
+        } else if (this.skyLightUniform != -1 || this.skyLights != null) {
+            this.skyLightUniform = -1;
+            this.skyLights = null;
+            this.dirtyMesh = true;
+        }
+    }
+
+    public synchronized boolean matchesSkyLightGrid(@Nullable byte[] unpacked4096) {
+        if (unpacked4096 == null) {
+            return this.skyLightUniform == -1;
+        }
+        if (this.skyLightUniform == -1) {
+            return false;
+        }
+        if (this.skyLightUniform >= 0) {
+            int u = this.skyLightUniform & 0xF;
+            for (int i = 0; i < VOLUME; i++) {
+                if (Math.max(0, Math.min(15, unpacked4096[i] & 0xFF)) != u) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        byte[] sl = this.skyLights;
+        if (sl == null) {
+            return false;
+        }
+        for (int i = 0; i < VOLUME; i += 2) {
+            int b = sl[i >>> 1] & 0xFF;
+            int lo = Math.max(0, Math.min(15, unpacked4096[i] & 0xFF));
+            int hi = Math.max(0, Math.min(15, unpacked4096[i + 1] & 0xFF));
+            if ((b & 0xF) != lo || ((b >>> 4) & 0xF) != hi) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public synchronized void extractSkyLightsToScratch(byte[] outSkyLights) {
+        if (this.skyLightUniform == -1) {
+            Arrays.fill(outSkyLights, (byte) 0);
+            return;
+        }
+        if (this.skyLightUniform >= 0) {
+            Arrays.fill(outSkyLights, (byte) (this.skyLightUniform & 0xF));
+            return;
+        }
+        byte[] sl = this.skyLights;
+        if (sl == null) {
+            Arrays.fill(outSkyLights, (byte) 0);
+            return;
+        }
+        for (int i = 0; i < VOLUME; i += 2) {
+            int b = sl[i >>> 1] & 0xFF;
+            outSkyLights[i] = (byte) (b & 0xF);
+            outSkyLights[i + 1] = (byte) ((b >>> 4) & 0xF);
+        }
+    }
+
+    public synchronized void extractSkyLightBoundarySlice(int face, byte[] outPlane256) {
+        if (this.skyLightUniform == -1) {
+            Arrays.fill(outPlane256, (byte) 0);
+            return;
+        }
+        if (this.skyLightUniform >= 0) {
+            Arrays.fill(outPlane256, (byte) (this.skyLightUniform & 0xF));
+            return;
+        }
+        byte[] sl = this.skyLights;
+        if (sl == null) {
+            Arrays.fill(outPlane256, (byte) 0);
+            return;
+        }
+        int fixed = (face == 0 || face == 2 || face == 4) ? 0 : 15;
+        for (int v = 0; v < SIZE; v++) {
+            int rowBase = v * SIZE;
+            for (int u = 0; u < SIZE; u++) {
+                int x = switch (face) {
+                    case 0, 1 -> fixed;
+                    default -> u;
+                };
+                int y = switch (face) {
+                    case 2, 3 -> fixed;
+                    default -> v;
+                };
+                int z = switch (face) {
+                    case 0, 1 -> u;
+                    case 2, 3 -> v;
+                    default -> fixed;
+                };
+                int idx = index(x, y, z);
+                int b = sl[idx >>> 1] & 0xFF;
+                outPlane256[rowBase + u] = (byte) ((idx & 1) == 0 ? (b & 0xF) : ((b >>> 4) & 0xF));
+            }
+        }
+    }
+
     public synchronized void extractBoundarySlice(int face, int[] outPlane256) {
         int[] stagedColors = denseStaging != null ? denseStaging.colors : null;
         long rootAddr = 0L;
@@ -1110,6 +1297,8 @@ public final class LodSection implements AutoCloseable {
         curveModelQuads = null;
         curveQuadsBySource = null;
         blockLights = null;
+        skyLightUniform = -1;
+        skyLights = null;
         nonEmptyCount = 0;
         dirtyMesh = true;
         dirtyDisk = true;
@@ -1120,6 +1309,8 @@ public final class LodSection implements AutoCloseable {
         closed = true;
         denseStaging = null;
         blockLights = null;
+        skyLightUniform = -1;
+        skyLights = null;
         releaseAllNativeLocked();
         nonEmptyCount = 0;
         hasSubBoxes = false;
