@@ -383,6 +383,13 @@ public final class SeedgenManager {
                             evictAlt, altThreshold, fcx, fcz, fRad
                     );
                     queue.forgetAll(evicted);
+                    var horizonEvicted = pyramid.evictBeyondRenderDistance(px, pz, radius);
+                    if (!horizonEvicted.isEmpty()) {
+                        queue.forgetAll(horizonEvicted);
+                    }
+                    if (evictQt != null) {
+                        evictQt.pruneBeyondDistance((px + 0.5) * 16.0, (pz + 0.5) * 16.0, radius * 16.0f);
+                    }
                 });
             }
         }

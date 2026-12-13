@@ -6,7 +6,7 @@
 
 ---
 
-## [x] Шаг 1. Батчинг записи TOC в `.sreg` и мягкое вытеснение кэшей
+## [x] (82820f6) Шаг 1. Батчинг записи TOC в `.sreg` и мягкое вытеснение кэшей
 **Цель:** убрать лишний дисковый I/O и периодические микрофризы от полного сброса кэшей.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/lod/LodRegionStorage.java`, `src/main/java/dev/seedgenlod/lod/LodRegionFile.java`:
@@ -15,7 +15,7 @@
     - Заменить резкое `.clear()` переполненных кэшей (`chunkHeightCache`, `providerChunkCache`, `surfaceCache`, `detailUpgradeCompleted`, `undergroundCavesCompleted`) на порционное FIFO/LRU-вытеснение (удалять старейшую долю, например ~25–30%, без обнуления горячего кэша целиком).
 - **Проверка:** `./gradlew test --console=plain` (включая `LodPyramidAndQueueTest` и `WorldgenVerificationTest`).
 
-## [ ] Шаг 2. Исправление очередей и выселения при дальних перелётах (>500 чанков)
+## [x] Шаг 2. Исправление очередей и выселения при дальних перелётах (>500 чанков)
 **Цель:** устранить остановку генерации и накопление мёртвых секций при быстром перелёте на любые дистанции.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/worldgen/scheduling/SpiralChunkQueue.java`:

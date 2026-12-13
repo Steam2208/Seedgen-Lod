@@ -1565,4 +1565,54 @@ final class LodPyramidAndQueueTest {
         assertEquals(false, cache.containsKey(0L), "Oldest keys must be evicted first");
     }
 
+    @Test
+    void farTravel600ChunksPrunesQueuesAndEvictsBeyondHorizon() {
+        // 1) Smooth flight at 5 chunks/step (< 16 teleport threshold) across 600+ chunks must prune old tasks and keep generating
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 512);
+        long[] polled = new long[16];
+        queue.pollBatch(polled, 16);
+
+        for (int cx = 5; cx <= 650; cx += 5) {
+            queue.recenterIfMoved(cx, 0, 512);
+        }
+        int afterTravelPolled = queue.pollBatch(polled, 16);
+        assertEquals(true, afterTravelPolled > 0,
+                "SpiralChunkQueue must keep producing fresh tasks after travelling 650 chunks");
+        int firstLevel = LodWorldPyramid.unpackLevel(polled[0]);
+        int firstScale = 1 << firstLevel;
+        int firstCenterX = LodWorldPyramid.unpackSx(polled[0]) * firstScale + (firstScale >> 1);
+        assertEquals(true, Math.abs(firstCenterX - 650) <= 256,
+                "Front of queue after travelling to X=650 must target nearby chunks, not stale X=0 tasks");
+
+        // 2) Horizon eviction removes clean LOD0..LOD7 columns left behind > maxRenderChunks + margin, keeping near-player LOD7
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            LodSection farOldLod7 = pyramid.getOrCreateSection(7, -2, 0, 0);
+            farOldLod7.set(2, 2, 2, 0xFF447744, 0L);
+            farOldLod7.clearDirtyDisk();
+            farOldLod7.clearDirtyMesh();
+
+            LodSection nearNewLod7 = pyramid.getOrCreateSection(7, 5, 0, 0);
+            nearNewLod7.set(2, 2, 2, 0xFF447744, 0L);
+            nearNewLod7.clearDirtyDisk();
+            nearNewLod7.clearDirtyMesh();
+
+            var evicted = pyramid.evictBeyondRenderDistance(650, 0, 512);
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(7, -2, 0, 0)),
+                    "LOD7 far behind (>512 chunks from player at 650) must be evicted");
+            assertNull(pyramid.getSection(7, -2, 0, 0));
+            assertNotNull(pyramid.getSection(7, 5, 0, 0),
+                    "LOD7 covering current horizon near X=650 must stay resident");
+        }
+
+        // 3) LodQuadTree prunes old LOD7 subtrees beyond render distance
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        qt.setColumnGpuReady(7, -5, 0, true);
+        qt.setColumnGpuReady(7, 5, 0, true);
+        int pruned = qt.pruneBeyondDistance(650 * 16.0, 0.0, 512 * 16.0f);
+        assertEquals(true, pruned >= 1, "Far-behind LOD7 subtree must be pruned from QuadTree");
+        assertNull(qt.getNode(7, -5, 0));
+        assertNotNull(qt.getNode(7, 5, 0));
+    }
+
 }

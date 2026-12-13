@@ -779,4 +779,49 @@ public final class LodQuadTree {
         demandScratch.clear();
         latestDemandKeys = new long[0];
     }
+
+    /**
+     * Prunes distant LOD7 root subtrees that lie far beyond {@code maxLodDistBlocks},
+     * bounding quadtree memory during long-distance travel.
+     */
+    public synchronized int pruneBeyondDistance(double camX, double camZ, float maxLodDistBlocks) {
+        if (levels[MAX_LEVEL].isEmpty()) {
+            return 0;
+        }
+        float rootSize = 16.0f * (1 << MAX_LEVEL);
+        float pruneThreshold = maxLodDistBlocks + rootSize * 1.5f;
+        List<ColumnNode> toRemove = null;
+        for (ColumnNode root : levels[MAX_LEVEL].values()) {
+            if (computeNodeDistXZ(camX, camZ, MAX_LEVEL, root.sx, root.sz) > pruneThreshold) {
+                if (toRemove == null) {
+                    toRemove = new ArrayList<>();
+                }
+                toRemove.add(root);
+            }
+        }
+        if (toRemove == null) {
+            return 0;
+        }
+        int removedCount = 0;
+        for (ColumnNode root : toRemove) {
+            removedCount += removeSubtreeNodes(root);
+        }
+        return removedCount;
+    }
+
+    private int removeSubtreeNodes(ColumnNode node) {
+        int removed = 0;
+        if (node.children != null) {
+            for (ColumnNode child : node.children) {
+                if (child != null) {
+                    removed += removeSubtreeNodes(child);
+                }
+            }
+            node.children = null;
+        }
+        node.parent = null;
+        levels[node.level].remove(node.colKey);
+        gpuReadyColumns.remove(node.colKey);
+        return removed + 1;
+    }
 }

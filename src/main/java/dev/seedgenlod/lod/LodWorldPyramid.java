@@ -994,6 +994,86 @@ public final class LodWorldPyramid implements AutoCloseable {
         return evictedColumns;
     }
 
+    /**
+     * Evicts any clean (flushed to disk) columns across ALL LOD levels (LOD0..LOD7) whose closest chunk
+     * edge lies strictly beyond {@code maxRenderChunks + max(16, scale)}. Prevents unbounded RAM/VRAM
+     * and {@code SpiralChunkQueue.knownTasks} growth during 500+ chunk journeys.
+     */
+    public it.unimi.dsi.fastutil.longs.LongOpenHashSet evictBeyondRenderDistance(
+            int playerChunkX,
+            int playerChunkZ,
+            int maxRenderChunks
+    ) {
+        lifecycleLock.readLock().lock();
+        try {
+            if (closed || maxRenderChunks <= 0) {
+                return new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+            }
+            it.unimi.dsi.fastutil.longs.LongOpenHashSet evictedColumns = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+            Map<Long, List<LodSection>> candidateCols = new HashMap<>();
+            it.unimi.dsi.fastutil.longs.LongOpenHashSet blockedCols = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+
+            for (LodSection sec : sections.values()) {
+                long colKey = packKey(sec.lodLevel, sec.sx, 0, sec.sz);
+                if (blockedCols.contains(colKey)) {
+                    continue;
+                }
+                int scale = 1 << sec.lodLevel;
+                int minChX = sec.sx * scale;
+                int maxChX = minChX + scale - 1;
+                int minChZ = sec.sz * scale;
+                int maxChZ = minChZ + scale - 1;
+                int dx = (playerChunkX < minChX) ? (minChX - playerChunkX) : ((playerChunkX > maxChX) ? (playerChunkX - maxChX) : 0);
+                int dz = (playerChunkZ < minChZ) ? (minChZ - playerChunkZ) : ((playerChunkZ > maxChZ) ? (playerChunkZ - maxChZ) : 0);
+                int dist = Math.max(dx, dz);
+                int evictThreshold = maxRenderChunks + Math.max(24, scale);
+                if (dist <= evictThreshold || sec.isDirtyDisk()) {
+                    blockedCols.add(colKey);
+                    candidateCols.remove(colKey);
+                    continue;
+                }
+                candidateCols.computeIfAbsent(colKey, k -> new ArrayList<>(8)).add(sec);
+            }
+
+            for (Map.Entry<Long, List<LodSection>> entry : candidateCols.entrySet()) {
+                long colKey = entry.getKey();
+                if (blockedCols.contains(colKey)) {
+                    continue;
+                }
+                List<LodSection> colSections = entry.getValue();
+                boolean anyDirtyDisk = false;
+                for (LodSection sec : colSections) {
+                    if (sec.isDirtyDisk()) {
+                        anyDirtyDisk = true;
+                        break;
+                    }
+                }
+                if (anyDirtyDisk) {
+                    continue;
+                }
+                colPendingMeshKeys.remove(colKey);
+                colSyBounds.remove(colKey);
+                for (LodSection sec : colSections) {
+                    long secKey = packKey(sec.lodLevel, sec.sx, sec.sy, sec.sz);
+                    dirtyMeshKeys.remove(secKey);
+                    if (sections.remove(secKey, sec)) {
+                        sec.close();
+                        pendingGpuEvictions.add(secKey);
+                    }
+                }
+                evictedColumns.add(colKey);
+                if (unpackLevel(colKey) == 0) {
+                    long chunkKey = ChunkPos.asLong(unpackSx(colKey), unpackSz(colKey));
+                    ingestor.onChunkEvicted(chunkKey);
+                    authoredChunks.remove(chunkKey);
+                }
+            }
+            return evictedColumns;
+        } finally {
+            lifecycleLock.readLock().unlock();
+        }
+    }
+
     @Nullable
     public int[] sampleColumnSurfaceYRange(int level, int sx, int sz) {
         Long bounds = colSyBounds.get(packKey(level, sx, 0, sz));

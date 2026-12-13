@@ -60,6 +60,10 @@ public final class LodMeshWorker {
     }
 
     public void scheduleDirtySections(@Nullable java.util.function.LongConsumer onColumnTouched) {
+        if (readyMeshes.size() >= MAX_PENDING_UPLOADS) {
+            readyMeshes.removeIf(m -> pyramid.getSection(
+                    LodWorldPyramid.packKey(m.lodLevel(), m.sx(), m.sy(), m.sz())) == null);
+        }
         if (readyMeshes.size() >= MAX_PENDING_UPLOADS || inFlight.get() >= 64) {
             return;
         }
@@ -154,8 +158,12 @@ public final class LodMeshWorker {
             if (mesh == null) {
                 break;
             }
-            arena.uploadSectionMesh(mesh);
             long secKey = LodWorldPyramid.packKey(mesh.lodLevel(), mesh.sx(), mesh.sy(), mesh.sz());
+            if (pyramid.getSection(secKey) == null) {
+                pyramid.markSectionMeshCompleted(secKey);
+                continue;
+            }
+            arena.uploadSectionMesh(mesh);
             pyramid.markSectionMeshCompleted(secKey);
             if (onColumnTouched != null) {
                 onColumnTouched.accept(LodWorldPyramid.packKey(mesh.lodLevel(), mesh.sx(), 0, mesh.sz()));

@@ -103,9 +103,7 @@ public final class SpiralChunkQueue {
         if (moveDist >= 4) {
             this.centerChunkX = newCenterX;
             this.centerChunkZ = newCenterZ;
-            if (moveDist >= 16) {
-                pruneOutOfRangeFinePending(clampedRadius);
-            }
+            pruneOutOfRangeFinePending(clampedRadius);
             for (int r = 0; r < RINGS; r++) {
                 int recenterThreshold = (r <= 1) ? 8 : ((r <= 3) ? 16 : 32);
                 int drift = Math.max(Math.abs(newCenterX - ringOriginChunkX[r]), Math.abs(newCenterZ - ringOriginChunkZ[r]));
@@ -277,11 +275,14 @@ public final class SpiralChunkQueue {
     }
 
     private void pruneOutOfRangeFinePending(int clampedRadius) {
-        pruneOutOfRangeInQueue(pending, clampedRadius);
-        pruneOutOfRangeInQueue(backPending, clampedRadius);
+        pruneOutOfRangeInQueue(pending, clampedRadius, null);
+        pruneOutOfRangeInQueue(backPending, clampedRadius, null);
+        pruneOutOfRangeInQueue(coarsePending, clampedRadius, null);
+        pruneOutOfRangeInQueue(diskPreloadPending, clampedRadius, diskPreloadQueuedSet);
+        pruneOutOfRangeInQueue(demandPending, clampedRadius, demandQueuedSet);
     }
 
-    private void pruneOutOfRangeInQueue(Deque<Long> q, int clampedRadius) {
+    private void pruneOutOfRangeInQueue(Deque<Long> q, int clampedRadius, @javax.annotation.Nullable LongOpenHashSet auxSet) {
         if (q.isEmpty()) {
             return;
         }
@@ -289,9 +290,6 @@ public final class SpiralChunkQueue {
         while (it.hasNext()) {
             long taskKey = it.next();
             int level = LodWorldPyramid.unpackLevel(taskKey);
-            if (level > 2) {
-                continue;
-            }
             int scale = 1 << level;
             int sx = LodWorldPyramid.unpackSx(taskKey);
             int sz = LodWorldPyramid.unpackSz(taskKey);
@@ -299,8 +297,12 @@ public final class SpiralChunkQueue {
             int chZ = sz * scale + (scale >> 1);
             int dist = Math.max(Math.abs(chX - centerChunkX), Math.abs(chZ - centerChunkZ));
             int maxC = Math.min(clampedRadius, RING_MAX_CHUNKS[level]);
-            if (dist > maxC) {
+            int tolerance = Math.max(8, scale);
+            if (dist > maxC + tolerance) {
                 it.remove();
+                if (auxSet != null) {
+                    auxSet.remove(taskKey);
+                }
                 knownTasks.remove(taskKey);
             }
         }
