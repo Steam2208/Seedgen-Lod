@@ -294,7 +294,7 @@ public final class LodSection implements AutoCloseable {
             for (int y = SIZE - 1; y >= 0; y--) {
                 int c = cols[(y << 8) | base];
                 int tag = (c >>> 24) & 0xFF;
-                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER) {
+                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER && tag != TAG_FOLIAGE_OPAQUE) {
                     return y;
                 }
             }
@@ -319,7 +319,7 @@ public final class LodSection implements AutoCloseable {
             if (isUniformInline(ref)) {
                 int c = decodeUniformInlineColor(ref);
                 int tag = (c >>> 24) & 0xFF;
-                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER) {
+                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER && tag != TAG_FOLIAGE_OPAQUE) {
                     return (by << 2) | 3;
                 }
                 continue;
@@ -327,7 +327,7 @@ public final class LodSection implements AutoCloseable {
             for (int lby = 3; lby >= 0; lby--) {
                 int c = pool.readVoxelColor(ref, (lby << 4) | (lbz << 2) | lbx);
                 int tag = (c >>> 24) & 0xFF;
-                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER) {
+                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER && tag != TAG_FOLIAGE_OPAQUE) {
                     return (by << 2) | lby;
                 }
             }

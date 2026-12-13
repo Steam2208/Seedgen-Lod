@@ -1204,7 +1204,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                             break;
                         }
                         int tag = (c >>> 24) & 0xFF;
-                        if (tag != LodSection.TAG_CROSS && tag != LodSection.TAG_WATER) {
+                        if (tag != LodSection.TAG_CROSS && tag != LodSection.TAG_WATER && tag != LodSection.TAG_FOLIAGE_OPAQUE) {
                             out256[colIdx] = (baseVoxelY + ly + 1) * (float) sY;
                             remaining--;
                             break;
