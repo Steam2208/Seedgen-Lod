@@ -71,12 +71,15 @@ import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.ticks.ProtoChunkTicks;
@@ -109,6 +112,7 @@ public final class SeedTerrainGenerator {
     private final StructureManager noOpStructureManager;
     private final int seaLevel;
     private final ConcurrentHashMap<Long, ProtoChunk> surfaceCache = new ConcurrentHashMap<>();
+    private final Queue<Long> surfaceCacheOrder = new ConcurrentLinkedQueue<>();
     private final FastLodColumnGenerator fastLodGenerator = new FastLodColumnGenerator(this);
     private static final int MAX_SURFACE_CACHE = 384;
     private static final AtomicInteger LOGGED_FEATURE_ERRORS = new AtomicInteger(0);
@@ -390,10 +394,6 @@ public final class SeedTerrainGenerator {
         Map<Long, List<RegionWorldGenLevel.OverhangBlock>> overhangs = placeDecorationSteps(
                 grid3x3, pos.x, pos.z, biomeManager, CARVED_DECORATION_STEPS);
         centerCopy.setPersistedStatus(ChunkStatus.FEATURES);
-
-        if (surfaceCache.size() > MAX_SURFACE_CACHE) {
-            surfaceCache.clear();
-        }
         return new GeneratedChunkResult(centerCopy, overhangs);
     }
 
@@ -415,10 +415,6 @@ public final class SeedTerrainGenerator {
         BiomeManager biomeManager = new BiomeManager(centerCopy, obfuscatedSeed);
         Map<Long, List<RegionWorldGenLevel.OverhangBlock>> overhangs = placeSurfaceFeatures(grid3x3, pos.x, pos.z, biomeManager);
         centerCopy.setPersistedStatus(ChunkStatus.FEATURES);
-
-        if (surfaceCache.size() > MAX_SURFACE_CACHE) {
-            surfaceCache.clear();
-        }
         return new GeneratedChunkResult(centerCopy, overhangs);
     }
 
@@ -456,6 +452,9 @@ public final class SeedTerrainGenerator {
                 Heightmap.Types.MOTION_BLOCKING_NO_LEAVES
         ));
         ProtoChunk existing = surfaceCache.putIfAbsent(key, chunk);
+        if (existing == null) {
+            NoiseGraphCompiler.recordAndTrimMap(surfaceCache, surfaceCacheOrder, key, MAX_SURFACE_CACHE);
+        }
         return existing != null ? existing : chunk;
     }
 

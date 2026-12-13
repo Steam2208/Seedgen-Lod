@@ -121,6 +121,14 @@ public final class LodRegionStorage implements AutoCloseable {
     }
 
     public void deleteColumn(int lodLevel, int sx, int sz) {
+        deleteColumn(lodLevel, sx, sz, false);
+    }
+
+    public void deleteColumnDeferred(int lodLevel, int sx, int sz) {
+        deleteColumn(lodLevel, sx, sz, true);
+    }
+
+    private void deleteColumn(int lodLevel, int sx, int sz, boolean deferTocFlush) {
         LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, false);
         if (region == null) {
             return;
@@ -135,6 +143,10 @@ public final class LodRegionStorage implements AutoCloseable {
                 region.liveBytes = Math.max(0L, region.liveBytes - removed.compressedLen);
                 region.deadBytes += removed.compressedLen;
             }
+            if (deferTocFlush) {
+                region.tocDirty = true;
+                return;
+            }
             try {
                 region.flushTocAndHeader();
                 maybeCompactRegionLocked(region);
@@ -145,6 +157,14 @@ public final class LodRegionStorage implements AutoCloseable {
     }
 
     public void saveColumn(int lodLevel, int sx, int sz, List<LodSection> sections) {
+        saveColumn(lodLevel, sx, sz, sections, false);
+    }
+
+    public void saveColumnDeferred(int lodLevel, int sx, int sz, List<LodSection> sections) {
+        saveColumn(lodLevel, sx, sz, sections, true);
+    }
+
+    private void saveColumn(int lodLevel, int sx, int sz, List<LodSection> sections, boolean deferTocFlush) {
         byte origin = LodSection.ORIGIN_SEEDGEN;
         long rev = 0L;
         for (LodSection sec : sections) {
@@ -157,10 +177,22 @@ public final class LodRegionStorage implements AutoCloseable {
                 }
             }
         }
-        saveColumn(lodLevel, sx, sz, sections, origin, rev);
+        saveColumn(lodLevel, sx, sz, sections, origin, rev, deferTocFlush);
     }
 
     public void saveColumn(int lodLevel, int sx, int sz, List<LodSection> sections, byte originFlags, long revision) {
+        saveColumn(lodLevel, sx, sz, sections, originFlags, revision, false);
+    }
+
+    public void saveColumn(
+            int lodLevel,
+            int sx,
+            int sz,
+            List<LodSection> sections,
+            byte originFlags,
+            long revision,
+            boolean deferTocFlush
+    ) {
         LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, true);
         if (region == null) {
             return;
@@ -176,8 +208,12 @@ public final class LodRegionStorage implements AutoCloseable {
                     }
                     region.toc.put(colKey, new LodRegionFile.TocEntry(
                             colKey, -1L, 0, 0, 0, revision, originFlags, (byte) LodRegionFile.ENTRY_FLAG_EMPTY));
-                    region.flushTocAndHeader();
-                    maybeCompactRegionLocked(region);
+                    if (deferTocFlush) {
+                        region.tocDirty = true;
+                    } else {
+                        region.flushTocAndHeader();
+                        maybeCompactRegionLocked(region);
+                    }
                 }
                 return;
             }
@@ -205,8 +241,12 @@ public final class LodRegionStorage implements AutoCloseable {
                 }
                 region.liveBytes += compressed.length;
                 region.dataEnd = writeOffset + compressed.length;
-                region.flushTocAndHeader();
-                maybeCompactRegionLocked(region);
+                if (deferTocFlush) {
+                    region.tocDirty = true;
+                } else {
+                    region.flushTocAndHeader();
+                    maybeCompactRegionLocked(region);
+                }
             }
         } catch (IOException e) {
             SeedgenLodMod.LOGGER.debug("Failed to save LOD column ({}, {}, {}) to region container", lodLevel, sx, sz, e);
@@ -287,10 +327,26 @@ public final class LodRegionStorage implements AutoCloseable {
         return compactionCount;
     }
 
+    public void flushPendingTocs() {
+        List<LodRegionFile> snapshot;
+        synchronized (regionsLock) {
+            if (openRegions.isEmpty()) {
+                return;
+            }
+            snapshot = new java.util.ArrayList<>(openRegions.values());
+        }
+        for (LodRegionFile region : snapshot) {
+            synchronized (region) {
+                flushIfDirtyLocked(region);
+            }
+        }
+    }
+
     public void flushAll() {
         synchronized (regionsLock) {
             for (LodRegionFile region : openRegions.values()) {
                 synchronized (region) {
+                    flushIfDirtyLocked(region);
                     try {
                         if (region.channel != null && region.channel.isOpen()) {
                             region.channel.force(false);
@@ -312,10 +368,25 @@ public final class LodRegionStorage implements AutoCloseable {
     private void closeOpenRegionsLocked() {
         for (LodRegionFile region : openRegions.values()) {
             synchronized (region) {
+                flushIfDirtyLocked(region);
                 region.closeQuietly();
             }
         }
         openRegions.clear();
+    }
+
+    private void flushIfDirtyLocked(LodRegionFile region) {
+        if (!region.tocDirty) {
+            return;
+        }
+        try {
+            if (region.channel != null && region.channel.isOpen()) {
+                region.flushTocAndHeader();
+                maybeCompactRegionLocked(region);
+            }
+        } catch (IOException e) {
+            SeedgenLodMod.LOGGER.debug("Failed to flush pending TOC for region {}", region.path, e);
+        }
     }
 
     @Nullable
@@ -329,6 +400,7 @@ public final class LodRegionStorage implements AutoCloseable {
                 }
                 openRegions.remove(rKey);
                 synchronized (cached) {
+                    flushIfDirtyLocked(cached);
                     cached.closeQuietly();
                 }
             }
@@ -343,6 +415,7 @@ public final class LodRegionStorage implements AutoCloseable {
                 Map.Entry<Long, LodRegionFile> eldest = it.next();
                 it.remove();
                 synchronized (eldest.getValue()) {
+                    flushIfDirtyLocked(eldest.getValue());
                     eldest.getValue().closeQuietly();
                 }
             }

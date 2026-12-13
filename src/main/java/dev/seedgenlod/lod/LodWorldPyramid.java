@@ -1267,11 +1267,12 @@ public final class LodWorldPyramid implements AutoCloseable {
                 }
             }
             if (colSections.isEmpty()) {
-                regionStorage.deleteColumn(level, sx, sz);
+                regionStorage.deleteColumnDeferred(level, sx, sz);
             } else {
-                regionStorage.saveColumn(level, sx, sz, colSections);
+                regionStorage.saveColumnDeferred(level, sx, sz, colSections);
             }
         }
+        regionStorage.flushPendingTocs();
     }
 
     public boolean hasAnyNonEmptySection(int level, int sx, int sz) {

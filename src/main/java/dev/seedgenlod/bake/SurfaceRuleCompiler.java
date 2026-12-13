@@ -30,7 +30,9 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
+import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Function;
 
 /**
@@ -55,6 +57,7 @@ final class SurfaceRuleCompiler {
     private final BlockPalette palette;
     private final int seaLevel;
     private final ConcurrentHashMap<Long, int[]> chunkHeightCache = new ConcurrentHashMap<>();
+    private final Queue<Long> chunkHeightOrder = new ConcurrentLinkedQueue<>();
 
     SurfaceRuleCompiler(
             NoiseBasedChunkGenerator generator,
@@ -153,10 +156,9 @@ final class SurfaceRuleCompiler {
     }
 
     private void cacheHeights(long key, int[] surfaceYs) {
-        if (chunkHeightCache.size() > MAX_CACHED_CHUNKS) {
-            chunkHeightCache.clear();
+        if (chunkHeightCache.putIfAbsent(key, surfaceYs) == null) {
+            NoiseGraphCompiler.recordAndTrimMap(chunkHeightCache, chunkHeightOrder, key, MAX_CACHED_CHUNKS);
         }
-        chunkHeightCache.putIfAbsent(key, surfaceYs);
     }
 
     private void extractChunkHeights(NoiseChunk noiseChunk, int chunkX, int chunkZ, int[] outHeights) {

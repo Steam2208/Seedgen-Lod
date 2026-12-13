@@ -1517,4 +1517,52 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void deferredRegionBatchAndPartialCacheEviction(@TempDir Path tempDir) {
+        // 1) Deferred TOC batching: save multiple columns in same region, verify readable before & after flushPendingTocs() + reopen
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodSection s0 = new LodSection(0, 0, 4, 0);
+             LodSection s1 = new LodSection(0, 1, 4, 0);
+             LodSection s2 = new LodSection(0, 2, 4, 0)) {
+            s0.set(1, 1, 1, 0xFF55AA44, 10L);
+            s1.set(2, 2, 2, 0xFF66BB55, 20L);
+            s2.set(3, 3, 3, 0xFF77CC66, 30L);
+
+            storage.saveColumnDeferred(0, 0, 0, List.of(s0));
+            storage.saveColumnDeferred(0, 1, 0, List.of(s1));
+            storage.saveColumnDeferred(0, 2, 0, List.of(s2));
+            storage.deleteColumnDeferred(0, 1, 0);
+
+            // Same storage reads in-memory TOC before flushPendingTocs()
+            assertNotNull(storage.loadColumn(0, 0, 0));
+            assertEquals(false, storage.hasColumn(0, 1, 0));
+            assertNotNull(storage.loadColumn(0, 2, 0));
+
+            storage.flushPendingTocs();
+        }
+
+        try (LodRegionStorage reopened = new LodRegionStorage(tempDir)) {
+            List<LodSection> r0 = reopened.loadColumn(0, 0, 0);
+            List<LodSection> r2 = reopened.loadColumn(0, 2, 0);
+            assertNotNull(r0);
+            assertNotNull(r2);
+            assertEquals(false, reopened.hasColumn(0, 1, 0));
+            assertEquals(0xFF55AA44, r0.get(0).get(1, 1, 1));
+            assertEquals(0xFF77CC66, r2.get(0).get(3, 3, 3));
+        }
+
+        // 2) Partial FIFO cache eviction trims only oldest ~25% rather than wiping entire cache
+        java.util.concurrent.ConcurrentHashMap<Long, Integer> cache = new java.util.concurrent.ConcurrentHashMap<>();
+        java.util.Queue<Long> order = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        for (long k = 0; k < 21; k++) {
+            if (cache.putIfAbsent(k, (int) k) == null) {
+                NoiseGraphCompiler.recordAndTrimMap(cache, order, k, 16);
+            }
+        }
+        assertEquals(true, cache.size() >= 12 && cache.size() <= 16,
+                "Partial eviction must retain ~75% of recent hot entries instead of clearing to 0");
+        assertEquals(true, cache.containsKey(20L), "Most recent key must stay hot in cache");
+        assertEquals(false, cache.containsKey(0L), "Oldest keys must be evicted first");
+    }
+
 }

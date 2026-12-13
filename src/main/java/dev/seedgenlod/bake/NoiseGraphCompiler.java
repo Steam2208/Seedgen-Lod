@@ -35,7 +35,10 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Stage 1 Dynamic Noise Compiler:
@@ -47,6 +50,43 @@ public final class NoiseGraphCompiler {
     public static final int SURFACE_SHELL_DEPTH = 16;
 
     private NoiseGraphCompiler() {
+    }
+
+    /**
+     * Tracks insertion order and trims the oldest 25% of entries once {@code maxSize} is exceeded,
+     * preventing sudden cache-wide cold stalls caused by full {@code clear()} calls.
+     */
+    public static <V> void recordAndTrimMap(Map<Long, V> map, Queue<Long> fifoOrder, long key, int maxSize) {
+        fifoOrder.offer(key);
+        int curSize = map.size();
+        if (curSize <= maxSize) {
+            return;
+        }
+        int toRemove = Math.max(1, maxSize >>> 2);
+        for (int i = 0; i < toRemove && map.size() > maxSize - toRemove; i++) {
+            Long oldest = fifoOrder.poll();
+            if (oldest == null) {
+                break;
+            }
+            map.remove(oldest);
+        }
+    }
+
+    public static void recordAndTrimSet(Set<Long> set, Queue<Long> fifoOrder, long key, int maxSize) {
+        if (set.add(key)) {
+            fifoOrder.offer(key);
+        }
+        if (set.size() <= maxSize) {
+            return;
+        }
+        int toRemove = Math.max(1, maxSize >>> 2);
+        for (int i = 0; i < toRemove && set.size() > maxSize - toRemove; i++) {
+            Long oldest = fifoOrder.poll();
+            if (oldest == null) {
+                break;
+            }
+            set.remove(oldest);
+        }
     }
 
     public static CompiledTerrainEvaluator compile(
@@ -261,6 +301,8 @@ public final class NoiseGraphCompiler {
         private final KarstCavesSampler karstSampler;
         @Nullable
         private final ConcurrentHashMap<Long, ChunkSurfaceSample> providerChunkCache;
+        @Nullable
+        private final Queue<Long> providerChunkOrder;
         private final ThreadLocal<BlockPos.MutableBlockPos> snowPos = ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
 
         private record ChunkSurfaceSample(int[] heights256, int[] topIds256, int[] subIds256, int[] biomeIds256) {
@@ -311,6 +353,7 @@ public final class NoiseGraphCompiler {
             this.terrainProvider = terrainProvider;
             this.karstSampler = karstSampler;
             this.providerChunkCache = terrainProvider != null ? new ConcurrentHashMap<>(512) : null;
+            this.providerChunkOrder = terrainProvider != null ? new ConcurrentLinkedQueue<>() : null;
         }
 
         @Nullable
@@ -418,9 +461,6 @@ public final class NoiseGraphCompiler {
             if (cached != null) {
                 return cached;
             }
-            if (providerChunkCache.size() > 16384) {
-                providerChunkCache.clear();
-            }
             int[] h = new int[256];
             int[] t = new int[256];
             int[] s = new int[256];
@@ -428,6 +468,9 @@ public final class NoiseGraphCompiler {
             terrainProvider.sampleGrid(chunkX << 4, chunkZ << 4, 16, 1, h, t, s, b);
             ChunkSurfaceSample built = new ChunkSurfaceSample(h, t, s, b);
             ChunkSurfaceSample existing = providerChunkCache.putIfAbsent(key, built);
+            if (existing == null && providerChunkOrder != null) {
+                recordAndTrimMap(providerChunkCache, providerChunkOrder, key, 16384);
+            }
             return existing != null ? existing : built;
         }
 

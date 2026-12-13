@@ -60,10 +60,13 @@ public final class SeedgenManager {
     private final AtomicInteger loggedTaskErrors = new AtomicInteger(0);
     private final java.util.concurrent.ConcurrentHashMap<Long, Integer> taskFailures = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<Long> upgradedUndergroundQueued = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Queue<Long> upgradedUndergroundOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.Set<Long> undergroundCavesCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Queue<Long> undergroundCavesOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.concurrent.ConcurrentLinkedQueue<Long> detailUpgradeQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.Set<Long> detailUpgradeQueuedSet = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Set<Long> detailUpgradeCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Queue<Long> detailUpgradeOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private volatile boolean undergroundMode = false;
     private volatile double avgChunkGenMs = 0.0;
 
@@ -413,10 +416,7 @@ public final class SeedgenManager {
                                     coarseBudget = 0;
                                     break;
                                 }
-                                if (upgradedUndergroundQueued.size() > 16384) {
-                                    upgradedUndergroundQueued.clear();
-                                }
-                                upgradedUndergroundQueued.add(lk);
+                                NoiseGraphCompiler.recordAndTrimSet(upgradedUndergroundQueued, upgradedUndergroundOrder, lk, 16384);
                                 coarseBudget--;
                             }
                         }
@@ -445,10 +445,7 @@ public final class SeedgenManager {
                             if (!queue.enqueueUndergroundPriority(lk)) {
                                 return;
                             }
-                            if (upgradedUndergroundQueued.size() > 16384) {
-                                upgradedUndergroundQueued.clear();
-                            }
-                            upgradedUndergroundQueued.add(lk);
+                            NoiseGraphCompiler.recordAndTrimSet(upgradedUndergroundQueued, upgradedUndergroundOrder, lk, 16384);
                             lod0Budget--;
                         }
                     }
@@ -494,10 +491,13 @@ public final class SeedgenManager {
         inFlightTasks.clear();
         missingHealingQueue.clear();
         upgradedUndergroundQueued.clear();
+        upgradedUndergroundOrder.clear();
         undergroundCavesCompleted.clear();
+        undergroundCavesOrder.clear();
         detailUpgradeQueue.clear();
         detailUpgradeQueuedSet.clear();
         detailUpgradeCompleted.clear();
+        detailUpgradeOrder.clear();
         undergroundMode = false;
         sessionTickCounter = 0;
         healTickCounter = 0;
@@ -750,10 +750,7 @@ public final class SeedgenManager {
                 } else {
                     this.chunkConsumer.accept(result.centerChunk());
                 }
-                if (undergroundCavesCompleted.size() > 8192) {
-                    undergroundCavesCompleted.clear();
-                }
-                undergroundCavesCompleted.add(taskKey);
+                NoiseGraphCompiler.recordAndTrimSet(undergroundCavesCompleted, undergroundCavesOrder, taskKey, 8192);
             } else if (Config.USE_AUTONOMOUS_ENGINE.get() && autoEngine != null && autoCons != null) {
                 AutonomousWorldGenEngine.DetailPassMode passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
                 AutonomousWorldGenEngine.GeneratedLodColumn col;
@@ -771,19 +768,13 @@ public final class SeedgenManager {
                                 && distChunks >= Math.max(0, vanillaRenderDist - 2)
                                 && (pyramid == null || !pyramid.isChunkAuthored(sx, sz));
                     } else {
-                        if (detailUpgradeCompleted.size() > 65536) {
-                            detailUpgradeCompleted.clear();
-                        }
-                        detailUpgradeCompleted.add(taskKey);
+                        NoiseGraphCompiler.recordAndTrimSet(detailUpgradeCompleted, detailUpgradeOrder, taskKey, 65536);
                     }
                 } else {
                     col = autoEngine.generateCoarseColumn(lodLevel, sx, sz);
                 }
                 if (forceUndergroundCoarse) {
-                    if (undergroundCavesCompleted.size() > 8192) {
-                        undergroundCavesCompleted.clear();
-                    }
-                    undergroundCavesCompleted.add(taskKey);
+                    NoiseGraphCompiler.recordAndTrimSet(undergroundCavesCompleted, undergroundCavesOrder, taskKey, 8192);
                 }
                 if (loggedTaskSamples.incrementAndGet() <= 5) {
                     int firstNonEmpty = col.sections().isEmpty() ? -1 : col.sections().get(0).sy();

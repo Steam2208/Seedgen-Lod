@@ -62,6 +62,7 @@ final class LodRegionFile {
     long dataEnd = HEADER_BYTES;
     long liveBytes = 0L;
     long deadBytes = 0L;
+    boolean tocDirty = false;
 
     private LodRegionFile(Path path, long contentStamp, FileChannel channel) {
         this.path = path;
@@ -118,6 +119,7 @@ final class LodRegionFile {
         dataEnd = HEADER_BYTES;
         liveBytes = 0L;
         deadBytes = 0L;
+        tocDirty = false;
         channel.truncate(HEADER_BYTES);
         writeHeaderTo(channel, 0L, 0, 0, 0, 0);
     }
@@ -183,11 +185,13 @@ final class LodRegionFile {
             toc.put(colKey, new TocEntry(colKey, offset, compLen, rawLen, crc, rev, origin, eFlags));
         }
         this.dataEnd = Math.max(this.dataEnd, tocOffset + tocCompLen);
+        this.tocDirty = false;
         return true;
     }
 
     void flushTocAndHeader() throws IOException {
         writeTocAndHeaderTo(channel, Math.max(HEADER_BYTES, dataEnd));
+        this.tocDirty = false;
     }
 
     private void writeTocAndHeaderTo(FileChannel targetCh, long tocOffset) throws IOException {
@@ -277,6 +281,7 @@ final class LodRegionFile {
             this.deadBytes = 0L;
 
             writeTocAndHeaderTo(tmpCh, this.toc.isEmpty() ? 0L : this.dataEnd);
+            this.tocDirty = false;
             tmpCh.force(false);
         }
 
