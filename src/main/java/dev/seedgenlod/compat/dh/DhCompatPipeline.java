@@ -194,6 +194,21 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             float lodHorizon,
             @Nullable TerrainSunShadowClipmap sunShadowClipmap
     ) {
+        renderShadowPass(
+                arena, expandedArena, shadowProj, shadowModelView,
+                camPos, lodHorizon, sunShadowClipmap, null);
+    }
+
+    public void renderShadowPass(
+            LodGpuArena arena,
+            ExpandedQuadArena expandedArena,
+            Matrix4fc shadowProj,
+            Matrix4fc shadowModelView,
+            Vec3 camPos,
+            float lodHorizon,
+            @Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @Nullable VanillaChunkCoverage vanillaCoverage
+    ) {
         if (!ensureReady(expandedArena) || dhVaoOpaque == 0 || !SeedgenDhCompatBridge.hasShadowProgram()) {
             return;
         }
@@ -221,7 +236,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             dhOriginY = shOriginY;
             dhOriginZ = shOriginZ;
             frameCamPos = camPos;
-            expandDhQuads(arena, expandedArena, sunShadowClipmap, null);
+            expandDhQuads(arena, expandedArena, sunShadowClipmap, vanillaCoverage);
             SeedgenDhCompatBridge.renderShadowPassDirect(
                     shadowProj, shadowModelView, camPos,
                     shOriginX, shOriginY, shOriginZ,

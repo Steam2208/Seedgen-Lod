@@ -119,6 +119,7 @@ public final class LodRenderer {
         if (!initialized || !supported || arena == null || !frustumHiZStage.isReady()
                 || shadowProj == null || shadowModelView == null
                 || !Config.SPEC.isLoaded() || !Config.SEEDGEN_ENABLED.get()
+                || !Config.NEAR_LOD_SHADOWS.get()
                 || !SeedgenDhCompatBridge.hasShadowProgram()) {
             return;
         }
@@ -126,12 +127,42 @@ public final class LodRenderer {
         if (sectionCount <= 0) {
             return;
         }
+        Minecraft mc = Minecraft.getInstance();
+        float vanillaCutoffBlocks = 0.0f;
+        if (mc.level != null) {
+            vanillaCutoffBlocks = refreshVanillaCoverage(
+                    mc.level, Mth.floor(camPos.x) >> 4, Mth.floor(camPos.z) >> 4,
+                    mc.options.getEffectiveRenderDistance());
+        }
+        float maxShadowDist = computeShadowPassMaxDistance(shadowProj, Config.LOD_DISTANCE_CHUNKS.get() * 16.0f);
+        if (maxShadowDist <= vanillaCutoffBlocks && vanillaCutoffBlocks > 0.0f) {
+            return;
+        }
         shadowViewProjScratch.set(shadowProj).mul(shadowModelView);
         extractFrustumPlanes(shadowViewProjScratch, shadowFrustumPlanes);
-        float maxShadowDist = Math.max(384.0f, Math.min(1024.0f, Config.LOD_DISTANCE_CHUNKS.get() * 16.0f));
-        frustumHiZStage.runFrustumCullForPlanes(arena, camPos, 0.0f, maxShadowDist, sectionCount, shadowFrustumPlanes, false, 1.0f);
+        frustumHiZStage.runFrustumCullForPlanes(
+                arena, camPos, vanillaCutoffBlocks, maxShadowDist, maxShadowDist,
+                sectionCount, shadowFrustumPlanes, false, 1.0f, vanillaCoverage);
         dhCompatPipeline.renderShadowPass(
-                arena, expandedQuadArena, shadowProj, shadowModelView, camPos, maxShadowDist, shadowPipeline.getClipmap());
+                arena, expandedQuadArena, shadowProj, shadowModelView, camPos,
+                maxShadowDist, shadowPipeline.getClipmap(), vanillaCoverage);
+    }
+
+    /**
+     * Derives the active shadow-pass cutoff in blocks directly from Iris's orthographic
+     * shadow projection matrix so near-ring LOD shadows stay bounded to {@code shadowDistance}.
+     */
+    public static float computeShadowPassMaxDistance(
+            org.joml.Matrix4fc shadowProj,
+            float maxLodDistBlocks
+    ) {
+        float halfPlane = 256.0f;
+        if (Math.abs(shadowProj.m33() - 1.0f) < 1e-3f && Math.abs(shadowProj.m00()) > 1e-5f) {
+            halfPlane = 1.0f / Math.abs(shadowProj.m00());
+        }
+        // Account for sqrt(2) diagonal of the light-aligned orthographic box while bounding distant rings.
+        float bounded = Math.max(32.0f, Math.min(1024.0f, halfPlane * 1.42f));
+        return Math.min(Math.max(32.0f, maxLodDistBlocks), bounded);
     }
 
     public void onRenderLevelStage(RenderLevelStageEvent event) {
@@ -260,28 +291,7 @@ public final class LodRenderer {
         int camSkyLight = mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, camera.getBlockPosition());
         boolean undergroundCam = (camSkyLight <= 2) || (camPos.y < (groundYBelowCam - 6.0));
 
-        float vanillaCutoffBlocks = 0.0f;
-        if (vanillaDistChunks >= 2) {
-            int camChunkX = curCamChunkX;
-            int camChunkZ = curCamChunkZ;
-            long nowNs = System.nanoTime();
-            if (camChunkX != cachedVanillaChunkX || camChunkZ != cachedVanillaChunkZ
-                    || vanillaDistChunks != cachedVanillaDist
-                    || (nowNs - cachedVanillaSampleNs) >= 50_000_000L) {
-                cachedVanillaRadius = sampleVanillaCoverageAndRadius(
-                        mc.level, camChunkX, camChunkZ, vanillaDistChunks, vanillaCoverage);
-                cachedVanillaChunkX = camChunkX;
-                cachedVanillaChunkZ = camChunkZ;
-                cachedVanillaDist = vanillaDistChunks;
-                cachedVanillaSampleNs = nowNs;
-            }
-            if (cachedVanillaRadius >= 3) {
-                vanillaCutoffBlocks = Math.max(0.0f, (cachedVanillaRadius - 2.0f) * 16.0f);
-            }
-        } else {
-            vanillaCoverage.clear();
-            cachedVanillaRadius = 0;
-        }
+        float vanillaCutoffBlocks = refreshVanillaCoverage(mc.level, curCamChunkX, curCamChunkZ, vanillaDistChunks);
 
         // Extend vanilla's projection depth planes while preserving view bobbing, hurt shake, sprint FOV, and zoom
         Matrix4f vanillaProj = event.getProjectionMatrix();
@@ -536,6 +546,31 @@ public final class LodRenderer {
             supported = false;
             SeedgenLodMod.LOGGER.error("Failed to initialize Seedgen LOD GPU renderer", e);
         }
+    }
+
+    private float refreshVanillaCoverage(
+            ClientLevel level,
+            int camChunkX,
+            int camChunkZ,
+            int vanillaDistChunks
+    ) {
+        if (vanillaDistChunks < 2) {
+            vanillaCoverage.clear();
+            cachedVanillaRadius = 0;
+            return 0.0f;
+        }
+        long nowNs = System.nanoTime();
+        if (camChunkX != cachedVanillaChunkX || camChunkZ != cachedVanillaChunkZ
+                || vanillaDistChunks != cachedVanillaDist
+                || (nowNs - cachedVanillaSampleNs) >= 50_000_000L) {
+            cachedVanillaRadius = sampleVanillaCoverageAndRadius(
+                    level, camChunkX, camChunkZ, vanillaDistChunks, vanillaCoverage);
+            cachedVanillaChunkX = camChunkX;
+            cachedVanillaChunkZ = camChunkZ;
+            cachedVanillaDist = vanillaDistChunks;
+            cachedVanillaSampleNs = nowNs;
+        }
+        return cachedVanillaRadius >= 3 ? Math.max(0.0f, (cachedVanillaRadius - 2.0f) * 16.0f) : 0.0f;
     }
 
     private static int sampleVanillaCoverageAndRadius(

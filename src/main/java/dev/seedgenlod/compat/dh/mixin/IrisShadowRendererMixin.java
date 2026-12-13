@@ -13,8 +13,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Draws SeedgenLOD opaque terrain into Iris's {@code dh_shadow} framebuffer during Iris's shadow
- * pass whenever the active shaderpack supports DH shadowmap rendering (e.g. Bliss).
+ * Draws SeedgenLOD opaque terrain into Iris's {@code shadowtex0} before {@code copyPreTranslucentDepth}
+ * so both {@code shadowtex0} and {@code shadowtex1} include near-ring LODs seamlessly up to {@code shadowDistance}.
  */
 @Pseudo
 @Mixin(targets = "net.irisshaders.iris.shadows.ShadowRenderer", remap = false)
@@ -29,7 +29,7 @@ public final class IrisShadowRendererMixin {
             method = "renderShadows",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/irisshaders/iris/gl/IrisRenderSystem;restorePlayerProjection()V"
+                    target = "Lnet/irisshaders/iris/shadows/ShadowRenderer;copyPreTranslucentDepth(Lnet/irisshaders/iris/mixin/LevelRendererAccessor;)V"
             ),
             require = 0
     )
