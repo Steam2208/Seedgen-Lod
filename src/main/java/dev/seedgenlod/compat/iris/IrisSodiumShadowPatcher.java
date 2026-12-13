@@ -411,6 +411,21 @@ public final class IrisSodiumShadowPatcher {
         if (!src.contains("gbufferModelViewInverse")) {
             sb.append("uniform mat4 gbufferModelViewInverse;\n");
         }
+        boolean hasDhFallback = src.contains("dhDepthTex") && src.contains("dhProjectionInverse");
+        String dhDepthFetch = hasDhFallback
+                ? """
+                        bool seedgenUseDh = (seedgenDepth >= 0.99999);
+                        if (seedgenUseDh) {
+                            seedgenDepth = texelFetch(dhDepthTex, seedgenTexel, 0).x;
+                        }
+                        if (seedgenDepth >= 0.99999 || (!seedgenUseDh && seedgenDepth < 0.50)) {
+                """
+                : """
+                        if (seedgenDepth >= 0.99999 || seedgenDepth < 0.50) {
+                """;
+        String projInvExpr = hasDhFallback
+                ? "(seedgenUseDh ? dhProjectionInverse : gbufferProjectionInverse)"
+                : "gbufferProjectionInverse";
         sb.append("""
 
                 float seedgen_sampleCompositeSunVisibility() {
@@ -424,7 +439,7 @@ public final class IrisSodiumShadowPatcher {
                     ivec2 seedgenTexSize = textureSize(%DEPTH%, 0);
                     ivec2 seedgenTexel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), max(ivec2(0), seedgenTexSize - ivec2(1)));
                     float seedgenDepth = texelFetch(%DEPTH%, seedgenTexel, 0).x;
-                    if (seedgenDepth >= 0.99999 || seedgenDepth < 0.50) {
+                %DH_CHECK%
                         seedgen_cachedSunVis = 1.0;
                         return 1.0;
                     }
@@ -439,14 +454,17 @@ public final class IrisSodiumShadowPatcher {
                             vec2(1.0)
                     );
                     vec4 seedgenClip = vec4(seedgenUv * 2.0 - 1.0, seedgenDepth * 2.0 - 1.0, 1.0);
-                    vec4 seedgenViewH = gbufferProjectionInverse * seedgenClip;
+                    vec4 seedgenViewH = %PROJ_INV% * seedgenClip;
                     vec3 seedgenView = seedgenViewH.xyz / seedgenViewH.w;
                     vec3 seedgenScene = (gbufferModelViewInverse * vec4(seedgenView, 1.0)).xyz;
                     vec3 seedgenWorldPos = seedgenScene + u_SeedgenCamPos;
                     seedgen_cachedSunVis = seedgen_sampleSunVisibility(seedgenWorldPos) * seedgenCaveGate;
                     return seedgen_cachedSunVis;
                 }
-                """.replace("%DEPTH%", depthSampler));
+                """
+                .replace("%DEPTH%", depthSampler)
+                .replace("%DH_CHECK%", dhDepthFetch.stripTrailing())
+                .replace("%PROJ_INV%", projInvExpr));
         return sb.toString();
     }
 

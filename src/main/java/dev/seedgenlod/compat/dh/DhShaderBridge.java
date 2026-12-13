@@ -202,10 +202,8 @@ final class DhShaderBridge {
 
             if (terrainOpt.isEmpty() && waterOpt.isEmpty()) {
                 lastPackIncompatible = true;
-                if (hasShadowPass) {
-                    DhShadowBridge.schedulePendingShadow(pipeline, shadowOpt.orElse(null));
-                }
-                SeedgenLodMod.LOGGER.info("Active shaderpack defines no DH shaders; using Universal G-buffer LOD fallback (nearShadowPass={})", hasShadowPass);
+                DhShadowBridge.schedulePendingShadow(pipeline, shadowOpt.orElse(null));
+                SeedgenLodMod.LOGGER.info("Active shaderpack defines no DH shaders; using Universal G-buffer LOD fallback (irisDhShadowFlag={})", hasShadowPass);
                 return;
             }
 
@@ -224,9 +222,7 @@ final class DhShaderBridge {
                     dhWaterFramebuffer = createDhFbHandle.invoke(pipeline, src, true);
                 }
             }
-            if (hasShadowPass) {
-                DhShadowBridge.schedulePendingShadow(pipeline, shadowOpt.orElse(null));
-            }
+            DhShadowBridge.schedulePendingShadow(pipeline, shadowOpt.orElse(null));
 
             if (solidProgram == null || dhTerrainFramebuffer == null) {
                 lastPackIncompatible = true;
@@ -285,6 +281,8 @@ final class DhShaderBridge {
             }
 
             GL11C.glViewport(0, 0, width, height);
+            GL11C.glDisable(GL11C.GL_BLEND);
+            GL11C.glColorMask(true, true, true, true);
             GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             GL11C.glDisable(GL11C.GL_STENCIL_TEST);
             GL11C.glEnable(GL11C.GL_DEPTH_TEST);
@@ -349,6 +347,8 @@ final class DhShaderBridge {
             }
 
             GL11C.glViewport(0, 0, width, height);
+            GL11C.glDisable(GL11C.GL_BLEND);
+            GL11C.glColorMask(true, true, true, true);
             GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             GL11C.glDisable(GL11C.GL_STENCIL_TEST);
             GL11C.glEnable(GL11C.GL_DEPTH_TEST);

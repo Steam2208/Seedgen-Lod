@@ -353,6 +353,24 @@ final class GlslPatchVerificationTest {
         assertEquals(cloudOnlyDeferred, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
                 "deferred1", cloudOnlyDeferred));
 
+        String photonDeferred4 = """
+                #version 400 compatibility
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjectionInverse;
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                void main() {
+                    float a = texture(shadowtex0, vec2(0.5)).x;
+                    float b = shadow2D(shadowtex1, vec3(0.5)).x;
+                    gl_FragColor = vec4(a * b);
+                }
+                """;
+        String patchedPhotonD4 = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", photonDeferred4);
+        assertEquals(true, patchedPhotonD4.contains("texelFetch(dhDepthTex, seedgenTexel, 0).x"));
+        assertEquals(true, patchedPhotonD4.contains("(seedgenUseDh ? dhProjectionInverse : gbufferProjectionInverse)"));
+
         // Verify ShadowResources replaces near/far origin Vector2f references on change so Iris Vector2Uniform updates
         dev.seedgenlod.render.shadow.ShadowResources.updateFrameState(
                 true, 10, 11, 12.0, 70.0, 24.0, -1024.0f, -1024.0f, -4096.0f, -4096.0f, 2048.0f, 8192.0f, 1.0f, 0.0f);

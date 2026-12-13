@@ -180,6 +180,7 @@ final class DhShadowBridge {
             return;
         }
         int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
         int prevProg = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
         boolean prevBlend = GL11C.glIsEnabled(GL11C.GL_BLEND);
@@ -228,6 +229,7 @@ final class DhShadowBridge {
             GL30C.glBindVertexArray(prevVao);
             GL20C.glUseProgram(prevProg);
             GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+            GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, prevReadFbo);
         }
     }
 }
