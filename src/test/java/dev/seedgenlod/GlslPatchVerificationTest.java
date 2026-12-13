@@ -339,6 +339,41 @@ final class GlslPatchVerificationTest {
         assertEquals(true, patchedComp.contains("seedgen_sampleCompositeSunVisibility()"));
         assertEquals(true, patchedComp.contains("seedgen_applyShadowSample(shadow2D(shadowtex0, vec3(0.5))"));
         assertEquals(true, patchedComp.contains("seedgen_applyShadowSample(shadow2D(shadow, vec3(0.5))"));
+
+        String cloudOnlyDeferred = """
+                #version 330 compatibility
+                uniform sampler2D depthtex1;
+                uniform sampler2DShadow shadowtex0;
+                vec3 GetShadowOnCloudPosition(vec3 p) { return p; }
+                void main() {
+                    float s = shadow2D(shadowtex0, GetShadowOnCloudPosition(vec3(0.5))).z;
+                    gl_FragColor = vec4(s);
+                }
+                """;
+        assertEquals(cloudOnlyDeferred, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred1", cloudOnlyDeferred));
+
+        // Verify ShadowResources replaces near/far origin Vector2f references on change so Iris Vector2Uniform updates
+        dev.seedgenlod.render.shadow.ShadowResources.updateFrameState(
+                true, 10, 11, 12.0, 70.0, 24.0, -1024.0f, -1024.0f, -4096.0f, -4096.0f, 2048.0f, 8192.0f, 1.0f, 0.0f);
+        var nearRef1 = dev.seedgenlod.render.shadow.ShadowResources.getNearOrigin();
+        var farRef1 = dev.seedgenlod.render.shadow.ShadowResources.getFarOrigin();
+        var camRef1 = dev.seedgenlod.render.shadow.ShadowResources.getCamPos();
+
+        dev.seedgenlod.render.shadow.ShadowResources.updateFrameState(
+                true, 10, 11, 12.0, 70.0, 24.0, -1024.0f, -1024.0f, -4096.0f, -4096.0f, 2048.0f, 8192.0f, 1.0f, 0.0f);
+        assertSame(nearRef1, dev.seedgenlod.render.shadow.ShadowResources.getNearOrigin());
+        assertSame(farRef1, dev.seedgenlod.render.shadow.ShadowResources.getFarOrigin());
+        assertSame(camRef1, dev.seedgenlod.render.shadow.ShadowResources.getCamPos());
+
+        dev.seedgenlod.render.shadow.ShadowResources.updateFrameState(
+                true, 10, 11, 80.0, 70.0, 24.0, -960.0f, -1024.0f, -3840.0f, -4096.0f, 2048.0f, 8192.0f, 1.0f, 0.0f);
+        assertNotEquals(nearRef1, dev.seedgenlod.render.shadow.ShadowResources.getNearOrigin());
+        assertFalse(nearRef1 == dev.seedgenlod.render.shadow.ShadowResources.getNearOrigin());
+        assertFalse(farRef1 == dev.seedgenlod.render.shadow.ShadowResources.getFarOrigin());
+        assertFalse(camRef1 == dev.seedgenlod.render.shadow.ShadowResources.getCamPos());
+        assertEquals(-1024.0f, nearRef1.x, 1e-6f);
+        assertEquals(-960.0f, dev.seedgenlod.render.shadow.ShadowResources.getNearOrigin().x, 1e-6f);
     }
 
 }
