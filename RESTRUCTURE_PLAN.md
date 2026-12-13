@@ -77,7 +77,7 @@ client/      events, commands, ui, config
   - [x] `10a` (`LodRegionStorage` → `LodColumnCodec` + `LodRegionFile` + координатор `LodRegionStorage`)
   - [x] `10b` (`LodWorldPyramid` → `LodPyramidScratch` + `LodVoxelDownsampler` + `LodPyramidPropagator` + `LodColumnIngestor` + `LodWorldPyramid`)
   - [x] `10c` (`SeedTerrainGenerator` → `SeedTierDetector` + `FastLodColumnGenerator` + `SeedTerrainGenerator`)
-  - [ ] `10d` (`NoiseGraphCompiler`)
+  - [x] `10d` (`NoiseGraphCompiler` → `HeightStubChunk` + `SurfaceRuleCompiler` + `FallbackTerrainProviders` + `KarstCavesSampler` + `NoiseGraphCompiler`)
   - [ ] `10e` (`AutonomousWorldGenEngine`)
 - [ ] **11. Клиент**: разрезать `SeedgenLodClient` на `events`, `commands`, `ui`; `Config`/`ServerConfig` → `core` или `client/config`.
 - [ ] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
