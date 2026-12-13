@@ -47,6 +47,7 @@ public final class LodGpuArena {
     private int modelQuadUsedTail = 0;
     private int sectionCapacity = INITIAL_SECTION_CAPACITY;
     private int sectionCount = 0;
+    private final SectionSlotAllocator slotAllocator = new SectionSlotAllocator();
     private ByteBuffer uploadStagingBuf = MemoryUtil.memAlloc(65536);
 
     private final Long2IntOpenHashMap keyToSectionIdx = new Long2IntOpenHashMap();
@@ -140,7 +141,7 @@ public final class LodGpuArena {
         if (mesh.quadCount() == 0 && mesh.modelQuadCount() == 0) {
             if (idx >= 0) {
                 SectionSlot slot = slots.get(idx);
-                releaseSlotBuffers(idx, slot);
+                releaseSlotBuffers(idx, slot, key);
             }
             return;
         }
@@ -217,11 +218,11 @@ public final class LodGpuArena {
     public void removeSection(long packedKey) {
         int idx = keyToSectionIdx.get(packedKey);
         if (idx >= 0) {
-            releaseSlotBuffers(idx, slots.get(idx));
+            releaseSlotBuffers(idx, slots.get(idx), packedKey);
         }
     }
 
-    private void releaseSlotBuffers(int idx, SectionSlot slot) {
+    private void releaseSlotBuffers(int idx, SectionSlot slot, long packedKey) {
         boolean wasActive = slot.active;
         if (slot.quadCapacity > 0) {
             pushFreeQuad(slot.quadOffset, slot.quadCapacity);
@@ -240,6 +241,18 @@ public final class LodGpuArena {
         if (wasActive) {
             onSlotActivityChanged(idx, slot, false);
         }
+        keyToSectionIdx.remove(packedKey);
+        long colKey = LodWorldPyramid.packKey(slot.lodLevel, slot.sx, 0, slot.sz);
+        IntArrayList colSlots = colToSlotIndices.get(colKey);
+        if (colSlots != null) {
+            colSlots.rem(idx);
+            if (colSlots.isEmpty()) {
+                colToSlotIndices.remove(colKey);
+                columnCutDrawState.remove(colKey);
+            }
+        }
+        slot.reset();
+        slotAllocator.release(idx);
     }
 
     private int computeParentRepSlot(int level, int sx, int sz) {
@@ -358,11 +371,14 @@ public final class LodGpuArena {
     }
 
     private int allocateSectionSlot() {
-        if (sectionCount >= sectionCapacity) {
-            growSectionBuffers();
+        int idx = slotAllocator.allocate();
+        sectionCount = slotAllocator.highWaterCount();
+        if (idx >= slots.size()) {
+            if (sectionCount > sectionCapacity) {
+                growSectionBuffers();
+            }
+            slots.add(new SectionSlot());
         }
-        int idx = sectionCount++;
-        slots.add(new SectionSlot());
         return idx;
     }
 
@@ -672,6 +688,7 @@ public final class LodGpuArena {
         }
         freeQuadMask = 0;
         freeModelQuadMask = 0;
+        slotAllocator.clear();
         sectionCount = 0;
         quadUsedTail = 0;
         modelQuadUsedTail = 0;
@@ -693,6 +710,39 @@ public final class LodGpuArena {
         GL15C.glDeleteBuffers(modelQuadSsbo);
     }
 
+    public static final class SectionSlotAllocator {
+        private final IntArrayList freeSlots = new IntArrayList(256);
+        private int highWater = 0;
+        private int activeSlots = 0;
+
+        public int allocate() {
+            activeSlots++;
+            if (!freeSlots.isEmpty()) {
+                return freeSlots.removeInt(freeSlots.size() - 1);
+            }
+            return highWater++;
+        }
+
+        public void release(int idx) {
+            freeSlots.add(idx);
+            activeSlots = Math.max(0, activeSlots - 1);
+        }
+
+        public int highWaterCount() {
+            return highWater;
+        }
+
+        public int activeSlotCount() {
+            return activeSlots;
+        }
+
+        public void clear() {
+            freeSlots.clear();
+            highWater = 0;
+            activeSlots = 0;
+        }
+    }
+
     private static final class SectionSlot {
         int lodLevel;
         int sx, sy, sz;
@@ -706,6 +756,23 @@ public final class LodGpuArena {
         int parentMetaSlot = -1;
         boolean cutDraw;
         boolean active;
+
+        void reset() {
+            lodLevel = 0;
+            sx = 0;
+            sy = 0;
+            sz = 0;
+            quadOffset = 0;
+            quadCount = 0;
+            quadCapacity = 0;
+            modelQuadOffset = 0;
+            modelQuadCount = 0;
+            modelQuadCapacity = 0;
+            childMask = 0;
+            parentMetaSlot = -1;
+            cutDraw = false;
+            active = false;
+        }
     }
 
     private static final class FreeQuadBlock {

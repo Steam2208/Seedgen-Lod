@@ -15,7 +15,7 @@
     - Заменить резкое `.clear()` переполненных кэшей (`chunkHeightCache`, `providerChunkCache`, `surfaceCache`, `detailUpgradeCompleted`, `undergroundCavesCompleted`) на порционное FIFO/LRU-вытеснение (удалять старейшую долю, например ~25–30%, без обнуления горячего кэша целиком).
 - **Проверка:** `./gradlew test --console=plain` (включая `LodPyramidAndQueueTest` и `WorldgenVerificationTest`).
 
-## [x] Шаг 2. Исправление очередей и выселения при дальних перелётах (>500 чанков)
+## [x] (d6eb050) Шаг 2. Исправление очередей и выселения при дальних перелётах (>500 чанков)
 **Цель:** устранить остановку генерации и накопление мёртвых секций при быстром перелёте на любые дистанции.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/worldgen/scheduling/SpiralChunkQueue.java`:
@@ -25,7 +25,7 @@
     - Для ушедших далеко за keep-радиус (`> 1.5 × keepRadius`) `LOD0..3` разрешить выгрузку в кэш без вечного ожидания `isParentGpuReady`; сбрасывать в `LodMeshWorker` устаревшие меши и ключи вне радиуса, чтобы очередь не захлёбывалась старым хвостом.
 - **Проверка:** тест в `LodPyramidAndQueueTest` на перелёт на 600+ чанков с проверкой выселения `LOD0..7` и продолжения генерации.
 
-## [ ] Шаг 3. Пул свободных GPU-слотов в `LodGpuArena`
+## [x] Шаг 3. Пул свободных GPU-слотов в `LodGpuArena`
 **Цель:** остановить бесконечный рост `sectionCount`, мета-буферов и холостых потоков `cull.comp` при длительном полёте.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/render/common/LodGpuArena.java`:

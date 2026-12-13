@@ -739,4 +739,32 @@ final class RenderMathVerificationTest {
                 "Unloaded border LOD0 (1,1) must remain drawn");
     }
 
+    @Test
+    void sectionSlotAllocatorReusesEvictedSlotsWithoutUnboundedGrowth() {
+        var alloc = new dev.seedgenlod.render.common.LodGpuArena.SectionSlotAllocator();
+        int[] initial = new int[100];
+        for (int i = 0; i < 100; i++) {
+            initial[i] = alloc.allocate();
+        }
+        assertEquals(100, alloc.highWaterCount());
+        assertEquals(100, alloc.activeSlotCount());
+
+        for (int i = 0; i < 50; i++) {
+            alloc.release(initial[i]);
+        }
+        assertEquals(50, alloc.activeSlotCount());
+
+        for (int i = 0; i < 50; i++) {
+            int reused = alloc.allocate();
+            assertEquals(true, reused < 100, "Released slot index must be reused instead of growing SSBO high-water mark");
+        }
+        assertEquals(100, alloc.highWaterCount(),
+                "High-water sectionCount must stay bounded at peak concurrent slots across travel evictions");
+        assertEquals(100, alloc.activeSlotCount());
+
+        alloc.clear();
+        assertEquals(0, alloc.highWaterCount());
+        assertEquals(0, alloc.activeSlotCount());
+    }
+
 }
