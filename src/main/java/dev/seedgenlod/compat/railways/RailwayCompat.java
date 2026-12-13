@@ -2,7 +2,8 @@ package dev.seedgenlod.compat.railways;
 
 import dev.seedgenlod.compat.common.CompatFlags;
 import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
-
+import dev.seedgenlod.compat.common.ModCompat;
+import dev.seedgenlod.compat.common.ReflectLookup;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -11,28 +12,44 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 import javax.annotation.Nullable;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.lang.invoke.MethodHandle;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Optional compatibility bridge for InfiniteRailways / RailwaysUntold.
- * Uses pure reflection guarded by CompatFlags so zero compile or runtime dependencies
+ * Uses {@link ReflectLookup} guarded by {@link CompatFlags} so zero compile or runtime dependencies
  * exist when railway mods are absent.
  */
-public final class RailwayCompat {
+public final class RailwayCompat implements ModCompat {
+    public static final RailwayCompat INSTANCE = new RailwayCompat();
+
     private static final DirtyChunkRefreshQueue SERVER_DIRTY_QUEUE = new DirtyChunkRefreshQueue();
 
     private static volatile boolean scanLookupAttempted = false;
-    private static volatile Method scanningMethod = null;
-    private static volatile Field routesTotalField = null;
-    private static volatile Field routesDoneField = null;
+    private static volatile MethodHandle scanningHandle = null;
+    private static volatile MethodHandle routesTotalGetter = null;
+    private static volatile MethodHandle routesDoneGetter = null;
 
     @Nullable
     private static volatile LodWorldPyramid activePyramid = null;
     private static volatile int graceTicksRemaining = 0;
 
     private RailwayCompat() {
+    }
+
+    @Override
+    public String modId() {
+        return "infiniterailways";
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return CompatFlags.hasAnyRailwayMod();
+    }
+
+    @Override
+    public void reset() {
+        clearActivePyramid();
     }
 
     public static void setActivePyramid(@Nullable LodWorldPyramid pyramid) {
@@ -73,9 +90,9 @@ public final class RailwayCompat {
         }
         try {
             ensureReflectionInit();
-            if (routesDoneField != null && routesTotalField != null) {
-                Object doneObj = routesDoneField.get(null);
-                Object totalObj = routesTotalField.get(null);
+            if (routesDoneGetter != null && routesTotalGetter != null) {
+                Object doneObj = routesDoneGetter.invoke();
+                Object totalObj = routesTotalGetter.invoke();
                 if (doneObj instanceof AtomicInteger done && totalObj instanceof AtomicInteger total && total.get() > 0) {
                     return done.get() + "/" + total.get();
                 }
@@ -88,8 +105,8 @@ public final class RailwayCompat {
     private static boolean queryInfiniteRailwaysScanning() {
         try {
             ensureReflectionInit();
-            if (scanningMethod != null) {
-                Object res = scanningMethod.invoke(null);
+            if (scanningHandle != null) {
+                Object res = scanningHandle.invoke();
                 return Boolean.TRUE.equals(res);
             }
         } catch (Throwable ignored) {
@@ -102,22 +119,13 @@ public final class RailwayCompat {
             return;
         }
         scanLookupAttempted = true;
-        try {
-            Class<?> cls = Class.forName("com.infiniterailways.network.ScanProgress");
-            Method m = cls.getMethod("scanning");
-            m.setAccessible(true);
-            scanningMethod = m;
-
-            Field fTotal = cls.getDeclaredField("ROUTES_TOTAL");
-            fTotal.setAccessible(true);
-            routesTotalField = fTotal;
-
-            Field fDone = cls.getDeclaredField("ROUTES_DONE");
-            fDone.setAccessible(true);
-            routesDoneField = fDone;
-        } catch (Throwable ignored) {
-            scanningMethod = null;
+        Class<?> cls = ReflectLookup.findClass("com.infiniterailways.network.ScanProgress");
+        if (cls == null) {
+            return;
         }
+        scanningHandle = ReflectLookup.findStatic(cls, "scanning");
+        routesTotalGetter = ReflectLookup.findFieldGetter(cls, "ROUTES_TOTAL");
+        routesDoneGetter = ReflectLookup.findFieldGetter(cls, "ROUTES_DONE");
     }
 
     public static void markServerBlockChanged(ServerLevel level, int blockX, int blockZ) {
@@ -180,4 +188,3 @@ public final class RailwayCompat {
         }
     }
 }
-

@@ -42,8 +42,8 @@ client/      events, commands, ui, config
 | Seed-хранилище | `seedgen/SeedStorage` | ✅ | войдёт в шаг 4 |
 | Точка входа | `SeedgenLodMod` | ✅ | — |
 | Шейдеры (ресурсы) | `shaders/{common,vanilla,iris,dh,shadow}` | ✅ | шаг 1 |
-| Compat: Distant Horizons | `compat/dh/` (`DhCompatPipeline`, `SeedgenDhCompatBridge`, `SeedgenDhShaderProgram`, `dh/mixin`) | 🟡 в мосте ещё смешаны макросы/шейдеры/тени | шаги 13 |
-| Compat: Iris | `compat/iris/` (+ `iris/mixin`), `IrisLodRenderer` + `IrisDepthStage` (`LodRenderPipeline`, без DH и теней) | 🟡 в `IrisCompat` ещё смешаны reflection/TAA/shadow | шаг 13 |
+| Compat: Distant Horizons | `compat/dh/` (`DhMacros`, `DhDepthMaskPass`, `DhShaderBridge`, `DhShadowBridge`, `SeedgenDhCompatBridge`, `DhCompatPipeline`, `SeedgenDhShaderProgram`, `dh/mixin`) | ✅ | — |
+| Compat: Iris | `compat/iris/` (`IrisBridge`, `IrisTextureAccess`, `IrisShadowBridge`, `IrisTaaState`, `IrisCompat`, `IrisLodRenderer`, `IrisDepthStage`, `IrisSodiumShadowPatcher`, `iris/mixin`) | ✅ | — |
 | Compat: Create / Railways / ReTerraForged | `compat/*Compat` | 🟡 | шаг 5 |
 | Compat: общие | `CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` | 🟡 | шаг 5 |
 | Mixin-ы | по подсистемам, плагин на мод | ✅ (остался `mixin/ClientLevelBlockUpdateMixin`) | — |
@@ -81,7 +81,7 @@ client/      events, commands, ui, config
   - [x] `10e` (`AutonomousWorldGenEngine` → `CoarseCanopyModel` + `MacroSurfaceClassifier` + `CoarseCaveCarver` + `CoarseLodColumnGenerator` + `DetailLodChunkGenerator` + координатор `AutonomousWorldGenEngine`)
 - [x] **11. Клиент**: `SeedgenLodClient` разрезан на `client/events/ClientLifecycleHandler`, `client/commands/SeedlodClientCommands`, `client/ui/DiagnosticOverlayRenderer`; `Config`/`ServerConfig` оставлены в корне `dev.seedgenlod` во избежание лишнего импорт-шума по всем модулям.
 - [x] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
-- [ ] **13. Compat-слой**: интерфейс `ModCompat`, общий reflection-слой (`MethodHandle`, единое логирование), разрезать `IrisCompat` (reflection / texture access / shadow bridge / TAA) и DH-мост (макросы / шейдеры / тени).
+- [x] **13. Compat-слой**: интерфейс `ModCompat`, общий reflection-слой (`MethodHandle`, единое логирование), разрезать `IrisCompat` (reflection / texture access / shadow bridge / TAA) и DH-мост (макросы / шейдеры / тени).
 - [ ] **14. Документация**: заменить `ARCHITECTURE_REFERENCE.md` схемой текущих пайплайнов; обновить таблицу выше.
 
 ## Ловушки при переносах

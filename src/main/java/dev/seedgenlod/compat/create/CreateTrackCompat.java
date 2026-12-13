@@ -1,6 +1,8 @@
 package dev.seedgenlod.compat.create;
 
 import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.compat.common.ModCompat;
+import dev.seedgenlod.compat.common.ReflectLookup;
 import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.visual.BakedQuadTemplate;
 import dev.seedgenlod.visual.BlockVisualResolver;
@@ -39,7 +41,8 @@ import java.util.Set;
  * Emits spaced 1/16-tall sleeper ties on the track centerline and two narrow 4/16-wide, 3/16-tall raised
  * steel rail beams on the outer gauge blocks so tracks look like 3D rails instead of flat slabs.
  */
-public final class CreateTrackCompat {
+public final class CreateTrackCompat implements ModCompat {
+    public static final CreateTrackCompat INSTANCE = new CreateTrackCompat();
     private static final String TRACK_BE_CLASS = "com.simibubi.create.content.trains.track.TrackBlockEntity";
     private static final int TIE_COLOR_UNTEX = (LodSection.TAG_PARTIAL << 24) | 0x008A847C;
     private static final int RAIL_COLOR_UNTEX = (LodSection.TAG_PARTIAL << 24) | 0x005B4B3F;
@@ -91,6 +94,22 @@ public final class CreateTrackCompat {
     }
 
     private CreateTrackCompat() {
+    }
+
+    @Override
+    public String modId() {
+        return "create";
+    }
+
+    @Override
+    public boolean isAvailable() {
+        ensureInit();
+        return trackBeClass != null;
+    }
+
+    @Override
+    public void reset() {
+        PARTIAL_QUAD_CACHE.clear();
     }
 
     public static Map<Long, List<TrackVoxel>> extractTrackVoxels(LevelChunk chunk) {
@@ -632,8 +651,12 @@ public final class CreateTrackCompat {
             return;
         }
         lookupAttempted = true;
+        Class<?> cls = ReflectLookup.findClass(TRACK_BE_CLASS);
+        if (cls == null) {
+            trackBeClass = null;
+            return;
+        }
         try {
-            Class<?> cls = Class.forName(TRACK_BE_CLASS);
             Method mConns = cls.getMethod("getConnections");
             Class<?> connCls = Class.forName("com.simibubi.create.content.trains.track.BezierConnection");
             Method mLen = connCls.getMethod("getLength");

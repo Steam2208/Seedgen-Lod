@@ -1,6 +1,7 @@
 package dev.seedgenlod.compat.streamsreflowing;
 
 import dev.seedgenlod.compat.common.CompatFlags;
+import dev.seedgenlod.compat.common.ModCompat;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
@@ -25,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * LOCAL_MODIFICATIONS, and TOP_LAYER_MODIFICATION steps without compile-time
  * references to StreamsReflowing classes. Self-disables when mod is absent.
  */
-public final class StreamsReflowingRunner {
+public final class StreamsReflowingRunner implements ModCompat {
     public static final String MOD_ID = "streamsreflowing";
 
     private static final int LAKES_STEP = GenerationStep.Decoration.LAKES.ordinal();
@@ -67,6 +68,16 @@ public final class StreamsReflowingRunner {
                 "StreamsReflowingRunner indexed features (lakes={}, local_mod={}, top_layer={})",
                 lakesMask.activeCount, localModMask.activeCount, topLayerMask.activeCount
         );
+    }
+
+    @Override
+    public String modId() {
+        return MOD_ID;
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return CompatFlags.HAS_STREAMS_REFLOWING && hasAnyFeatures();
     }
 
     public boolean hasAnyFeatures() {

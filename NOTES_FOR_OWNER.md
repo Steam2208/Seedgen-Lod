@@ -18,6 +18,12 @@
 - **Наблюдение:** одновременно пишет в ванильную очередь и в рельсовую (по `CompatFlags.hasAnyRailwayMod()`). Если `VANILLA_INSTANCE` окажется ненужной, миксин станет чисто рельсовым и переедет в `compat/railways/mixin`.
 - **Статус:** ждёт решения по `VANILLA_INSTANCE`.
 
+### `LodColumnIngestor.pendingTrackVoxels` и `CreateTrackCompat.extractTrackVoxels`
+- **Класс:** `lod/LodColumnIngestor` (`pendingTrackVoxels`, `applyTrackVoxelsToChunk`), `compat/create/CreateTrackCompat` (`extractTrackVoxels`, `TrackVoxel`).
+- **Наблюдение:** в `LodColumnIngestor` мапа `pendingTrackVoxels` только читается/удаляется (`remove`, `clear`), но нигде не заполняется (`put`), а `CreateTrackCompat.extractTrackVoxels(...)` никем из runtime-кода не вызывается — вместо воксельного пути для кривых путей Create сейчас используется `extractCurvedTrackData(...)` и `pendingCurveQuads`.
+- **Проверить в игре:** если воксельный фоллбэк для путей Create больше не нужен и рельсы рисуются только через `extractCurvedTrackData` (квады) + обычные блоки, этот мёртвый код можно будет удалить позже (аккуратно скорректировав unit-тест `createTrackBezierRasterizerSpansThreeWideAcrossChunks` в `WorldgenVerificationTest`, если тест завязан только на старый API).
+- **Статус:** не проверено.
+
 ## Нужно проверить, что работает
 
 ### `StreamsReflowingRunner`
