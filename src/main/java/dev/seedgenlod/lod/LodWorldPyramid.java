@@ -1549,6 +1549,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                         if (mask == null) mask = new long[4];
                         mask[col >>> 6] |= (1L << (col & 63));
                     } else if (sawAirBelow[col] && (c == LodSection.SOLID_INTERIOR_SENTINEL || tag == LodSection.TAG_OPAQUE)) {
+                        // TAG_FOLIAGE_OPAQUE (tree canopies) intentionally does not trigger cave roof masking.
                         if (++solidCounts[col] >= minRoofVoxels) {
                             if (mask == null) mask = new long[4];
                             mask[col >>> 6] |= (1L << (col & 63));
@@ -1558,6 +1559,47 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
         }
         return mask;
+    }
+
+    /**
+     * When {@code sy + 1} is an empty air gap but higher sections exist in the column, samples the bottom
+     * skyLight (0..15) from the lowest section above {@code sy} that carries skyLight data.
+     */
+    @Nullable
+    public byte[] computeTopSkyLightBorder(int lodLevel, int sx, int sy, int sz) {
+        Long bounds = colSyBounds.get(packKey(lodLevel, sx, 0, sz));
+        if (bounds == null) {
+            return null;
+        }
+        int maxCheckSy = unpackMaxSy(bounds);
+        if (sy + 1 >= maxCheckSy) {
+            return null;
+        }
+        byte[] result = null;
+        byte[] resolved = new byte[256];
+        byte[] bottomSlice = new byte[256];
+        for (int testSy = sy + 2; testSy <= maxCheckSy; testSy++) {
+            LodSection above = sections.get(packKey(lodLevel, sx, testSy, sz));
+            if (above == null || above.isEmpty() || !above.hasSkyLights()) {
+                continue;
+            }
+            above.extractSkyLightBoundarySlice(2, bottomSlice);
+            for (int col = 0; col < 256; col++) {
+                if (resolved[col] != 0) {
+                    continue;
+                }
+                int sl = bottomSlice[col] & 0xFF;
+                if (sl < 15) {
+                    if (result == null) {
+                        result = new byte[256];
+                        Arrays.fill(result, (byte) 15);
+                    }
+                    result[col] = (byte) sl;
+                }
+                resolved[col] = 1;
+            }
+        }
+        return result;
     }
 
     /**
