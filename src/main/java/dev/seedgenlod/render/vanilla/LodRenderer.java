@@ -10,6 +10,7 @@ import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodMeshWorker;
 import dev.seedgenlod.render.common.LodShaderProgram;
+import dev.seedgenlod.render.shadow.ShadowPipeline;
 import dev.seedgenlod.render.shadow.ShadowResources;
 import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
@@ -101,7 +102,7 @@ public final class LodRenderer {
     private boolean vanillaDepthFboComplete = false;
 
     private final IrisLodRenderer irisLodRenderer = new IrisLodRenderer();
-    private final TerrainSunShadowClipmap sunShadowClipmap = new TerrainSunShadowClipmap();
+    private final ShadowPipeline shadowPipeline = new ShadowPipeline();
     private final dev.seedgenlod.lod.LodQuadTree quadTree = new dev.seedgenlod.lod.LodQuadTree();
     private final dev.seedgenlod.lod.GazeFocusTracker gazeFocusTracker = new dev.seedgenlod.lod.GazeFocusTracker();
     @Nullable
@@ -154,7 +155,7 @@ public final class LodRenderer {
         float maxShadowDist = Math.max(384.0f, Math.min(1024.0f, Config.LOD_DISTANCE_CHUNKS.get() * 16.0f));
         runFrustumCullComputeForPlanes(camPos, 0.0f, maxShadowDist, sectionCount, shadowFrustumPlanes, false);
         irisLodRenderer.renderDhShadowPassFromArena(
-                arena, shadowProj, shadowModelView, camPos, maxShadowDist, sunShadowClipmap);
+                arena, shadowProj, shadowModelView, camPos, maxShadowDist, shadowPipeline.getClipmap());
     }
 
     public void onRenderLevelStage(RenderLevelStageEvent event) {
@@ -176,11 +177,11 @@ public final class LodRenderer {
                 if (mcSky.level != null && event.getCamera() != null) {
                     updateSunShadowsForFrame(mcSky.level, event.getCamera().getPosition(), true);
                 } else {
-                    ShadowResources.clearFrameState();
+                    shadowPipeline.clearFrameState();
                 }
                 return;
             }
-            ShadowResources.clearFrameState();
+            shadowPipeline.clearFrameState();
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_CUTOUT_BLOCKS) {
             if (!universalIris) {
                 return;
@@ -195,9 +196,18 @@ public final class LodRenderer {
             if (!shaderActive) {
                 return;
             }
-            if (irisGbufferRenderedThisFrame && !irisLodRenderer.wasFrameRenderedViaDh() && !IrisSodiumShadowPatcher.isSodiumHookActive()) {
-                irisLodRenderer.renderRealChunkSunShadowOverlay(
-                        sunShadowClipmap, event.getProjectionMatrix(), gpuProfiler);
+            if (irisGbufferRenderedThisFrame && !irisLodRenderer.wasFrameRenderedViaDh() && !IrisSodiumShadowPatcher.isSodiumHookActive()
+                    && irisLodRenderer.isReadyForRealChunkShadowOverlay()) {
+                shadowPipeline.renderRealChunkOverlay(
+                        irisLodRenderer.getVanillaRealDepthTex(),
+                        irisLodRenderer.getDepthWidth(),
+                        irisLodRenderer.getDepthHeight(),
+                        irisLodRenderer.getLastIrisDepthTexId(),
+                        irisLodRenderer.getLastIrisNoHandDepthTexId(),
+                        irisLodRenderer.getFrameVanillaViewProj(),
+                        event.getProjectionMatrix(),
+                        irisLodRenderer.getFrameCamPos(),
+                        IrisCompat.getActiveTaaRenderScale());
                 return;
             }
         } else {
@@ -367,7 +377,7 @@ public final class LodRenderer {
             irisGbufferRenderedThisFrame = irisLodRenderer.prepareAndRenderOpaque(
                     arena, vanillaProj, event.getModelViewMatrix(), camPos, nearPlane, farPlane, maxLodDistBlocks,
                     undergroundCam, gpuProfiler, (depthTex, w, h) -> buildHiZPyramid(depthTex, w, h, viewProj, camPos),
-                    sunShadowClipmap);
+                    shadowPipeline.getClipmap());
             FrameState.setUniversalGbufferActive(
                     irisGbufferRenderedThisFrame && !irisLodRenderer.wasFrameRenderedViaDh());
             long nowNs = System.nanoTime();
@@ -455,8 +465,8 @@ public final class LodRenderer {
         }
         boolean hasSunShadows = shaderActive
                 && TerrainSunShadowClipmap.shouldRunSunShadows(shaderActive, !Config.SPEC.isLoaded() || Config.TERRAIN_SUN_SHADOWS.get())
-                && sunShadowClipmap.isEnabledAndReady();
-        ShadowResources.bindClipmapUniforms(renderShader, hasSunShadows ? sunShadowClipmap : null, 3, 4);
+                && shadowPipeline.getClipmap().isEnabledAndReady();
+        ShadowResources.bindClipmapUniforms(renderShader, hasSunShadows ? shadowPipeline.getClipmap() : null, 3, 4);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
 
         GL30C.glBindVertexArray(arena.getEmptyVao());
@@ -662,7 +672,7 @@ public final class LodRenderer {
             }
             quadTree.setColumnGpuReady(level, sx, sz, readyNow);
             if (readyNow) {
-                sunShadowClipmap.enqueueDirtyColumn(colKey);
+                shadowPipeline.enqueueDirtyColumn(colKey);
                 int[] yRange = pyramid.sampleColumnSurfaceYRange(level, sx, sz);
                 if (yRange != null) {
                     quadTree.setColumnYBounds(level, sx, sz, yRange[0], yRange[1]);
@@ -674,34 +684,14 @@ public final class LodRenderer {
 
     private void updateSunShadowsForFrame(net.minecraft.client.multiplayer.ClientLevel level, Vec3 camPos, boolean shaderActive) {
         sunShadowsUpdatedThisFrame = true;
-        boolean runSunShadows = TerrainSunShadowClipmap.shouldRunSunShadows(
-                shaderActive, !Config.SPEC.isLoaded() || Config.TERRAIN_SUN_SHADOWS.get());
-        if (!runSunShadows) {
-            ShadowResources.clearFrameState();
-            return;
-        }
-        sunShadowClipmap.update(meshWorker.getPyramid(), camPos, level, IrisCompat.getSunPathRotation());
-        int camSkyLight = level.getBrightness(
-                net.minecraft.world.level.LightLayer.SKY,
-                net.minecraft.core.BlockPos.containing(camPos));
-        float caveSuppressFactor = (camSkyLight <= 1)
-                ? 1.0f
-                : ((camSkyLight >= 5) ? 0.0f : (5.0f - camSkyLight) / 4.0f);
-        ShadowResources.updateFrameState(
-                sunShadowClipmap.isEnabledAndReady(),
-                sunShadowClipmap.getVisNearTex(),
-                sunShadowClipmap.getVisFarTex(),
-                camPos.x,
-                camPos.y,
-                camPos.z,
-                sunShadowClipmap.getNearOriginX(),
-                sunShadowClipmap.getNearOriginZ(),
-                sunShadowClipmap.getFarOriginX(),
-                sunShadowClipmap.getFarOriginZ(),
-                TerrainSunShadowClipmap.NEAR_SPAN,
-                TerrainSunShadowClipmap.FAR_SPAN,
-                IrisCompat.getActiveTaaRenderScale(),
-                caveSuppressFactor
+        shadowPipeline.updateForFrame(
+                meshWorker.getPyramid(),
+                level,
+                camPos,
+                shaderActive,
+                !Config.SPEC.isLoaded() || Config.TERRAIN_SUN_SHADOWS.get(),
+                shaderActive ? IrisCompat.getSunPathRotation() : 0.0f,
+                shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f
         );
     }
 
@@ -710,7 +700,7 @@ public final class LodRenderer {
         quadTree.clear();
         gazeFocusTracker.clear();
         touchedColumns.clear();
-        sunShadowClipmap.clearWorld();
+        shadowPipeline.clearWorld();
         if (arena != null) {
             arena.clearAll();
         }
@@ -720,7 +710,6 @@ public final class LodRenderer {
         hiZValid = false;
         gpuProfiler.resetStats();
         FrameState.setUniversalGbufferActive(false);
-        ShadowResources.clearFrameState();
     }
 
     public LodGpuProfiler getGpuProfiler() {

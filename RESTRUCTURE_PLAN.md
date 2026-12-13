@@ -52,9 +52,9 @@ client/      events, commands, ui, config
 | Визуал блоков | `visual/`, `visual/client/` | ✅ | — |
 | LOD данные | `lod/` | 🟡 | шаг 10 |
 | Рендер без шейдеров | `render/vanilla/LodRenderer` (внутри ещё Hi-Z, cull, вызовы Iris/DH) | 🟡 | шаг 9 |
-| Рендер с шейдерами (Iris) | `render/IrisLodRenderer` | 🔴 | шаги 3, 9 |
+| Рендер с шейдерами (Iris) | `compat/iris/IrisLodRenderer` (вынесены математика, `FrameState`, `GlStateSnapshot`, `RealChunkSunShadowOverlay`) | 🟡 | шаги 9d–9e |
 | Общие GPU-части | `render/common/` | ✅ | — |
-| Тени | `render/shadow/TerrainSunShadowClipmap` + вызовы в 5 файлах | 🟡 | шаг 9 |
+| Тени | `render/shadow/` (`ShadowPipeline`, `ShadowResources`, `TerrainSunShadowClipmap`, `RealChunkSunShadowOverlay`) | ✅ (без обратных зависимостей на `compat/iris`) | — |
 | UI / команды / события | `client/SeedgenLodClient`, `Config`, `ServerConfig` | 🔴 | шаг 11 |
 | Тесты | `SeedVerificationTest` (209 КБ) | 🔴 | шаг 12 |
 | Документация | `ARCHITECTURE_REFERENCE.md` устарел | 🟡 | шаг 13 |
@@ -72,7 +72,7 @@ client/      events, commands, ui, config
 - [x] **8. Пакет `visual/`** — `visual/` (`BlockVisualResolver`, `BlockColorResolver`, `BakedQuadTemplate`, `BlockPalette`, `BiomeColorMap`, `BlockShapeKind`) и `visual/client` (клиентские `BakedModelQuadCache`, `ClientVisualBake`). В `bake/` остались `BakedCacheStorage`, `BakedFingerprint`, `BakedTemplate`, `FeatureSandboxBaker`, `NoiseGraphCompiler`, `WorldBakeManager`.
 
 ### Фаза B. Разрезание крупных файлов и контракты
-- [ ] **9. Рендер-пайплайны** (крупный шаг; **9a выполнен** — карта в `docs/RENDER_DEPENDENCY_MAP.md`, там же уточнённые подшаги; **9b выполнен**: 9b-1 `LodViewMath`/`DepthRangeMath` (чистая математика, `7bfc968`), 9b-2 отменён (NEAR_SPAN/FAR_SPAN — нормальная зависимость compat→render.shadow), 9b-3 `render/common/FrameState` вместо статического флага в `IrisLodRenderer`. Дальше 9c, 9d, 9e; каждый с проверкой в игре: 9a — замер/карта зависимостей `LodRenderer`↔`IrisLodRenderer`↔тени↔DH без правок кода; 9b — `FrameContext` вместо статических флагов; 9c — вынос `ShadowPipeline`/`ShadowResources`; 9d — `LodRenderPipeline` + `PipelineSelector`; 9e — разрезание `IrisLodRenderer`/`LodRenderer`): ввести `FrameContext` (иммутабельный) и `LodRenderPipeline` (`VanillaPipeline`, `IrisGbufferPipeline`, `DhCompatPipeline`) + `PipelineSelector`. Тени — `ShadowPipeline` с выходом `ShadowResources`. Убрать статические флаги кадра (`setUniversalGbufferActiveThisFrame`, `updateFrameState`). Резать `IrisLodRenderer` (78 КБ) и `LodRenderer` (54 КБ), выделить Hi-Z/cull в `render/common`.
+- [ ] **9. Рендер-пайплайны** (крупный шаг; **9a выполнен** — карта в `docs/RENDER_DEPENDENCY_MAP.md`, там же уточнённые подшаги; **9b выполнен**: 9b-1 `LodViewMath`/`DepthRangeMath` (`7bfc968`), 9b-2 отменён, 9b-3 `FrameState` (`7ec5be8`); **9c выполнен**: 9c-1 `ShadowResources` + `GlStateSnapshot` + разрыв цикла `IrisCompat↔IrisSodiumShadowPatcher` и `TerrainSunShadowClipmap→IrisCompat` (`311c5dd`), 9c-2 `ShadowPipeline` + `RealChunkSunShadowOverlay` + `GlTextureUtils`. Дальше **9d** `LodRenderPipeline` + `PipelineSelector`, **9e** разрезание `IrisLodRenderer`/`LodRenderer`): ввести `FrameContext` (иммутабельный) и `LodRenderPipeline` (`VanillaPipeline`, `IrisGbufferPipeline`, `DhCompatPipeline`) + `PipelineSelector`. Тени — `ShadowPipeline` с выходом `ShadowResources`. Убрать статические флаги кадра (`setUniversalGbufferActiveThisFrame`, `updateFrameState`). Резать `IrisLodRenderer` (78 КБ) и `LodRenderer` (54 КБ), выделить Hi-Z/cull в `render/common`.
 - [ ] **10. Разрезать god-классы данных и генерации**: `LodWorldPyramid` (116 КБ), `AutonomousWorldGenEngine` (133 КБ), `SeedTerrainGenerator` (56 КБ), `LodRegionStorage` (44 КБ), `NoiseGraphCompiler` (68 КБ).
 - [ ] **11. Клиент**: разрезать `SeedgenLodClient` на `events`, `commands`, `ui`; `Config`/`ServerConfig` → `core` или `client/config`.
 - [ ] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
