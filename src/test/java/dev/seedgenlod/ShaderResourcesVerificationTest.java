@@ -298,7 +298,15 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, frag.contains("u_VanillaChunkMask") && frag.contains("isVanillaChunkCovered"));
             assertEquals(true, iris.contains("u_VanillaChunkMask") && iris.contains("isCoarseQuadCoveredByVanilla"));
             assertEquals(true, dh.contains("u_VanillaChunkMask") && dh.contains("isCoarseQuadCoveredByVanilla"));
+            assertEquals(true, cull.contains("u_ModelMaxDist") && cull.contains("horizontalDist <= u_ModelMaxDist"),
+                    "cull.comp must gate BakedQuad model draw pass by dynamic u_ModelMaxDist");
         }
+
+        float normalModelDist = LodRenderer.computeModelMaxDist(160.0f, 771.0f, false, 1.0f);
+        float spyglassModelDist = LodRenderer.computeModelMaxDist(160.0f, 771.0f, true, 6.0f);
+        assertEquals(true, normalModelDist >= 256.0f, "Near LOD0 models must stay visible past vanilla cutoff");
+        assertEquals(true, spyglassModelDist > normalModelDist * 4.0f,
+                "Spyglass/zoom must dynamically scale model visibility distance");
     }
 
 }

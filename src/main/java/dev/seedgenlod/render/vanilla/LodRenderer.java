@@ -354,8 +354,10 @@ public final class LodRenderer {
         long cpuCullStartNs = System.nanoTime();
         boolean allowHiZ = selection.mode() != PipelineSelector.Mode.DH_COMPAT;
         float hiZRenderScale = shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f;
+        float modelMaxDist = computeModelMaxDist(
+                vanillaCutoffBlocks, effectiveFocal, focusTarget.active(), focusTarget.zoomFactor());
         frustumHiZStage.runFrustumCull(
-                arena, gpuProfiler, camPos, vanillaCutoffBlocks, maxLodDistBlocks,
+                arena, gpuProfiler, camPos, vanillaCutoffBlocks, maxLodDistBlocks, modelMaxDist,
                 sectionCount, frustumPlanes, allowHiZ, hiZRenderScale, vanillaCoverage);
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CULL, System.nanoTime() - cpuCullStartNs);
         if (!sunShadowsUpdatedThisFrame) {
@@ -406,6 +408,19 @@ public final class LodRenderer {
         long nowEndNs = System.nanoTime();
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.DRAW, nowEndNs - cpuDrawStartNs);
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.TOTAL, nowEndNs - cpuTotalStartNs);
+    }
+
+    public static float computeModelMaxDist(
+            float vanillaCutoffBlocks,
+            float effectiveFocal,
+            boolean focusActive,
+            float zoomFactor
+    ) {
+        float zoomBoost = Math.max(1.0f, effectiveFocal / dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS);
+        if (focusActive) {
+            return Math.max(vanillaCutoffBlocks + 160.0f, 384.0f) * Math.min(8.0f, Math.max(1.0f, zoomFactor));
+        }
+        return Math.max(vanillaCutoffBlocks + 96.0f, 160.0f) * zoomBoost;
     }
 
     public dev.seedgenlod.lod.LodQuadTree getQuadTree() {

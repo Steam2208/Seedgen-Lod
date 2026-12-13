@@ -400,4 +400,29 @@ final class LodMesherVerificationTest {
         }
     }
 
+    @Test
+    void lod2AndCoarserMergeThinAndSlabDirectlyIntoFullCubePass() {
+        LodSection lod2 = new LodSection(2, 0, 2, 0);
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+        int snowThin = (LodSection.TAG_THIN << 24) | 0x00FFFFFF;
+        int slab = (LodSection.TAG_SLAB << 24) | 0x00AAAAAA;
+        lod2.set(3, 4, 3, stone, 10L);
+        lod2.set(3, 5, 3, snowThin, 20L);
+        lod2.set(4, 5, 3, slab, 30L);
+
+        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(lod2);
+        boolean foundMergedTop = false;
+        for (int q = 0; q < mesh.quadCount(); q++) {
+            int w0 = mesh.packedQuads()[q * 4];
+            int qx = w0 & 0xF, qy = (w0 >>> 4) & 0xF, qz = (w0 >>> 8) & 0xF;
+            int shape = (w0 >>> 26) & 0x3;
+            int face = (w0 >>> 20) & 0x7;
+            assertEquals(0, shape, "LOD2+ must merge thin/slab into fast full-cube pass instead of micro-sliver passes");
+            if (qx == 3 && qy == 5 && qz == 3 && face == LodGreedyMesher.FACE_POS_Y) {
+                foundMergedTop = true;
+            }
+        }
+        assertEquals(true, foundMergedTop, "LOD2 thin snow layer must still render its top face in full-cube pass");
+    }
+
 }

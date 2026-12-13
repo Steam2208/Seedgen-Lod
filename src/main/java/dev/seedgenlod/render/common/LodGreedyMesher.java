@@ -110,15 +110,16 @@ public final class LodGreedyMesher {
         ModelQuadOut modelOut = scratch.modelOut;
 
         int lodLevel = section.lodLevel;
+        boolean extractSubs = (lodLevel == 0);
         boolean hasBlockIds;
         int[] curveQuads;
         synchronized (section) {
-            hasBlockIds = section.hasBlockIds();
+            hasBlockIds = (lodLevel == 0) && section.hasBlockIds();
             curveQuads = lodLevel == 0 ? section.getCurveModelQuads() : null;
             section.extractToScratch(
                     secColors,
                     secUvs,
-                    section.hasSubBoxes() ? secSubBoxes : null,
+                    (extractSubs && section.hasSubBoxes()) ? secSubBoxes : null,
                     hasBlockIds ? secBlockIds : null
             );
         }
@@ -130,6 +131,7 @@ public final class LodGreedyMesher {
         boolean hasWater = false;
         boolean sectionHasCaveOpaque = false;
         boolean hasEmissive = false;
+        boolean allowSubPasses = (lodLevel <= 1);
         for (int i = 0; i < LodSection.VOLUME; i++) {
             int c = secColors[i];
             if (c == 0 || c == LodSection.SOLID_INTERIOR_SENTINEL) {
@@ -141,10 +143,10 @@ public final class LodGreedyMesher {
             }
             int tag = LodSection.baseShapeTag(rawTag);
             if (rawTag == LodSection.TAG_CAVE_OPAQUE) sectionHasCaveOpaque = true;
-            else if (tag == LodSection.TAG_THIN) hasThin = true;
-            else if (tag == LodSection.TAG_SLAB) hasSlab = true;
-            else if (tag == LodSection.TAG_PARTIAL) hasPartial = true;
-            else if (tag == LodSection.TAG_CROSS) hasCross = true;
+            else if (allowSubPasses && tag == LodSection.TAG_THIN) hasThin = true;
+            else if (allowSubPasses && tag == LodSection.TAG_SLAB) hasSlab = true;
+            else if (lodLevel == 0 && tag == LodSection.TAG_PARTIAL) hasPartial = true;
+            else if (lodLevel == 0 && tag == LodSection.TAG_CROSS) hasCross = true;
             else if (tag == LodSection.TAG_WATER) hasWater = true;
         }
 
@@ -269,10 +271,9 @@ public final class LodGreedyMesher {
                         int baseTag = LodSection.baseShapeTag(tag);
                         if (targetTag == 0) {
                             if (baseTag == LodSection.TAG_CROSS
-                                    || baseTag == LodSection.TAG_THIN
-                                    || baseTag == LodSection.TAG_SLAB
-                                    || baseTag == LodSection.TAG_PARTIAL
-                                    || baseTag == LodSection.TAG_WATER) {
+                                    || baseTag == LodSection.TAG_WATER
+                                    || (lodLevel <= 1 && (baseTag == LodSection.TAG_THIN || baseTag == LodSection.TAG_SLAB))
+                                    || (lodLevel == 0 && baseTag == LodSection.TAG_PARTIAL)) {
                                 continue;
                             }
                         } else if (baseTag != targetTag) {

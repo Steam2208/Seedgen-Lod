@@ -50,6 +50,7 @@ uniform vec3 u_CameraPos;
 uniform vec4 u_FrustumPlanes[6];
 uniform float u_VanillaCutoffSq;
 uniform float u_MaxLodDistSq;
+uniform float u_ModelMaxDist;
 uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
@@ -225,7 +226,7 @@ void main() {
         commands[outIdx].baseInstance = idx;
     }
 
-    if (sec.modelDrawInfo.y > 0u) {
+    if (sec.modelDrawInfo.y > 0u && (u_ModelMaxDist <= 0.0 || horizontalDist <= u_ModelMaxDist)) {
         uint mIdx = atomicAdd(modelDrawCount, 1u);
         atomicMax(modelDispatchX, mIdx + 1u);
         modelCommands[mIdx].count = sec.modelDrawInfo.y * 6u;
