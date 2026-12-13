@@ -276,8 +276,6 @@ public final class SeedgenDhShaderProgram {
         if (pipeline == null || programSource == null || !ensureBridge()) {
             return null;
         }
-        int id = 0;
-        List<Object> createdShaders = new ArrayList<>(5);
         try {
             String name = (String) psGetName.invoke(programSource);
             @SuppressWarnings("unchecked")
@@ -293,17 +291,66 @@ public final class SeedgenDhShaderProgram {
             Optional<String> tEvalOpt = (Optional<String>) psGetTessEval.invoke(programSource);
             @SuppressWarnings("unchecked")
             Optional<String> geomOpt = (Optional<String>) psGetGeom.invoke(programSource);
+            Object directives = psGetDirectives.invoke(programSource);
+            return compileInternal(
+                    pipeline, name, vertOpt.get(),
+                    tCtrlOpt.orElse(null), tEvalOpt.orElse(null), geomOpt.orElse(null),
+                    fragOpt.get(), directives, isShadowPass, isTranslucent
+            );
+        } catch (Throwable t) {
+            SeedgenLodMod.LOGGER.warn("Error preparing Iris DH shader program source", t);
+            return null;
+        }
+    }
 
+    @Nullable
+    static SeedgenDhShaderProgram compileAdaptedShadow(
+            Object pipeline,
+            SeedgenDhShadowSourceAdapter.AdaptedShadowSource adapted
+    ) {
+        if (pipeline == null || adapted == null || !ensureBridge()) {
+            return null;
+        }
+        return compileInternal(
+                pipeline,
+                adapted.name(),
+                adapted.vertexSource(),
+                null,
+                null,
+                null,
+                adapted.fragmentSource(),
+                adapted.directives(),
+                true,
+                false
+        );
+    }
+
+    @Nullable
+    private static SeedgenDhShaderProgram compileInternal(
+            Object pipeline,
+            String name,
+            String rawVert,
+            @Nullable String rawTessCtrl,
+            @Nullable String rawTessEval,
+            @Nullable String rawGeom,
+            String rawFrag,
+            Object directives,
+            boolean isShadowPass,
+            boolean isTranslucent
+    ) {
+        int id = 0;
+        List<Object> createdShaders = new ArrayList<>(5);
+        try {
             Object textureMap = pipeGetTextureMap.invoke(pipeline);
             @SuppressWarnings("unchecked")
             Map<Object, String> patched = (Map<Object, String>) patchDhTerrainMethod.invoke(
                     null,
                     name,
-                    vertOpt.get(),
-                    tCtrlOpt.orElse(null),
-                    tEvalOpt.orElse(null),
-                    geomOpt.orElse(null),
-                    fragOpt.get(),
+                    rawVert,
+                    rawTessCtrl,
+                    rawTessEval,
+                    rawGeom,
+                    rawFrag,
                     textureMap
             );
 
@@ -340,8 +387,6 @@ public final class SeedgenDhShaderProgram {
                 GL20C.glDeleteProgram(id);
                 return null;
             }
-
-            Object directives = psGetDirectives.invoke(programSource);
             @SuppressWarnings("unchecked")
             Optional<Object> blendOpt = (Optional<Object>) pdGetBlendModeOverride.invoke(directives);
             int[] drawBuffers = (int[]) pdGetDrawBuffers.invoke(directives);
