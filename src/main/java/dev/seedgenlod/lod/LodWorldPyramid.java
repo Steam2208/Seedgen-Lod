@@ -1342,6 +1342,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                     if (sec.isEmpty()) {
                         sec.clearDirtyDisk();
                     } else {
+                        sec.commitDenseToSvdag();
                         colSections.add(sec);
                     }
                 }

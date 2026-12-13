@@ -1658,4 +1658,52 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void deferredDenseStagingMeshesWithoutEagerSvdagPackAndCompactsCleanly() {
+        long baselineUsed = OffHeapTracker.getUsedBytes();
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, true);
+             LodWorldPyramid pyramid = new LodWorldPyramid(pool)) {
+
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x007A7A7A;
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            Arrays.fill(colors, stone);
+            Arrays.fill(uvs, 0x0001000200030004L);
+
+            LodSection direct = new LodSection(pool, 0, 2, 4, 2);
+            direct.fillFromArrayDeferred(colors, uvs, null, null, false);
+            assertEquals(true, direct.hasDenseStaging());
+            assertEquals(true, direct.collapseInterior(), "Deferred section must collapse interior rock in place");
+            assertEquals(0L, arena.getUsedBytes(), "Deferred staging must allocate zero off-heap SVDAG bytes until commit");
+            assertEquals(LodSection.SOLID_INTERIOR_SENTINEL, direct.get(8, 8, 8));
+            assertEquals(stone, direct.get(0, 0, 0));
+
+            direct.clearDirtyMesh();
+            LodGreedyMesher.SectionMeshData stagedMesh = LodGreedyMesher.mesh(direct);
+            assertEquals(true, stagedMesh.quadCount() >= 6);
+            assertEquals(true, direct.commitDenseToSvdag());
+            assertEquals(false, direct.hasDenseStaging());
+            assertEquals(false, direct.isDirtyMesh(), "commitDenseToSvdag must preserve clean dirtyMesh state");
+            assertEquals(true, arena.getUsedBytes() > 0L, "commitDenseToSvdag must compact into off-heap SVDAG pool");
+            LodGreedyMesher.SectionMeshData packedMesh = LodGreedyMesher.mesh(direct);
+            assertEquals(stagedMesh.quadCount(), packedMesh.quadCount());
+            assertEquals(0x0001000200030004L, direct.getAtlasUv(0, 0, 0));
+            direct.close();
+
+            int[] lod0Colors = colors.clone();
+            long[] lod0Uvs = uvs.clone();
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, lod0Colors, lod0Uvs))
+            ));
+            LodSection ingested = pyramid.getSection(0, 0, 4, 0);
+            assertNotNull(ingested);
+            assertEquals(true, ingested.hasDenseStaging(), "Autonomous LOD0 ingest should stage dense arrays cleanly");
+            assertNotNull(pyramid.getSection(1, 0, 2, 0), "LOD1 parent must still receive propagated voxels from staged LOD0");
+            assertEquals(true, ingested.commitDenseToSvdag());
+            assertEquals(false, ingested.hasDenseStaging());
+        }
+        assertEquals(baselineUsed, OffHeapTracker.getUsedBytes(), "All staged and committed sections must release cleanly");
+    }
+
 }

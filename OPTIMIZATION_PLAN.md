@@ -52,7 +52,7 @@
     - Агрегировать обновления для верхних уровней `LOD2..LOD7` (coalescing / отложенная пропагация по грязным колонкам вместо мгновенного пересчёта всей башни при каждом одиночном `LOD0`-чанке).
 - **Проверка:** `./gradlew test --console=plain` (`WorldgenVerificationTest`, `LodPyramidAndQueueTest`).
 
-## [x] Шаг 6. Динамическая трилинейная сетка плотности в `DetailLodChunkGenerator`
+## [x] Шаг 6. Динамическая трилинейная сетка плотности в `DetailLodChunkGenerator` (`46bbb83`)
 **Цель:** ускорить генерацию 3D-оболочки и пещер `LOD0` в 3–8× с сохранением 100% точности ванили и датапаков.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/bake/NoiseGraphCompiler.java`, `src/main/java/dev/seedgenlod/worldgen/DetailLodChunkGenerator.java`:
@@ -60,7 +60,7 @@
     - Для генераторов без `NoiseSettings` (`Tier.CUSTOM` / `BASE_COLUMN`) сохраняется штатный фолбэк.
 - **Проверка:** сравнительный тест точности поверхности и пещерного входа в `WorldgenVerificationTest`.
 
-## [ ] Шаг 7. Прямой мешинг `LOD0` из плотного буфера без лишнего SVDAG round-trip (Таблица п. 1)
+## [x] Шаг 7. Прямой мешинг `LOD0` из плотного буфера без лишнего SVDAG round-trip (Таблица п. 1)
 **Цель:** убрать ~25–35% лишнего CPU на двойной паковке-распаковке `SvdagBrickPool` при потоковой генерации `LOD0`.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/render/common/LodGreedyMesher.java`, `src/main/java/dev/seedgenlod/lod/LodSection.java`, `src/main/java/dev/seedgenlod/lod/LodColumnIngestor.java`, `src/main/java/dev/seedgenlod/render/common/LodMeshWorker.java`:

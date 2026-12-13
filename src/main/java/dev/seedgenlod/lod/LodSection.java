@@ -76,6 +76,8 @@ public final class LodSection implements AutoCloseable {
     private boolean hasBlockIds = false;
 
     @Nullable
+    private DenseStaging denseStaging = null;
+    @Nullable
     private int[] curveModelQuads = null;
     @Nullable
     private Map<Long, int[]> curveQuadsBySource = null;
@@ -130,6 +132,9 @@ public final class LodSection implements AutoCloseable {
     }
 
     public synchronized int get(int x, int y, int z) {
+        if (denseStaging != null) {
+            return denseStaging.colors[index(x, y, z)];
+        }
         if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return 0;
         }
@@ -152,6 +157,9 @@ public final class LodSection implements AutoCloseable {
     }
 
     public synchronized long getAtlasUv(int x, int y, int z) {
+        if (denseStaging != null) {
+            return denseStaging.uvs[index(x, y, z)];
+        }
         if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return 0L;
         }
@@ -171,7 +179,14 @@ public final class LodSection implements AutoCloseable {
     }
 
     public synchronized int getSubBox(int x, int y, int z) {
-        if (!hasSubBoxes || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+        if (!hasSubBoxes) {
+            return 0;
+        }
+        if (denseStaging != null) {
+            int[] sb = denseStaging.subBoxes;
+            return sb != null ? sb[index(x, y, z)] : 0;
+        }
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return 0;
         }
         long rootAddr = pool.getArena().addressOf(rootHandle);
@@ -190,7 +205,14 @@ public final class LodSection implements AutoCloseable {
     }
 
     public synchronized int getBlockId(int x, int y, int z) {
-        if (!hasBlockIds || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+        if (!hasBlockIds) {
+            return 0;
+        }
+        if (denseStaging != null) {
+            int[] bids = denseStaging.blockIds;
+            return bids != null ? bids[index(x, y, z)] : 0;
+        }
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return 0;
         }
         long rootAddr = pool.getArena().addressOf(rootHandle);
@@ -217,7 +239,23 @@ public final class LodSection implements AutoCloseable {
     }
 
     public synchronized int[] getDistinctBlockIds() {
-        if (!hasBlockIds || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+        if (!hasBlockIds) {
+            return new int[0];
+        }
+        if (denseStaging != null) {
+            int[] bids = denseStaging.blockIds;
+            if (bids == null) {
+                return new int[0];
+            }
+            IntOpenHashSet set = new IntOpenHashSet();
+            for (int id : bids) {
+                if (id != 0) {
+                    set.add(id);
+                }
+            }
+            return set.isEmpty() ? new int[0] : set.toIntArray();
+        }
+        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return new int[0];
         }
         long rootAddr = pool.getArena().addressOf(rootHandle);
@@ -239,6 +277,18 @@ public final class LodSection implements AutoCloseable {
      * skipping completely empty 4x4x4 bricks in O(1), or -1 if empty.
      */
     public synchronized int findColumnTopSolidY(int lx, int lz) {
+        if (denseStaging != null) {
+            int[] cols = denseStaging.colors;
+            int base = ((lz & 15) << 4) | (lx & 15);
+            for (int y = SIZE - 1; y >= 0; y--) {
+                int c = cols[(y << 8) | base];
+                int tag = (c >>> 24) & 0xFF;
+                if (c != 0 && tag != TAG_CROSS && tag != TAG_WATER) {
+                    return y;
+                }
+            }
+            return -1;
+        }
         if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return -1;
         }
@@ -342,6 +392,58 @@ public final class LodSection implements AutoCloseable {
         if (closed || pool.isClosed()) {
             return;
         }
+        if (denseStaging != null) {
+            int idx = index(x, y, z);
+            int prevColor = denseStaging.colors[idx];
+            long prevUv = denseStaging.uvs[idx];
+            int prevSub = denseStaging.subBoxes != null ? denseStaging.subBoxes[idx] : 0;
+            int prevBlock = denseStaging.blockIds != null ? denseStaging.blockIds[idx] : 0;
+            if (argb == 0) {
+                if (prevColor == 0) {
+                    return;
+                }
+                denseStaging.colors[idx] = 0;
+                denseStaging.uvs[idx] = 0L;
+                if (denseStaging.subBoxes != null) denseStaging.subBoxes[idx] = 0;
+                if (denseStaging.blockIds != null) denseStaging.blockIds[idx] = 0;
+                nonEmptyCount = Math.max(0, nonEmptyCount - 1);
+            } else {
+                if (prevColor == argb && prevUv == atlasUv && prevSub == subBox && prevBlock == blockId) {
+                    return;
+                }
+                if (prevColor == 0) {
+                    nonEmptyCount++;
+                }
+                denseStaging.colors[idx] = argb;
+                denseStaging.uvs[idx] = atlasUv;
+                if (subBox != 0) {
+                    if (denseStaging.subBoxes == null) {
+                        denseStaging.subBoxes = new int[VOLUME];
+                    }
+                    denseStaging.subBoxes[idx] = subBox;
+                    hasSubBoxes = true;
+                } else if (denseStaging.subBoxes != null) {
+                    denseStaging.subBoxes[idx] = 0;
+                }
+                if (blockId != 0) {
+                    if (denseStaging.blockIds == null) {
+                        denseStaging.blockIds = new int[VOLUME];
+                    }
+                    denseStaging.blockIds[idx] = blockId;
+                    hasBlockIds = true;
+                } else if (denseStaging.blockIds != null) {
+                    denseStaging.blockIds[idx] = 0;
+                }
+            }
+            if (nonEmptyCount <= 0) {
+                denseStaging = null;
+                hasSubBoxes = false;
+                hasBlockIds = false;
+            }
+            dirtyMesh = true;
+            dirtyDisk = true;
+            return;
+        }
         int bIdx = brickIndex(x, y, z);
         int lIdx = localIndex(x, y, z);
 
@@ -425,6 +527,7 @@ public final class LodSection implements AutoCloseable {
         if (closed || pool.isClosed()) {
             return;
         }
+        this.denseStaging = null;
         int totalNonEmpty = 0;
         boolean anySub = false;
         boolean anyBid = false;
@@ -502,26 +605,132 @@ public final class LodSection implements AutoCloseable {
     }
 
     /**
+     * Stages dense section voxel arrays in memory, deferring SVDAG brick packing until meshing or eviction.
+     * Speeds up LOD0 initial generation + propagation + greedy meshing by skipping immediate pack/unpack churn.
+     */
+    public void fillFromArrayDeferred(int[] srcColors, long[] srcUvs) {
+        fillFromArrayDeferred(srcColors, srcUvs, null, null, false);
+    }
+
+    public synchronized void fillFromArrayDeferred(
+            int[] srcColors,
+            long[] srcUvs,
+            @Nullable int[] srcSubBoxes,
+            @Nullable int[] srcBlockIds,
+            boolean takeOwnership
+    ) {
+        if (closed || pool.isClosed()) {
+            return;
+        }
+        int totalNonEmpty = 0;
+        boolean anySub = false;
+        boolean anyBid = false;
+        for (int i = 0; i < VOLUME; i++) {
+            int c = srcColors[i];
+            if (c != 0) {
+                totalNonEmpty++;
+                if (srcSubBoxes != null && srcSubBoxes[i] != 0) anySub = true;
+                if (srcBlockIds != null && srcBlockIds[i] != 0) anyBid = true;
+            } else if (takeOwnership) {
+                srcUvs[i] = 0L;
+                if (srcSubBoxes != null) srcSubBoxes[i] = 0;
+                if (srcBlockIds != null) srcBlockIds[i] = 0;
+            }
+        }
+
+        releaseAllNativeLocked();
+        if (totalNonEmpty == 0) {
+            this.denseStaging = null;
+            this.nonEmptyCount = 0;
+            this.hasSubBoxes = false;
+            this.hasBlockIds = false;
+            this.dirtyMesh = true;
+            this.dirtyDisk = true;
+            return;
+        }
+
+        int[] dstColors = takeOwnership ? srcColors : srcColors.clone();
+        long[] dstUvs = takeOwnership ? srcUvs : srcUvs.clone();
+        int[] dstSubs = anySub ? (takeOwnership ? srcSubBoxes : srcSubBoxes.clone()) : null;
+        int[] dstBids = anyBid ? (takeOwnership ? srcBlockIds : srcBlockIds.clone()) : null;
+        if (!takeOwnership) {
+            for (int i = 0; i < VOLUME; i++) {
+                if (dstColors[i] == 0) {
+                    dstUvs[i] = 0L;
+                    if (dstSubs != null) dstSubs[i] = 0;
+                    if (dstBids != null) dstBids[i] = 0;
+                }
+            }
+        }
+
+        this.denseStaging = new DenseStaging(dstColors, dstUvs, dstSubs, dstBids);
+        this.nonEmptyCount = totalNonEmpty;
+        this.hasSubBoxes = anySub;
+        this.hasBlockIds = anyBid;
+        this.dirtyMesh = true;
+        this.dirtyDisk = true;
+    }
+
+    public boolean hasDenseStaging() {
+        return denseStaging != null;
+    }
+
+    /**
+     * Compresses staged dense voxel arrays into off-heap deduplicated SVDAG bricks and frees dense buffers.
+     */
+    public synchronized boolean commitDenseToSvdag() {
+        DenseStaging staged = this.denseStaging;
+        if (staged == null) {
+            return false;
+        }
+        if (closed || pool.isClosed()) {
+            this.denseStaging = null;
+            return false;
+        }
+        boolean prevDirtyMesh = this.dirtyMesh;
+        boolean prevDirtyDisk = this.dirtyDisk;
+        this.denseStaging = null;
+        fillFromArray(staged.colors, staged.uvs, staged.subBoxes, staged.blockIds);
+        this.dirtyMesh = prevDirtyMesh;
+        this.dirtyDisk = prevDirtyDisk;
+        return true;
+    }
+
+    /**
      * Interior Rock Collapsing: replaces buried opaque voxels strictly inside (1..14)^3
      * surrounded on all 6 faces by opaque voxels with {@link #SOLID_INTERIOR_SENTINEL},
      * allowing hidden core 4x4x4 bricks to collapse into zero-byte uniform SVDAG nodes.
      */
     public synchronized boolean collapseInterior() {
-        if (nonEmptyCount < 343 || rootHandle == OffHeapSlabArena.NULL_HANDLE) { // min 7x7x7 needed for inner cube
+        if (nonEmptyCount < 343 || (denseStaging == null && rootHandle == OffHeapSlabArena.NULL_HANDLE)) { // min 7x7x7 needed for inner cube
             return false;
         }
         SectionScratch s = SCRATCH.get();
-        Arrays.fill(s.secUvs, 0L);
-        if (hasSubBoxes) Arrays.fill(s.secSubBoxes, 0);
-        if (hasBlockIds) Arrays.fill(s.secBlockIds, 0);
-        extractToScratchLocked(
-                s.secColors, s.secUvs,
-                hasSubBoxes ? s.secSubBoxes : null,
-                hasBlockIds ? s.secBlockIds : null
-        );
+        int[] colors;
+        long[] uvs;
+        int[] subBoxes;
+        int[] blockIds;
+        if (denseStaging != null) {
+            colors = denseStaging.colors;
+            uvs = denseStaging.uvs;
+            subBoxes = denseStaging.subBoxes;
+            blockIds = denseStaging.blockIds;
+        } else {
+            Arrays.fill(s.secUvs, 0L);
+            if (hasSubBoxes) Arrays.fill(s.secSubBoxes, 0);
+            if (hasBlockIds) Arrays.fill(s.secBlockIds, 0);
+            extractToScratchLocked(
+                    s.secColors, s.secUvs,
+                    hasSubBoxes ? s.secSubBoxes : null,
+                    hasBlockIds ? s.secBlockIds : null
+            );
+            colors = s.secColors;
+            uvs = s.secUvs;
+            subBoxes = hasSubBoxes ? s.secSubBoxes : null;
+            blockIds = hasBlockIds ? s.secBlockIds : null;
+        }
 
         boolean[] opaque = s.opaqueMask;
-        int[] colors = s.secColors;
         for (int i = 0; i < VOLUME; i++) {
             int c = colors[i];
             opaque[i] = c != 0 && (c == SOLID_INTERIOR_SENTINEL || isSolidOpaqueTag((c >>> 24) & 0xFF));
@@ -540,22 +749,18 @@ public final class LodSection implements AutoCloseable {
                             && opaque[idx + 16] && opaque[idx - 16]
                             && opaque[idx + 256] && opaque[idx - 256]) {
                         colors[idx] = SOLID_INTERIOR_SENTINEL;
-                        s.secUvs[idx] = 0L;
-                        if (hasSubBoxes) s.secSubBoxes[idx] = 0;
-                        if (hasBlockIds) s.secBlockIds[idx] = 0;
+                        uvs[idx] = 0L;
+                        if (subBoxes != null) subBoxes[idx] = 0;
+                        if (blockIds != null) blockIds[idx] = 0;
                         changed = true;
                     }
                 }
             }
         }
-        if (changed) {
+        if (changed && denseStaging == null) {
             boolean prevDirtyMesh = dirtyMesh;
             boolean prevDirtyDisk = dirtyDisk;
-            fillFromArray(
-                    colors, s.secUvs,
-                    hasSubBoxes ? s.secSubBoxes : null,
-                    hasBlockIds ? s.secBlockIds : null
-            );
+            fillFromArray(colors, uvs, subBoxes, blockIds);
             this.dirtyMesh = prevDirtyMesh;
             this.dirtyDisk = prevDirtyDisk;
         }
@@ -591,6 +796,21 @@ public final class LodSection implements AutoCloseable {
     public synchronized boolean hasQuadrantContent(int octX, int octZ) {
         if (isColumnRefined(octX + 1, octZ + 1) || isColumnRefined(octX + 6, octZ + 6)) {
             return true;
+        }
+        if (denseStaging != null) {
+            int[] cols = denseStaging.colors;
+            for (int y = 0; y < SIZE; y++) {
+                int yOff = y << 8;
+                for (int dz = 0; dz < 8; dz++) {
+                    int row = yOff | ((octZ + dz) << 4) | octX;
+                    for (int dx = 0; dx < 8; dx++) {
+                        if (cols[row + dx] != 0) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
         }
         if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return false;
@@ -688,14 +908,18 @@ public final class LodSection implements AutoCloseable {
      * Face index matches LodGreedyMesher: 0:+X(x=0), 1:-X(x=15), 2:+Y(y=0), 3:-Y(y=15), 4:+Z(z=0), 5:-Z(z=15).
      */
     public synchronized void extractBoundarySlice(int face, int[] outPlane256) {
-        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
-            Arrays.fill(outPlane256, 0);
-            return;
-        }
-        long rootAddr = pool.getArena().addressOf(rootHandle);
-        if (rootAddr == 0L) {
-            Arrays.fill(outPlane256, 0);
-            return;
+        int[] stagedColors = denseStaging != null ? denseStaging.colors : null;
+        long rootAddr = 0L;
+        if (stagedColors == null) {
+            if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+                Arrays.fill(outPlane256, 0);
+                return;
+            }
+            rootAddr = pool.getArena().addressOf(rootHandle);
+            if (rootAddr == 0L) {
+                Arrays.fill(outPlane256, 0);
+                return;
+            }
         }
         int fixed = (face == 0 || face == 2 || face == 4) ? 0 : 15;
         for (int v = 0; v < SIZE; v++) {
@@ -717,21 +941,26 @@ public final class LodSection implements AutoCloseable {
                     case 4, 5 -> fixed;
                     default -> 0;
                 };
-                long ref = MemoryUtil.memGetLong(rootAddr + ((long) brickIndex(x, y, z) << 3));
-                int val;
-                if (ref == 0L) {
-                    val = 0;
-                } else if (isUniformInline(ref)) {
-                    val = decodeUniformInlineColor(ref);
+                if (stagedColors != null) {
+                    outPlane256[rowBase + u] = stagedColors[index(x, y, z)];
                 } else {
-                    val = pool.readVoxelColor(ref, localIndex(x, y, z));
+                    long ref = MemoryUtil.memGetLong(rootAddr + ((long) brickIndex(x, y, z) << 3));
+                    int val;
+                    if (ref == 0L) {
+                        val = 0;
+                    } else if (isUniformInline(ref)) {
+                        val = decodeUniformInlineColor(ref);
+                    } else {
+                        val = pool.readVoxelColor(ref, localIndex(x, y, z));
+                    }
+                    outPlane256[rowBase + u] = val;
                 }
-                outPlane256[rowBase + u] = val;
             }
         }
     }
 
     public synchronized void clear() {
+        denseStaging = null;
         releaseAllNativeLocked();
         Arrays.fill(refinedCols, 0L);
         refinedColCount = 0;
@@ -747,6 +976,7 @@ public final class LodSection implements AutoCloseable {
     @Override
     public synchronized void close() {
         closed = true;
+        denseStaging = null;
         releaseAllNativeLocked();
         nonEmptyCount = 0;
         hasSubBoxes = false;
@@ -755,7 +985,7 @@ public final class LodSection implements AutoCloseable {
 
     public synchronized int[] exportColorsForDisk() {
         int[] out = new int[VOLUME];
-        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+        if (denseStaging == null && rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return out;
         }
         SectionScratch s = SCRATCH.get();
@@ -765,7 +995,7 @@ public final class LodSection implements AutoCloseable {
 
     public synchronized long[] exportUvsForDisk() {
         long[] out = new long[VOLUME];
-        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+        if (denseStaging == null && rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return out;
         }
         SectionScratch s = SCRATCH.get();
@@ -775,7 +1005,7 @@ public final class LodSection implements AutoCloseable {
 
     @Nullable
     public synchronized int[] exportSubBoxesForDisk() {
-        if (!hasSubBoxes || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+        if (!hasSubBoxes || (denseStaging == null && rootHandle == OffHeapSlabArena.NULL_HANDLE)) {
             return null;
         }
         int[] out = new int[VOLUME];
@@ -786,7 +1016,7 @@ public final class LodSection implements AutoCloseable {
 
     @Nullable
     public synchronized int[] exportBlockIdsForDisk() {
-        if (!hasBlockIds || rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+        if (!hasBlockIds || (denseStaging == null && rootHandle == OffHeapSlabArena.NULL_HANDLE)) {
             return null;
         }
         int[] out = new int[VOLUME];
@@ -957,6 +1187,25 @@ public final class LodSection implements AutoCloseable {
             @Nullable int[] outSubBoxes,
             @Nullable int[] outBlockIds
     ) {
+        if (denseStaging != null) {
+            System.arraycopy(denseStaging.colors, 0, outColors, 0, VOLUME);
+            System.arraycopy(denseStaging.uvs, 0, outUvs, 0, VOLUME);
+            if (outSubBoxes != null) {
+                if (denseStaging.subBoxes != null) {
+                    System.arraycopy(denseStaging.subBoxes, 0, outSubBoxes, 0, VOLUME);
+                } else {
+                    Arrays.fill(outSubBoxes, 0);
+                }
+            }
+            if (outBlockIds != null) {
+                if (denseStaging.blockIds != null) {
+                    System.arraycopy(denseStaging.blockIds, 0, outBlockIds, 0, VOLUME);
+                } else {
+                    Arrays.fill(outBlockIds, 0);
+                }
+            }
+            return;
+        }
         Arrays.fill(outColors, 0);
         if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
             return;
@@ -997,6 +1246,22 @@ public final class LodSection implements AutoCloseable {
                     }
                 }
             }
+        }
+    }
+
+    private static final class DenseStaging {
+        final int[] colors;
+        final long[] uvs;
+        @Nullable
+        int[] subBoxes;
+        @Nullable
+        int[] blockIds;
+
+        DenseStaging(int[] colors, long[] uvs, @Nullable int[] subBoxes, @Nullable int[] blockIds) {
+            this.colors = colors;
+            this.uvs = uvs;
+            this.subBoxes = subBoxes;
+            this.blockIds = blockIds;
         }
     }
 

@@ -352,7 +352,7 @@ final class LodColumnIngestor {
             boolean changed;
             synchronized (sec) {
                 if (level == 0) {
-                    sec.fillFromArray(secData.colors(), secData.uvs(), secData.subBoxes(), secData.blockIds());
+                    sec.fillFromArrayDeferred(secData.colors(), secData.uvs(), secData.subBoxes(), secData.blockIds(), true);
                     sec.collapseInterior();
                     sec.setOriginFlags(LodSection.ORIGIN_SEEDGEN);
                     changed = true;

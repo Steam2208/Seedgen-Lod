@@ -119,6 +119,7 @@ public final class LodMeshWorker {
                             section.lodLevel, section.sx, section.sy, section.sz);
                     LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(
                             section, neighbors, quadProvider, caveCoveredMask, neighborBorderCaveMask);
+                    section.commitDenseToSvdag();
                     readyMeshes.add(mesh);
                 } catch (Throwable e) {
                     if (loggedMeshErrors.incrementAndGet() <= 10) {
