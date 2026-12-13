@@ -76,6 +76,14 @@ public final class Config {
             .comment("Compute GPU toroidal heightfield long-range mountain sun shadows across 1..8km (Stage 8.7).")
             .define("terrainSunShadows", true);
 
+    public static final ModConfigSpec.BooleanValue NEAR_LOD_SHADOWS = BUILDER
+            .comment("Render near-ring LODs up to the shaderpack's shadowDistance into shadowtex0 for seamless vanilla-to-LOD shadows.")
+            .define("nearLodShadows", true);
+
+    public static final ModConfigSpec.BooleanValue DEBUG_F3_OVERLAY = BUILDER
+            .comment("Append [seedgenlod] diagnostic lines to the F3 debug screen.")
+            .define("debugF3Overlay", true);
+
     public static final ModConfigSpec SPEC = BUILDER.build();
 
     private Config() {

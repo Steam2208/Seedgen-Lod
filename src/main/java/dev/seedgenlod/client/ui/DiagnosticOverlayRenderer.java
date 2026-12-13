@@ -74,6 +74,9 @@ public final class DiagnosticOverlayRenderer {
     }
 
     public void onDebugText(CustomizeGuiOverlayEvent.DebugText event) {
+        if (Config.SPEC.isLoaded() && !Config.DEBUG_F3_OVERLAY.get()) {
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         for (String line : buildDiagnosticLines(mc)) {
             event.getLeft().add("[" + SeedgenLodMod.MODID + "] " + line);
