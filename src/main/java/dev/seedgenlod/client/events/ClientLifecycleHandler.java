@@ -44,6 +44,7 @@ public final class ClientLifecycleHandler {
     private final WorldBakeManager worldBakeManager;
     private final ClientVisualBake clientVisualBake;
     private final ExecutorService chunkIngestExecutor;
+    private final java.util.Set<Long> pendingChunkIngests = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final AtomicLong worldEpoch = new AtomicLong(0L);
 
     private String lastStorageKey;
@@ -108,6 +109,7 @@ public final class ClientLifecycleHandler {
             if (!combined.equals(lastStorageKey) && cacheWorldKey != null) {
                 lastStorageKey = combined;
                 worldEpoch.incrementAndGet();
+                pendingChunkIngests.clear();
                 DirtyChunkRefreshQueue.INSTANCE.clear();
                 DirtyChunkRefreshQueue.VANILLA_INSTANCE.clear();
                 lodPyramid.clear();
@@ -168,6 +170,11 @@ public final class ClientLifecycleHandler {
             return;
         }
         seedgenManager.markChunkKnown(chunk.getPos().x, chunk.getPos().z);
+        if (chunk instanceof LevelChunk lc && !lc.isLightCorrect()) {
+            // Re-ingest once client skylight arrives so surface plants/models near border never turn cave-dark
+            DirtyChunkRefreshQueue.markVanillaBlockChanged(
+                    chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ());
+        }
         enqueueChunkIngest(chunk, true);
     }
 
@@ -195,6 +202,7 @@ public final class ClientLifecycleHandler {
         }
         DirtyChunkRefreshQueue.INSTANCE.clear();
         DirtyChunkRefreshQueue.VANILLA_INSTANCE.clear();
+        pendingChunkIngests.clear();
         RailwayCompat.clearActivePyramid();
         seedgenManager.resetSession();
         lodPyramid.flushDirtyToDisk();
@@ -205,13 +213,23 @@ public final class ClientLifecycleHandler {
     }
 
     private void enqueueChunkIngest(ChunkAccess chunk, boolean fromRealClientChunk) {
+        long chunkKey = chunk.getPos().toLong();
+        if (!pendingChunkIngests.add(chunkKey)) {
+            return;
+        }
         LodWorldPyramid.ChunkSnapshot snap = LodWorldPyramid.snapshotChunk(chunk, fromRealClientChunk);
         if (snap == null) {
+            pendingChunkIngests.remove(chunkKey);
             return;
         }
         long epoch = worldEpoch.get();
-        chunkIngestExecutor.execute(() -> lodPyramid.ingestSnapshotIfEpoch(
-                snap, fromRealClientChunk, () -> worldEpoch.get() == epoch));
+        chunkIngestExecutor.execute(() -> {
+            try {
+                lodPyramid.ingestSnapshotIfEpoch(snap, fromRealClientChunk, () -> worldEpoch.get() == epoch);
+            } finally {
+                pendingChunkIngests.remove(chunkKey);
+            }
+        });
     }
 }
 

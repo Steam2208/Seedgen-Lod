@@ -1791,4 +1791,34 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void regressionGrowCopyBytesAndDirtyMeshPriority() {
+        // 1) LodGpuArena growSectionBuffers must never read past oldCapacity even when sectionCount == oldCapacity + 1
+        long maxOldBytes = 16384L * 48L;
+        assertEquals(maxOldBytes,
+                dev.seedgenlod.render.common.LodGpuArena.computeSectionCopyBytes(16384, 16385),
+                "Grow copy size must clamp to oldCapacity so glCopyBufferSubData never raises GL_INVALID_VALUE");
+
+        // 2) LodWorldPyramid.drainDirtyMeshKeys prioritizes covering coarse LOD7/LOD4 near player over outer LOD0s
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setPriorityCenterChunk(-9, -11);
+            LodSection outerLod0 = pyramid.getOrCreateSection(0, 12, 4, 12);
+            outerLod0.set(1, 1, 1, 0xFF448833, 1L);
+            pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, 12, 4, 12));
+            LodSection coveringLod7 = pyramid.getOrCreateSection(7, -1, 0, -1);
+            coveringLod7.set(1, 1, 1, 0xFF557744, 2L);
+            pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(7, -1, 0, -1));
+            LodSection coveringLod4 = pyramid.getOrCreateSection(4, -1, 0, -1);
+            coveringLod4.set(1, 1, 1, 0xFF557744, 3L);
+            pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(4, -1, 0, -1));
+
+            var drained = pyramid.drainDirtyMeshKeys(2);
+            assertEquals(2, drained.size());
+            assertEquals(true, drained.contains(LodWorldPyramid.packKey(7, -1, 0, -1)),
+                    "Covering LOD7 parent around player must drain immediately in nearest bucket");
+            assertEquals(true, drained.contains(LodWorldPyramid.packKey(4, -1, 0, -1)),
+                    "Covering LOD4 around player must not starve behind outer LOD0 sections");
+        }
+    }
+
 }

@@ -383,10 +383,13 @@ public final class LodWorldPyramid implements AutoCloseable {
         CreateTrackCompat.CurvedTrackData curveData = CreateTrackCompat.CurvedTrackData.EMPTY;
         DataLayer[] skyLightSections = null;
         byte[][][] neighborBorderOpenSky = null;
-        if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
+        if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk
+                && levelChunk.isLightCorrect()) {
             curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
             skyLightSections = captureSkyLightSections(levelChunk, src.length);
             neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, copied);
+        } else if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
+            curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
         }
         return new ChunkSnapshot(
                 chunk.getPos(), chunk.getMinSection(), copied, curveData, skyLightSections, neighborBorderOpenSky
@@ -540,8 +543,10 @@ public final class LodWorldPyramid implements AutoCloseable {
             byte[][][] neighborBorderOpenSky = null;
             if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
                 curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
-                skyLightSections = captureSkyLightSections(levelChunk, chunk.getSections().length);
-                neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, chunk.getSections());
+                if (levelChunk.isLightCorrect()) {
+                    skyLightSections = captureSkyLightSections(levelChunk, chunk.getSections().length);
+                    neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, chunk.getSections());
+                }
             }
             ingestor.ingestSectionsInternal(
                     chunk.getPos(), chunk.getMinSection(), chunk.getSections(),
@@ -650,15 +655,10 @@ public final class LodWorldPyramid implements AutoCloseable {
         for (int i = 0; i < buckets.length; i++) {
             buckets[i].clear();
         }
-        // Unboxed O(N) 5-shell radial bucketing: scans without boxing/allocations and only sorts the winning shell(s)
+        // Unboxed O(N) 5-shell radial bucketing by column AABB distance: covering LOD4..7 columns around player stay responsive
         for (Long boxed : dirtyMeshKeys) {
             long k = boxed;
-            int lvl = unpackLevel(k);
-            int scale = 1 << lvl;
-            int dist = Math.max(
-                    Math.abs(unpackSx(k) * scale + (scale >> 1) - centerX),
-                    Math.abs(unpackSz(k) * scale + (scale >> 1) - centerZ)
-            );
+            int dist = columnAabbDistChunks(k, centerX, centerZ);
             int b = (dist <= 4) ? 0 : ((dist <= 12) ? 1 : ((dist <= 28) ? 2 : ((dist <= 64) ? 3 : 4)));
             buckets[b].add(k);
         }
@@ -673,13 +673,12 @@ public final class LodWorldPyramid implements AutoCloseable {
                 list.sort((a, c) -> {
                     int la = unpackLevel(a);
                     int lc = unpackLevel(c);
-                    int sa = 1 << la;
-                    int sc = 1 << lc;
-                    int da = Math.max(Math.abs(unpackSx(a) * sa + (sa >> 1) - centerX),
-                            Math.abs(unpackSz(a) * sa + (sa >> 1) - centerZ));
-                    int dc = Math.max(Math.abs(unpackSx(c) * sc + (sc >> 1) - centerX),
-                            Math.abs(unpackSz(c) * sc + (sc >> 1) - centerZ));
-                    int cmp = Integer.compare((da >> 2) + (la << 1), (dc >> 2) + (lc << 1));
+                    int da = columnAabbDistChunks(a, centerX, centerZ);
+                    int dc = columnAabbDistChunks(c, centerX, centerZ);
+                    int cmp = Integer.compare(da >> 2, dc >> 2);
+                    if (cmp != 0) return cmp;
+                    // Within the same shell, prioritize covering coarse parents (LOD7->4) before fine LOD0 flood
+                    cmp = Integer.compare((la >= 3 && da <= 16) ? -la : la, (lc >= 3 && dc <= 16) ? -lc : lc);
                     if (cmp != 0) return cmp;
                     cmp = Integer.compare(da, dc);
                     if (cmp != 0) return cmp;
@@ -699,6 +698,17 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
         }
         return drained;
+    }
+
+    private static int columnAabbDistChunks(long packedKey, int refChunkX, int refChunkZ) {
+        int scale = 1 << unpackLevel(packedKey);
+        int minChX = unpackSx(packedKey) * scale;
+        int minChZ = unpackSz(packedKey) * scale;
+        int dx = (refChunkX < minChX) ? (minChX - refChunkX)
+                : ((refChunkX >= minChX + scale) ? (refChunkX - (minChX + scale - 1)) : 0);
+        int dz = (refChunkZ < minChZ) ? (minChZ - refChunkZ)
+                : ((refChunkZ >= minChZ + scale) ? (refChunkZ - (minChZ + scale - 1)) : 0);
+        return Math.max(dx, dz);
     }
 
     public int getSectionCount() {

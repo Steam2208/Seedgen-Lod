@@ -65,6 +65,7 @@ public final class SpiralChunkQueue {
     private final int[] segmentPassed = new int[RINGS];
     private final boolean[] ringDone = new boolean[RINGS];
     private int fillMixCounter = 0;
+    private int fineCursor = 0;
     private int coarseCursor = 3;
     private boolean initialized = false;
 
@@ -81,6 +82,7 @@ public final class SpiralChunkQueue {
         this.coarsePending.clear();
         this.knownTasks.clear();
         this.fillMixCounter = 0;
+        this.fineCursor = 0;
         this.pollMixCounter = 0;
         this.coarseCursor = 3;
         for (int r = 0; r < RINGS; r++) {
@@ -589,9 +591,13 @@ public final class SpiralChunkQueue {
         }
     }
 
+    private static final int[] FINE_RING_PATTERN = {0, 0, 1, 2, 3};
+
     private int pickNextFineRing() {
-        for (int r = minAltitudeLod; r <= 3; r++) {
-            if (!ringDone[r]) {
+        for (int attempt = 0; attempt < FINE_RING_PATTERN.length; attempt++) {
+            int r = FINE_RING_PATTERN[(fineCursor + attempt) % FINE_RING_PATTERN.length];
+            if (r >= minAltitudeLod && !ringDone[r]) {
+                fineCursor = (fineCursor + attempt + 1) % FINE_RING_PATTERN.length;
                 return r;
             }
         }

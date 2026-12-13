@@ -363,6 +363,12 @@ public final class SeedgenManager {
         }
 
         maintenanceTickCounter++;
+        if (maintenanceTickCounter % 25 == 0) {
+            LodWorldPyramid flushPyramid = this.lodPyramid;
+            if (flushPyramid != null) {
+                executor.execute(() -> flushPyramid.flushDirtyBatch(256));
+            }
+        }
         if (maintenanceTickCounter >= 100) {
             maintenanceTickCounter = 0;
             LodWorldPyramid pyramid = this.lodPyramid;
@@ -376,7 +382,6 @@ public final class SeedgenManager {
                 int fcz = evictQt != null ? evictQt.getPinnedFocusChunkZ() : 0;
                 int fRad = evictQt != null ? evictQt.getPinnedFocusRadiusChunks() : 0;
                 executor.execute(() -> {
-                    pyramid.flushDirtyBatch(64);
                     var evicted = pyramid.evictDistantFineLods(
                             px, pz, lod0Keep, true,
                             evictQt != null ? evictQt::isColumnGpuReady : null,

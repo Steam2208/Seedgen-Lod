@@ -114,7 +114,8 @@ public final class SeedTerrainGenerator {
     private final ConcurrentHashMap<Long, ProtoChunk> surfaceCache = new ConcurrentHashMap<>();
     private final Queue<Long> surfaceCacheOrder = new ConcurrentLinkedQueue<>();
     private final FastLodColumnGenerator fastLodGenerator = new FastLodColumnGenerator(this);
-    private static final int MAX_SURFACE_CACHE = 384;
+    private final int maxSurfaceCache;
+    private static final int BASE_SURFACE_CACHE = 384;
     private static final AtomicInteger LOGGED_FEATURE_ERRORS = new AtomicInteger(0);
     private static final AtomicInteger LOGGED_FEATURE_SUMMARY = new AtomicInteger(0);
 
@@ -202,6 +203,8 @@ public final class SeedTerrainGenerator {
         }
         this.worldGenContext = new WorldGenerationContext(this.chunkGenerator, heightAccessor);
         this.noOpStructureManager = new NoOpStructureManager(seed);
+        int secCount = Math.max(1, heightAccessor.getSectionsCount());
+        this.maxSurfaceCache = Math.max(48, Math.min(BASE_SURFACE_CACHE, (BASE_SURFACE_CACHE * 24) / secCount));
     }
 
     public static boolean overridesTerrainFill(NoiseBasedChunkGenerator gen) {
@@ -453,7 +456,7 @@ public final class SeedTerrainGenerator {
         ));
         ProtoChunk existing = surfaceCache.putIfAbsent(key, chunk);
         if (existing == null) {
-            NoiseGraphCompiler.recordAndTrimMap(surfaceCache, surfaceCacheOrder, key, MAX_SURFACE_CACHE);
+            NoiseGraphCompiler.recordAndTrimMap(surfaceCache, surfaceCacheOrder, key, maxSurfaceCache);
         }
         return existing != null ? existing : chunk;
     }

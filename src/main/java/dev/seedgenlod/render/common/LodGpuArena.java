@@ -466,18 +466,27 @@ public final class LodGpuArena {
         return newBuffer;
     }
 
+    public static long computeSectionCopyBytes(int oldCapacity, int sectionCount) {
+        int clamped = Math.max(0, Math.min(oldCapacity, sectionCount));
+        return (long) clamped * BYTES_PER_SECTION_META;
+    }
+
     private void growSectionBuffers() {
-        int newCap = sectionCapacity * 2;
+        int oldCapacity = sectionCapacity;
+        int newCap = oldCapacity * 2;
+        long copyBytes = computeSectionCopyBytes(oldCapacity, sectionCount);
 
         int newMeta = GL15C.glGenBuffers();
         GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, newMeta);
         GL15C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, (long) newCap * BYTES_PER_SECTION_META, GL15C.GL_DYNAMIC_DRAW);
 
-        GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, sectionMetaSsbo);
-        GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, newMeta);
-        GL31C.glCopyBufferSubData(GL31C.GL_COPY_READ_BUFFER, GL31C.GL_COPY_WRITE_BUFFER, 0L, 0L, (long) sectionCount * BYTES_PER_SECTION_META);
-        GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
-        GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0);
+        if (copyBytes > 0L) {
+            GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, sectionMetaSsbo);
+            GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, newMeta);
+            GL31C.glCopyBufferSubData(GL31C.GL_COPY_READ_BUFFER, GL31C.GL_COPY_WRITE_BUFFER, 0L, 0L, copyBytes);
+            GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
+            GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0);
+        }
         GL15C.glDeleteBuffers(sectionMetaSsbo);
         sectionMetaSsbo = newMeta;
 

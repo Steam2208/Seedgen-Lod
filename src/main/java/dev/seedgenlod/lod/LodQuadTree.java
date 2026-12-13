@@ -618,7 +618,7 @@ public final class LodQuadTree {
             node.wasSplit = wantsSplit;
             if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && !wantsSplit) {
                 demandScratch.add(new DemandItem(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq));
-            } else if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && node.level <= 6) {
+            } else if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && node.level <= MAX_LEVEL) {
                 demandScratch.add(new DemandItem(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq));
             }
             if (node.children != null) {

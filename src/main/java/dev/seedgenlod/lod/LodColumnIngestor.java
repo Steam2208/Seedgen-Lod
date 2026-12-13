@@ -708,8 +708,11 @@ final class LodColumnIngestor {
                             boolean isDarkCave;
                             if (vanillaAdjSky >= 0) {
                                 // Real vanilla skylight (including cross-chunk open borders):
-                                // sunlit cliffs/slopes never darken; only enclosed faces at skyLight <= 1 are caves.
-                                isDarkCave = vanillaAdjSky <= 1;
+                                // top open-sky column surface can never be enclosed in a cave even if light races.
+                                boolean openSkyColumnTop = opaqueMask[idx]
+                                        && caveSurfaceRoofY[col] == wy
+                                        && caveSolidCover[col] <= 1;
+                                isDarkCave = !openSkyColumnTop && vanillaAdjSky <= 1;
                             } else {
                                 boolean onChunkBorder = (x == 0 || x == 15 || z == 0 || z == 15);
                                 isDarkCave = !(skyLightSections != null && onChunkBorder)
