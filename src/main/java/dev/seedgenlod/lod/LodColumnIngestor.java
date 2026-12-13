@@ -21,6 +21,7 @@ import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,8 +36,16 @@ final class LodColumnIngestor {
     private final LodWorldPyramid pyramid;
     private final LodPyramidPropagator propagator;
 
+    private static final int MAX_RETAINED_OVERHANG_CHUNKS = 4096;
+
     private final Set<Long> generatedSeedChunks = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Long, List<RegionWorldGenLevel.OverhangBlock>> pendingOverhangs = new ConcurrentHashMap<>();
+    private final Map<Long, List<RegionWorldGenLevel.OverhangBlock>> retainedOverhangs = new LinkedHashMap<>(256, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Long, List<RegionWorldGenLevel.OverhangBlock>> eldest) {
+            return size() > MAX_RETAINED_OVERHANG_CHUNKS;
+        }
+    };
     private final ConcurrentHashMap<Long, List<CreateTrackCompat.TrackVoxel>> pendingTrackVoxels = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Map<Long, Map<Integer, int[]>>> pendingCurveQuads = new ConcurrentHashMap<>();
     private final Object overhangLock = new Object();
@@ -48,15 +57,24 @@ final class LodColumnIngestor {
 
     void onChunkEvicted(long chunkKey) {
         generatedSeedChunks.remove(chunkKey);
+        synchronized (overhangLock) {
+            retainedOverhangs.remove(chunkKey);
+        }
     }
 
     void removePendingOverhangs(long chunkKey) {
         pendingOverhangs.remove(chunkKey);
+        synchronized (overhangLock) {
+            retainedOverhangs.remove(chunkKey);
+        }
     }
 
     void clearPending() {
         generatedSeedChunks.clear();
         pendingOverhangs.clear();
+        synchronized (overhangLock) {
+            retainedOverhangs.clear();
+        }
         pendingTrackVoxels.clear();
         pendingCurveQuads.clear();
     }
@@ -396,6 +414,19 @@ final class LodColumnIngestor {
         synchronized (overhangLock) {
             generatedSeedChunks.add(centerKey);
             waitingForCenter = pendingOverhangs.remove(centerKey);
+            List<RegionWorldGenLevel.OverhangBlock> retained = retainedOverhangs.get(centerKey);
+            if (retained != null && !retained.isEmpty()) {
+                List<RegionWorldGenLevel.OverhangBlock> combined = new ArrayList<>(
+                        retained.size() + (waitingForCenter != null ? waitingForCenter.size() : 0));
+                combined.addAll(retained);
+                if (waitingForCenter != null) {
+                    combined.addAll(waitingForCenter);
+                    retained.addAll(waitingForCenter);
+                }
+                waitingForCenter = combined;
+            } else if (waitingForCenter != null && !waitingForCenter.isEmpty()) {
+                retainedOverhangs.put(centerKey, new ArrayList<>(waitingForCenter));
+            }
             waitingTracks = pendingTrackVoxels.remove(centerKey);
             waitingCurves = pendingCurveQuads.remove(centerKey);
 
@@ -406,6 +437,11 @@ final class LodColumnIngestor {
                     continue;
                 }
                 if (generatedSeedChunks.contains(neighborKey)) {
+                    retainedOverhangs.compute(neighborKey, (k, existing) -> {
+                        List<RegionWorldGenLevel.OverhangBlock> merged = existing != null ? existing : new ArrayList<>(blocks.size());
+                        merged.addAll(blocks);
+                        return merged;
+                    });
                     readyNeighbors.add(entry);
                 } else {
                     pendingOverhangs.compute(neighborKey, (k, existing) -> {

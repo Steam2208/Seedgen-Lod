@@ -1821,4 +1821,24 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void demandOrPreloadCheckDoesNotStarveOnBackgroundSpirals() {
+        dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue queue =
+                new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 128);
+        assertEquals(false, queue.hasDemandOrPreloadWork(),
+                "Fresh queue with only background spiral generation must not block Pass-2 upgrades");
+
+        long demandKey = LodWorldPyramid.packKey(1, 5, 0, 5);
+        assertEquals(true, queue.enqueueDemandPriority(demandKey));
+        assertEquals(true, queue.hasDemandOrPreloadWork(),
+                "Active viewport demand task must report urgent work");
+
+        long[] batch = new long[1];
+        assertEquals(1, queue.pollBatch(batch, 1));
+        assertEquals(demandKey, batch[0]);
+        assertEquals(false, queue.hasDemandOrPreloadWork(),
+                "Once viewport demand drains, Pass-2 detail upgrades must be permitted alongside spirals");
+    }
+
 }

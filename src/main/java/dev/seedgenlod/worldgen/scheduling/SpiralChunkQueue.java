@@ -470,6 +470,13 @@ public final class SpiralChunkQueue {
     }
 
     /**
+     * Returns true when highest-priority viewport demand or saved disk preloads are waiting.
+     */
+    public synchronized boolean hasDemandOrPreloadWork() {
+        return !demandPending.isEmpty() || !diskPreloadPending.isEmpty();
+    }
+
+    /**
      * Returns true when primary Pass-1 queues (viewport demand, disk preload, or near surface rings)
      * have work remaining so deferred Pass-2 detail upgrades yield to fast surface completion.
      */

@@ -71,9 +71,13 @@ public final class VoxelRegionContext {
         this.topMotionBlocking = new int[256];
         this.topNoLeaves = new int[256];
 
-        int waterTopY = seaLevel - 1;
+        int[] colWaterTopYs = new int[256];
         for (int i = 0; i < 256; i++) {
             int sy = centerSurfaceYs[i];
+            int wx = (cx << 4) + (i & 15);
+            int wz = (cz << 4) + (i >> 4);
+            int waterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+            colWaterTopYs[i] = waterTopY;
             this.topOceanFloor[i] = sy;
             this.topNoLeaves[i] = sy;
             this.topMotionBlocking[i] = Math.max(sy, waterTopY);
@@ -191,7 +195,7 @@ public final class VoxelRegionContext {
                 int colIdx = (lz << 4) | lx;
                 return switch (type) {
                     case OCEAN_FLOOR, OCEAN_FLOOR_WG -> topOceanFloor[colIdx] + 1;
-                    case MOTION_BLOCKING_NO_LEAVES -> Math.max(topNoLeaves[colIdx], waterTopY) + 1;
+                    case MOTION_BLOCKING_NO_LEAVES -> Math.max(topNoLeaves[colIdx], colWaterTopYs[colIdx]) + 1;
                     default -> topMotionBlocking[colIdx] + 1;
                 };
             }
@@ -199,11 +203,16 @@ public final class VoxelRegionContext {
             @Override
             public BlockState getVirtualNeighborBlock(int wx, int wy, int wz) {
                 int sy = terrain.sampleSurfaceY(wx, wz);
+                int waterY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
                 if (wy > sy) {
-                    return wy < seaLevel ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
+                    return wy <= waterY ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
                 }
                 if (wy == sy) {
-                    if (sy < seaLevel - 1) {
+                    int topId = terrain.sampleProviderTopBlockId(wx, wz);
+                    if (topId > 0) {
+                        return palette.toBlockState(topId);
+                    }
+                    if (waterY > sy) {
                         return Blocks.SAND.defaultBlockState();
                     }
                     int bId = terrain.sampleBiomeId(wx, sy, wz);
@@ -220,6 +229,10 @@ public final class VoxelRegionContext {
                     return Blocks.GRASS_BLOCK.defaultBlockState();
                 }
                 if (wy >= sy - 3) {
+                    int subId = terrain.sampleProviderSubBlockId(wx, wz);
+                    if (subId > 0) {
+                        return palette.toBlockState(subId);
+                    }
                     return Blocks.DIRT.defaultBlockState();
                 }
                 return wy < 0 ? Blocks.DEEPSLATE.defaultBlockState() : Blocks.STONE.defaultBlockState();
@@ -231,7 +244,8 @@ public final class VoxelRegionContext {
                 if (type == Heightmap.Types.OCEAN_FLOOR || type == Heightmap.Types.OCEAN_FLOOR_WG) {
                     return sy + 1;
                 }
-                return Math.max(sy, waterTopY) + 1;
+                int waterY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+                return Math.max(sy, waterY) + 1;
             }
 
             @Override

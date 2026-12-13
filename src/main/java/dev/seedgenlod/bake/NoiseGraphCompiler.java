@@ -313,7 +313,13 @@ public final class NoiseGraphCompiler {
         private final Queue<Long> providerChunkOrder;
         private final ThreadLocal<BlockPos.MutableBlockPos> snowPos = ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
 
-        private record ChunkSurfaceSample(int[] heights256, int[] topIds256, int[] subIds256, int[] biomeIds256) {
+        private record ChunkSurfaceSample(
+                int[] heights256,
+                int[] waterTops256,
+                int[] topIds256,
+                int[] subIds256,
+                int[] biomeIds256
+        ) {
         }
 
         public CompiledTerrainEvaluator(
@@ -500,16 +506,41 @@ public final class NoiseGraphCompiler {
                 return cached;
             }
             int[] h = new int[256];
+            int[] w = new int[256];
             int[] t = new int[256];
             int[] s = new int[256];
             int[] b = new int[256];
-            terrainProvider.sampleGrid(chunkX << 4, chunkZ << 4, 16, 1, h, t, s, b);
-            ChunkSurfaceSample built = new ChunkSurfaceSample(h, t, s, b);
+            terrainProvider.sampleGridWithWater(chunkX << 4, chunkZ << 4, 16, 1, h, w, t, s, b);
+            ChunkSurfaceSample built = new ChunkSurfaceSample(h, w, t, s, b);
             ChunkSurfaceSample existing = providerChunkCache.putIfAbsent(key, built);
             if (existing == null && providerChunkOrder != null) {
                 recordAndTrimMap(providerChunkCache, providerChunkOrder, key, 16384);
             }
             return existing != null ? existing : built;
+        }
+
+        /**
+         * Returns the top surface water/ice Y at {@code (wx, wz)} ({@code Integer.MIN_VALUE} when dry).
+         */
+        public int resolveEffectiveWaterTopY(int wx, int sy, int wz) {
+            if (terrainProvider != null) {
+                return getOrComputeProviderSample(wx >> 4, wz >> 4).waterTops256()[((wz & 15) << 4) | (wx & 15)];
+            }
+            return sy < seaLevel ? seaLevel - 1 : Integer.MIN_VALUE;
+        }
+
+        public int sampleProviderTopBlockId(int wx, int wz) {
+            if (terrainProvider == null) {
+                return -1;
+            }
+            return getOrComputeProviderSample(wx >> 4, wz >> 4).topIds256()[((wz & 15) << 4) | (wx & 15)];
+        }
+
+        public int sampleProviderSubBlockId(int wx, int wz) {
+            if (terrainProvider == null) {
+                return -1;
+            }
+            return getOrComputeProviderSample(wx >> 4, wz >> 4).subIds256()[((wz & 15) << 4) | (wx & 15)];
         }
 
         @Nullable

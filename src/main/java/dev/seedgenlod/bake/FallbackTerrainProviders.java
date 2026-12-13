@@ -105,23 +105,71 @@ final class FallbackTerrainProviders {
                 int startWx, int startWz, int size, int step,
                 int[] outHeights, int[] outTopBlockIds, int[] outSubBlockIds, int[] outBiomeIds
         ) {
+            sampleGridWithWater(startWx, startWz, size, step, outHeights, null, outTopBlockIds, outSubBlockIds, outBiomeIds);
+        }
+
+        @Override
+        public void sampleGridWithWater(
+                int startWx, int startWz, int size, int step,
+                int[] outHeights, @Nullable int[] outWaterTopYs,
+                int[] outTopBlockIds, int[] outSubBlockIds, int[] outBiomeIds
+        ) {
             BiomeSource bs = generator.getBiomeSource();
             Climate.Sampler cs = randomState.sampler();
             int minY = heightAccessor.getMinBuildHeight();
-            int waterId = palette.toInternalId(Blocks.WATER.defaultBlockState());
+            int maxY = minY + heightAccessor.getHeight() - 1;
+            int grassId = palette.toInternalId(Blocks.GRASS_BLOCK.defaultBlockState());
+            int sandId = palette.toInternalId(Blocks.SAND.defaultBlockState());
+            int dirtId = palette.toInternalId(Blocks.DIRT.defaultBlockState());
             for (int gz = 0; gz < size; gz++) {
                 int wz = startWz + gz * step;
                 for (int gx = 0; gx < size; gx++) {
                     int wx = startWx + gx * step;
                     int idx = gz * size + gx;
-                    int h = generator.getBaseHeight(wx, wz, Heightmap.Types.WORLD_SURFACE_WG, heightAccessor, randomState);
-                    int surfaceY = Math.max(minY, h - 1);
-                    outHeights[idx] = surfaceY;
+                    int rockH = generator.getBaseHeight(wx, wz, Heightmap.Types.OCEAN_FLOOR_WG, heightAccessor, randomState);
+                    int floorY = Math.max(minY, Math.min(maxY, rockH - 1));
+                    int surfH = generator.getBaseHeight(wx, wz, Heightmap.Types.WORLD_SURFACE_WG, heightAccessor, randomState);
+                    int surfY = Math.max(minY, Math.min(maxY, surfH - 1));
 
                     NoiseColumn col = generator.getBaseColumn(wx, wz, heightAccessor, randomState);
+                    int waterTopY = Integer.MIN_VALUE;
+                    if (surfY > floorY) {
+                        for (int y = surfY; y > floorY; y--) {
+                            BlockState st = col.getBlock(y);
+                            if (isSurfaceFluidOrIce(st)) {
+                                waterTopY = y;
+                                break;
+                            }
+                        }
+                    }
+                    // Defensive check if OCEAN_FLOOR_WG included fluid in a non-vanilla generator
+                    if (floorY > minY && isSurfaceFluidOrIce(col.getBlock(floorY))) {
+                        if (waterTopY == Integer.MIN_VALUE) {
+                            waterTopY = floorY;
+                        }
+                        int probeFloor = Math.max(minY, floorY - 64);
+                        for (int y = floorY - 1; y >= probeFloor; y--) {
+                            BlockState st = col.getBlock(y);
+                            if (!st.isAir() && !isSurfaceFluidOrIce(st)) {
+                                floorY = y;
+                                break;
+                            }
+                        }
+                    } else if (waterTopY == Integer.MIN_VALUE && floorY < seaLevel && seaLevel - 1 <= maxY) {
+                        BlockState seaSt = col.getBlock(seaLevel - 1);
+                        if (isSurfaceFluidOrIce(seaSt)) {
+                            waterTopY = seaLevel - 1;
+                        }
+                    }
+
+                    outHeights[idx] = floorY;
+                    if (outWaterTopYs != null) {
+                        outWaterTopYs[idx] = waterTopY;
+                    }
+
                     int topId = BlockPalette.AIR_ID;
                     int subId = BlockPalette.AIR_ID;
-                    for (int y = surfaceY; y >= Math.max(minY, surfaceY - 4); y--) {
+                    for (int y = floorY; y >= Math.max(minY, floorY - 4); y--) {
                         BlockState st = col.getBlock(y);
                         if (!st.isAir() && st.getFluidState().isEmpty()) {
                             int id = palette.toInternalId(st);
@@ -133,21 +181,27 @@ final class FallbackTerrainProviders {
                             }
                         }
                     }
+                    boolean hasWater = waterTopY > floorY;
                     if (topId == BlockPalette.AIR_ID) {
-                        topId = surfaceY < seaLevel ? waterId : palette.toInternalId(Blocks.GRASS_BLOCK.defaultBlockState());
+                        topId = hasWater ? sandId : grassId;
                     }
                     if (subId == BlockPalette.AIR_ID) {
-                        subId = palette.toInternalId(Blocks.DIRT.defaultBlockState());
+                        subId = dirtId;
                     }
                     outTopBlockIds[idx] = topId;
                     outSubBlockIds[idx] = subId;
 
-                    Holder<Biome> holder = bs.getNoiseBiome(QuartPos.fromBlock(wx), QuartPos.fromBlock(surfaceY), QuartPos.fromBlock(wz), cs);
+                    Holder<Biome> holder = bs.getNoiseBiome(QuartPos.fromBlock(wx), QuartPos.fromBlock(floorY), QuartPos.fromBlock(wz), cs);
                     String key = holder.unwrapKey().map(k -> k.location().toString()).orElse("minecraft:plains");
                     int bId = biomeColorMap.getBiomeId(key);
                     outBiomeIds[idx] = Math.max(0, bId);
                 }
             }
+        }
+
+        private static boolean isSurfaceFluidOrIce(BlockState st) {
+            return !st.getFluidState().isEmpty()
+                    || st.is(Blocks.ICE) || st.is(Blocks.PACKED_ICE) || st.is(Blocks.BLUE_ICE);
         }
     }
 
@@ -195,8 +249,18 @@ final class FallbackTerrainProviders {
                 int startWx, int startWz, int size, int step,
                 int[] outHeights, int[] outTopBlockIds, int[] outSubBlockIds, int[] outBiomeIds
         ) {
+            sampleGridWithWater(startWx, startWz, size, step, outHeights, null, outTopBlockIds, outSubBlockIds, outBiomeIds);
+        }
+
+        @Override
+        public void sampleGridWithWater(
+                int startWx, int startWz, int size, int step,
+                int[] outHeights, @Nullable int[] outWaterTopYs,
+                int[] outTopBlockIds, int[] outSubBlockIds, int[] outBiomeIds
+        ) {
             Long2ObjectOpenHashMap<ProtoChunk> builtChunks = new Long2ObjectOpenHashMap<>(4);
             int minY = heightAccessor.getMinBuildHeight();
+            int maxY = minY + heightAccessor.getHeight() - 1;
             BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
             for (int gz = 0; gz < size; gz++) {
                 int wz = startWz + gz * step;
@@ -213,8 +277,23 @@ final class FallbackTerrainProviders {
                         builtChunks.put(ck, chunk);
                     }
                     int idx = gz * size + gx;
-                    int surfaceY = Math.max(minY, chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz) - 1);
+                    int surfaceY = Math.max(minY, Math.min(maxY, chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz) - 1));
                     outHeights[idx] = surfaceY;
+                    if (outWaterTopYs != null) {
+                        int worldTopY = Math.max(minY, Math.min(maxY, chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, lx, lz) - 1));
+                        int waterTopY = Integer.MIN_VALUE;
+                        if (worldTopY > surfaceY) {
+                            for (int y = worldTopY; y > surfaceY; y--) {
+                                mpos.set(lx, y, lz);
+                                BlockState st = chunk.getBlockState(mpos);
+                                if (!st.getFluidState().isEmpty() || st.is(Blocks.ICE) || st.is(Blocks.PACKED_ICE) || st.is(Blocks.BLUE_ICE)) {
+                                    waterTopY = y;
+                                    break;
+                                }
+                            }
+                        }
+                        outWaterTopYs[idx] = waterTopY;
+                    }
 
                     mpos.set(lx, surfaceY, lz);
                     BlockState topSt = chunk.getBlockState(mpos);
@@ -253,7 +332,7 @@ final class FallbackTerrainProviders {
                 }
             }
             chunk.setPersistedStatus(ChunkStatus.SURFACE);
-            Heightmap.primeHeightmaps(chunk, EnumSet.of(Heightmap.Types.OCEAN_FLOOR_WG));
+            Heightmap.primeHeightmaps(chunk, EnumSet.of(Heightmap.Types.OCEAN_FLOOR_WG, Heightmap.Types.WORLD_SURFACE_WG));
             return chunk;
         }
 

@@ -77,5 +77,23 @@ public interface LodTerrainProvider {
             int[] outSubBlockIds,
             int[] outBiomeIds
     );
+
+    /**
+     * Samples the terrain grid along with surface water top Y per column ({@code Integer.MIN_VALUE} when dry).
+     */
+    default void sampleGridWithWater(
+            int startWx,
+            int startWz,
+            int size,
+            int step,
+            int[] outHeights,
+            int[] outWaterTopYs,
+            int[] outTopBlockIds,
+            int[] outSubBlockIds,
+            int[] outBiomeIds
+    ) {
+        java.util.Arrays.fill(outWaterTopYs, 0, size * size, Integer.MIN_VALUE);
+        sampleGrid(startWx, startWz, size, step, outHeights, outTopBlockIds, outSubBlockIds, outBiomeIds);
+    }
 }
 

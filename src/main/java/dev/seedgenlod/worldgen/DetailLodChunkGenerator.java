@@ -271,12 +271,13 @@ final class DetailLodChunkGenerator {
                 int fallbackSub = colFallbackSub[colIdx];
                 int shellMinY = colShellMinY[colIdx];
                 int fillFloorY = colFillFloorY[colIdx];
-                int columnMaxY = Math.max(sy, waterTopBlockY);
+                int colWaterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+                int columnMaxY = Math.max(sy, colWaterTopY);
 
                 if (surfaceSession != null) {
                     surfaceSession.beginColumn(wx, wz);
                 }
-                int waterHeight = sy < seaLevel ? seaLevel : Integer.MIN_VALUE;
+                int waterHeight = colWaterTopY > sy ? (colWaterTopY + 1) : (sy < seaLevel ? seaLevel : Integer.MIN_VALUE);
                 int stoneDepthAbove = 0;
                 int resolvedTopBlock = fallbackTop;
                 boolean seenAirBelowSurface = false;
@@ -286,8 +287,8 @@ final class DetailLodChunkGenerator {
                     int blockId;
                     if (y > sy) {
                         stoneDepthAbove = 0;
-                        boolean freezeWater = (y == waterTopBlockY)
-                                && (terrain.shouldSnowAt(wx, seaLevel, wz) || surfaceClassifier.isColdBiome(bId, sy));
+                        boolean freezeWater = (y == colWaterTopY)
+                                && (terrain.shouldSnowAt(wx, colWaterTopY + 1, wz) || surfaceClassifier.isColdBiome(bId, sy));
                         blockId = freezeWater ? engine.iceId : engine.waterId;
                     } else if (!allowDeepCaves || isGradedColumn || y < shellMinY) {
                         stoneDepthAbove++;
@@ -388,10 +389,16 @@ final class DetailLodChunkGenerator {
                             ctx.getGenLevel(), cx, cz, surfaceYs, ctx.getRandom(), ctx.getDecorationSeed()
                     );
                 }
-                if (structurePlacer != null && !overlappingStarts.isEmpty()) {
-                    structurePlacer.placeSurfaceStructures(ctx.getGenLevel(), cx, cz, overlappingStarts);
+                net.minecraft.world.level.StructureManager customStructureMgr = null;
+                if (structurePlacer != null) {
+                    if (!overlappingStarts.isEmpty()) {
+                        structurePlacer.placeSurfaceStructures(ctx.getGenLevel(), cx, cz, overlappingStarts);
+                    }
+                    if (treePlacer.hasCustomBiomeDecorator()) {
+                        customStructureMgr = structurePlacer.bindAndCreateStructureManager(ctx.getGenLevel().getCenterChunk());
+                    }
                 }
-                treePlacer.placeVisualFeaturesOn(ctx, cx, cz, allowDeepCaves);
+                treePlacer.placeVisualFeaturesOn(ctx, cx, cz, allowDeepCaves, customStructureMgr);
                 if (streamsRunner != null) {
                     streamsRunner.runPostDecorationSteps(
                             ctx.getGenLevel(), cx, cz, surfaceYs, ctx.getRandom(), ctx.getDecorationSeed()
@@ -412,6 +419,8 @@ final class DetailLodChunkGenerator {
             }
         }
         if (maxSecY != Integer.MIN_VALUE) {
+            ExactSeedTreePlacer groundTreePlacer = engine.getExactTreePlacer();
+            boolean skipSyntheticGroundFlora = (groundTreePlacer != null && groundTreePlacer.hasCustomBiomeDecorator());
             for (int lz = 0; lz < 16; lz++) {
                 int wz = baseWz + lz;
                 for (int lx = 0; lx < 16; lx++) {
@@ -451,7 +460,8 @@ final class DetailLodChunkGenerator {
                         if (CoarseCaveCarver.getVoxel(blockSections, lx, highestSolidY + 1, lz) == BlockPalette.AIR_ID) {
                             CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestSolidY + 1, lz, engine.snowLayerId, bId);
                         }
-                    } else if (!surfaceOnly && sy >= seaLevel && resolvedTop == engine.grassBlockId && highestSolidY == sy
+                    } else if (!surfaceOnly && !skipSyntheticGroundFlora && sy >= seaLevel
+                            && resolvedTop == engine.grassBlockId && highestSolidY == sy
                             && CoarseCaveCarver.getVoxel(blockSections, lx, sy + 1, lz) == BlockPalette.AIR_ID) {
                         int decorId = surfaceClassifier.pickGroundDetail(bId, wx, wz, sy, resolvedTop);
                         if (decorId != BlockPalette.AIR_ID) {

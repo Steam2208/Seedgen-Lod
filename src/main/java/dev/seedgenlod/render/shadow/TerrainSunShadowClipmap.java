@@ -271,50 +271,52 @@ public final class TerrainSunShadowClipmap {
 
         // 2. Amortized rolling column sweep hydrates 2km near (LOD2) & 8km far (LOD4) in <0.1ms/frame
         if (pyramid.getSectionCount() > 0) {
-            sweepCascadeColumns(pyramid, true, forceImmediateUpload ? 32 : 8);
-            sweepCascadeColumns(pyramid, false, forceImmediateUpload ? 48 : 12);
+            sweepCascadeColumns(pyramid, true, forceImmediateUpload ? 32 : 12);
+            sweepCascadeColumns(pyramid, false, forceImmediateUpload ? 48 : 16);
         }
 
-        // 3. Check sun angle delta (~0.45 deg threshold keeps shadow contours rock-steady when standing still)
+        // 3. Check fine sun angle delta (~0.023 deg) so moving shadows glide smoothly without 1-5s snapping
         Vec3 sunDir = computeSunDirection(level, sunPathRotation);
-        float sunDot = (float) (sunDir.x * lastSunX + sunDir.y * lastSunY + sunDir.z * lastSunZ);
-        if (sunDot < 0.99997f) {
-            lastSunX = (float) sunDir.x;
-            lastSunY = (float) sunDir.y;
-            lastSunZ = (float) sunDir.z;
+        float sx = (float) sunDir.x;
+        float sy = (float) sunDir.y;
+        float sz = (float) sunDir.z;
+        if (Math.abs(sx - lastSunX) > 4e-4f || Math.abs(sy - lastSunY) > 4e-4f || Math.abs(sz - lastSunZ) > 4e-4f) {
+            lastSunX = sx;
+            lastSunY = sy;
+            lastSunZ = sz;
             nearShadowDirty = true;
             farShadowDirty = true;
         }
 
-        if (uploadCooldown > 0 && !forceImmediateUpload) {
-            uploadCooldown--;
-            return;
-        }
-
+        // Throttle only CPU->GPU height texture uploads; never skip shadow raymarch cooldown/dispatch
         boolean uploadedAny = false;
-        if (nearHeightDirty) {
-            uploadHeightTexture(heightNearTex, nearHeights);
-            nearHeightDirty = false;
-            nearShadowDirty = true;
-            uploadedAny = true;
-        }
-        if (farHeightDirty) {
-            uploadHeightTexture(heightFarTex, farHeights);
-            farHeightDirty = false;
-            farShadowDirty = true;
-            nearShadowDirty = true;
-            uploadedAny = true;
+        if (forceImmediateUpload || uploadCooldown <= 0) {
+            if (nearHeightDirty) {
+                uploadHeightTexture(heightNearTex, nearHeights);
+                nearHeightDirty = false;
+                nearShadowDirty = true;
+                uploadedAny = true;
+            }
+            if (farHeightDirty) {
+                uploadHeightTexture(heightFarTex, farHeights);
+                farHeightDirty = false;
+                farShadowDirty = true;
+                nearShadowDirty = true;
+                uploadedAny = true;
+            }
+            if (uploadedAny) {
+                uploadCooldown = 4;
+            }
+        } else {
+            uploadCooldown--;
         }
         if ((nearShadowDirty || farShadowDirty) && (forceImmediateUpload || shadowCooldown <= 0)) {
             dispatchShadowCompute(sunDir);
             nearShadowDirty = false;
             farShadowDirty = false;
-            shadowCooldown = 8;
+            shadowCooldown = 2;
         } else if (shadowCooldown > 0) {
             shadowCooldown--;
-        }
-        if (uploadedAny) {
-            uploadCooldown = 8; // Batch terrain height updates every ~8 frames to prevent creeping flicker
         }
     }
 

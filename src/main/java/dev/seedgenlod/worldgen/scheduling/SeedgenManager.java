@@ -251,9 +251,16 @@ public final class SeedgenManager {
         int maxInFlight = desiredThreads * 3;
         int availableSlots = pausedForRailways ? 0 : (maxInFlight - inFlight.get());
         if (availableSlots > 0) {
-            int batchLimit = Math.min(availableSlots, Math.max(8, desiredThreads * 2));
+            boolean allowBackgroundUpgrades = !undergroundMode
+                    && !detailUpgradeQueue.isEmpty()
+                    && !queue.hasDemandOrPreloadWork();
+            int upgradeReserve = allowBackgroundUpgrades
+                    ? (queue.hasImmediateWork() ? Math.max(1, availableSlots / 3) : availableSlots)
+                    : 0;
+            int pass1Budget = availableSlots - upgradeReserve;
+            int batchLimit = Math.min(pass1Budget, Math.max(8, desiredThreads * 2));
             long[] batch = new long[batchLimit];
-            int count = queue.pollBatch(batch, batch.length);
+            int count = batchLimit > 0 ? queue.pollBatch(batch, batch.length) : 0;
             SeedTerrainGenerator generator = this.activeGenerator;
             if (generator != null) {
                 for (int i = 0; i < count; i++) {
@@ -263,8 +270,10 @@ public final class SeedgenManager {
                     executor.execute(() -> runTask(generator, key, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, false));
                 }
                 int remainingSlots = availableSlots - count;
-                if (remainingSlots > 0 && !undergroundMode && !queue.hasImmediateWork() && !detailUpgradeQueue.isEmpty()) {
-                    int maxUpgrades = Math.min(remainingSlots, Math.max(4, desiredThreads));
+                if (remainingSlots > 0 && allowBackgroundUpgrades) {
+                    int maxUpgrades = queue.hasImmediateWork()
+                            ? Math.min(remainingSlots, Math.max(2, desiredThreads))
+                            : remainingSlots;
                     int queuedUpgrades = 0;
                     Long upgradeKey;
                     while (queuedUpgrades < maxUpgrades && (upgradeKey = detailUpgradeQueue.poll()) != null) {

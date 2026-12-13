@@ -1439,4 +1439,105 @@ final class WorldgenVerificationTest {
         }
         assertEquals(true, foundSec4, "Must emit sy=4 section containing shell cave");
     }
+
+    @Test
+    void uplandLakeProviderPreservesWaterAtAllLodLevels() {
+        BiomeColorMap biomes = new BiomeColorMap(
+                new String[]{"minecraft:meadow"},
+                new int[]{0xFF83BB6D},
+                new int[]{0xFF83BB6D},
+                new int[]{0xFF3F76E4},
+                new float[]{0.5f},
+                new boolean[]{false}
+        );
+        final int grassColor = 0xFF77AB2F;
+        final int sandColor = 0xFFDBD3A0;
+        final int waterColor = 0xFA3F76E4;
+        AutonomousWorldGenEngine.VoxelVisualMapper mapper = new AutonomousWorldGenEngine.VoxelVisualMapper() {
+            @Override
+            public int resolveColor(int paletteId, int biomeId, int wx, int wz) {
+                if (paletteId == 8) return waterColor;
+                if (paletteId == 5) return sandColor;
+                if (paletteId == 4) return grassColor;
+                return 0xFF7D7D7D;
+            }
+
+            @Override
+            public long resolveAtlasUv(int paletteId) {
+                return paletteId == 8 ? 2L : 1L;
+            }
+        };
+
+        // Simulates a custom ChunkGenerator (like TerraAlpina) with an upland lake at y=67..71 above seaLevel=63
+        dev.seedgenlod.worldgen.terrain.LodTerrainProvider uplandProvider = new dev.seedgenlod.worldgen.terrain.LodTerrainProvider() {
+            @Override public String id() { return "test:upland_lake"; }
+            @Override public Tier tier() { return Tier.BASE_COLUMN; }
+            @Override public boolean supports(net.minecraft.world.level.chunk.ChunkGenerator g) { return false; }
+
+            @Override
+            public void sampleGrid(int startWx, int startWz, int size, int step,
+                                   int[] outHeights, int[] outTopBlockIds, int[] outSubBlockIds, int[] outBiomeIds) {
+                sampleGridWithWater(startWx, startWz, size, step, outHeights, null, outTopBlockIds, outSubBlockIds, outBiomeIds);
+            }
+
+            @Override
+            public void sampleGridWithWater(int startWx, int startWz, int size, int step,
+                                            int[] outHeights, int[] outWaterTopYs,
+                                            int[] outTopBlockIds, int[] outSubBlockIds, int[] outBiomeIds) {
+                for (int gz = 0; gz < size; gz++) {
+                    int wz = startWz + gz * step;
+                    for (int gx = 0; gx < size; gx++) {
+                        int wx = startWx + gx * step;
+                        int idx = gz * size + gx;
+                        boolean inLake = (wx >= 0 && wx < 32 && wz >= 0 && wz < 32);
+                        outHeights[idx] = inLake ? 67 : 72;
+                        if (outWaterTopYs != null) {
+                            outWaterTopYs[idx] = inLake ? 71 : Integer.MIN_VALUE;
+                        }
+                        outTopBlockIds[idx] = inLake ? 5 : 4;
+                        outSubBlockIds[idx] = inLake ? 5 : 3;
+                        outBiomeIds[idx] = 0;
+                    }
+                }
+            }
+        };
+
+        var evaluator = NoiseGraphCompiler.compileForProvider(
+                uplandProvider, null, null, biomes, -64, 319, 63, 1, 8);
+        var engine = AutonomousWorldGenEngine.createHeadlessForTests(42L, evaluator, biomes, mapper);
+
+        // LOD0 detail check: lake column at (4, 68..71, 4) must be water, bed at y=67 must be sand (never grass)
+        var lod0 = engine.generateDetailChunk(0, 0, AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY);
+        AutonomousWorldGenEngine.GeneratedSectionData sec4 = null;
+        for (var s : lod0.sections()) {
+            if (s.sy() == 4) {
+                sec4 = s;
+                break;
+            }
+        }
+        assertNotNull(sec4, "LOD0 must emit sy=4 section covering y=64..79");
+        assertEquals(sandColor, sec4.colors()[LodSection.index(4, 3, 4)],
+                "Upland lakebed at y=67 (ly=3) must keep bed material (sand)");
+        for (int wy = 68; wy <= 71; wy++) {
+            assertEquals(waterColor, sec4.colors()[LodSection.index(4, wy - 64, 4)],
+                    "Upland lake volume above bed up to waterTop=71 must be water at y=" + wy);
+        }
+
+        // LOD2 coarse check: scaleY=4 -> y=67 maps to vy=16 (sy=1, ly=0), waterTop=71 maps to vy=17 (sy=1, ly=1)
+        var lod2 = engine.generateCoarseColumn(2, 0, 0);
+        AutonomousWorldGenEngine.GeneratedSectionData coarseSec1 = null;
+        for (var s : lod2.sections()) {
+            if (s.sy() == 1) {
+                coarseSec1 = s;
+                break;
+            }
+        }
+        assertNotNull(coarseSec1, "LOD2 must emit sy=1 section covering vy=16..31");
+        int cIdxWater = LodSection.index(1, 1, 1); // wx=4..7, wz=4..7 -> vy=17 (y=68..71)
+        int cIdxBed = LodSection.index(1, 0, 1);   // vy=16 (y=64..67)
+        assertEquals(waterColor, coarseSec1.colors()[cIdxWater],
+                "Coarse LOD2 must preserve upland lake water above quantized bed instead of covering it with land");
+        assertEquals(sandColor, coarseSec1.colors()[cIdxBed],
+                "Coarse LOD2 lakebed must stay below the water voxel");
+    }
 }

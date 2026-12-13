@@ -253,9 +253,19 @@ public final class ExactSeedTreePlacer {
     }
 
     public void placeVisualFeaturesOn(VoxelRegionContext ctx, int cx, int cz, boolean includeDetailsAndCaves) {
+        placeVisualFeaturesOn(ctx, cx, cz, includeDetailsAndCaves, null);
+    }
+
+    public void placeVisualFeaturesOn(
+            VoxelRegionContext ctx,
+            int cx,
+            int cz,
+            boolean includeDetailsAndCaves,
+            @Nullable StructureManager customStructureManager
+    ) {
         placeVisualFeaturesOn(
                 ctx.getGenLevel(), cx, cz, ctx.getCenterSurfaceYs(),
-                ctx.getRandom(), ctx.getDecorationSeed(), includeDetailsAndCaves
+                ctx.getRandom(), ctx.getDecorationSeed(), includeDetailsAndCaves, customStructureManager
         );
     }
 
@@ -268,8 +278,21 @@ public final class ExactSeedTreePlacer {
             long decorationSeed,
             boolean includeDetailsAndCaves
     ) {
+        placeVisualFeaturesOn(genLevel, cx, cz, centerSurfaceYs, random, decorationSeed, includeDetailsAndCaves, null);
+    }
+
+    public void placeVisualFeaturesOn(
+            RegionWorldGenLevel genLevel,
+            int cx,
+            int cz,
+            int[] centerSurfaceYs,
+            WorldgenRandom random,
+            long decorationSeed,
+            boolean includeDetailsAndCaves,
+            @Nullable StructureManager customStructureManager
+    ) {
         if (hasCustomApplyBiomeDecoration && !customDecoratorFailed) {
-            runCustomBiomeDecorator(genLevel, cx, cz, centerSurfaceYs);
+            runCustomBiomeDecorator(genLevel, cx, cz, centerSurfaceYs, customStructureManager);
             return;
         }
         if (isLocalModVisualIndex.length > 0) {
@@ -344,13 +367,26 @@ public final class ExactSeedTreePlacer {
             int cz,
             int[] centerSurfaceYs
     ) {
+        runCustomBiomeDecorator(genLevel, cx, cz, centerSurfaceYs, null);
+    }
+
+    private void runCustomBiomeDecorator(
+            RegionWorldGenLevel genLevel,
+            int cx,
+            int cz,
+            int[] centerSurfaceYs,
+            @Nullable StructureManager customStructureManager
+    ) {
         ProtoChunk carrier = genLevel.getCenterChunk();
         if (carrier == null) {
             carrier = new ProtoChunk(new ChunkPos(cx, cz), UpgradeData.EMPTY, heightAccessor, biomeRegistry, null);
         }
+        StructureManager activeStructures = customStructureManager != null
+                ? customStructureManager
+                : new SeedTerrainGenerator.NoOpStructureManager(seed);
         genLevel.setDecorationWriteFilter(true, centerSurfaceYs);
         try {
-            generator.applyBiomeDecoration(genLevel, carrier, new SeedTerrainGenerator.NoOpStructureManager(seed));
+            generator.applyBiomeDecoration(genLevel, carrier, activeStructures);
         } catch (Throwable t) {
             customDecoratorFailed = true;
             if (LOGGED_ERRORS.incrementAndGet() <= 5) {

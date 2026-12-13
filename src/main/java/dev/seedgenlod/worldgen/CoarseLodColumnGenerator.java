@@ -36,10 +36,10 @@ final class CoarseLodColumnGenerator {
         this.canopyModel = canopyModel;
     }
 
-    private static int quantizeSurfaceVoxelY(int syBlock, int scaleY, int seaLevel, int seaVoxelY, boolean isRiverCell) {
+    private static int quantizeSurfaceVoxelY(int syBlock, int scaleY, int colWaterTopY, int colWaterVY, boolean isRiverCell) {
         int topVY = (scaleY == 1) ? syBlock : Math.floorDiv(syBlock, scaleY);
-        if (scaleY > 1 && syBlock < seaLevel && !isRiverCell) {
-            return Math.min(topVY, seaVoxelY - 1);
+        if (scaleY > 1 && colWaterTopY > syBlock && !isRiverCell) {
+            return Math.min(topVY, colWaterVY - 1);
         }
         return topVY;
     }
@@ -52,8 +52,6 @@ final class CoarseLodColumnGenerator {
         int scaleXZ = LodWorldPyramid.scaleXZ(lodLevel);
         int scaleY = LodWorldPyramid.scaleY(lodLevel);
         int seaLevel = terrain.getSeaLevel();
-        int waterTopBlockY = seaLevel - 1;
-        int seaVoxelY = scaleY == 1 ? waterTopBlockY : Math.floorDiv(waterTopBlockY, scaleY);
         int minFloorVY = Math.floorDiv(-48, scaleY);
 
         int[] surfaceYs = new int[256];
@@ -64,13 +62,14 @@ final class CoarseLodColumnGenerator {
         int[] colBottomVY = new int[256];
         int[] colWaterTopBlockY = new int[256];
         int[] colWaterTopVY = new int[256];
+        boolean[] hasWaterColumn = new boolean[256];
         boolean[] uplandRiver = new boolean[256];
-        Arrays.fill(colWaterTopBlockY, waterTopBlockY);
-        Arrays.fill(colWaterTopVY, seaVoxelY);
+        Arrays.fill(colWaterTopBlockY, Integer.MIN_VALUE);
+        Arrays.fill(colWaterTopVY, Integer.MIN_VALUE);
 
         int minVoxelY = Integer.MAX_VALUE;
         int maxVoxelY = Integer.MIN_VALUE;
-        int maxWaterVY = seaVoxelY;
+        int maxWaterVY = Integer.MIN_VALUE;
 
         int originWx = sx * 16 * scaleXZ;
         int originWz = sz * 16 * scaleXZ;
@@ -91,13 +90,24 @@ final class CoarseLodColumnGenerator {
                 surfaceYs[idx] = sy;
                 biomeIds[idx] = bId;
 
-                int topY = quantizeSurfaceVoxelY(sy, scaleY, seaLevel, seaVoxelY, false);
+                int waterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+                if (waterTopY > sy) {
+                    int waterVY = (scaleY == 1) ? waterTopY : Math.floorDiv(waterTopY, scaleY);
+                    hasWaterColumn[idx] = true;
+                    colWaterTopBlockY[idx] = waterTopY;
+                    colWaterTopVY[idx] = waterVY;
+                    if (waterVY > maxWaterVY) {
+                        maxWaterVY = waterVY;
+                    }
+                }
+
+                int topY = quantizeSurfaceVoxelY(sy, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], false);
                 if (topY < minVoxelY) minVoxelY = topY;
                 if (topY > maxVoxelY) maxVoxelY = topY;
             }
         }
 
-        boolean evalSurfaceRules = (lodLevel <= 1 && terrain.hasSurfaceRules());
+        boolean evalSurfaceRules = (lodLevel <= 1 || terrain.getTerrainProvider() != null) && terrain.hasSurfaceRules();
         Long2ObjectOpenHashMap<NoiseGraphCompiler.SurfaceRuleSession> chunkSurfaceSessions =
                 evalSurfaceRules ? new Long2ObjectOpenHashMap<>(16) : null;
 
@@ -147,8 +157,9 @@ final class CoarseLodColumnGenerator {
                             ? streams.sampleMacroRiverWaterTopY(h, lowerBiomeKey, seaLevel, minNeighborH, maxNeighborH)
                             : StreamsReflowingRunner.estimateMacroRiverWaterTopY(false, h, lowerBiomeKey, seaLevel, minNeighborH, maxNeighborH);
                     if (riverTopY != Integer.MIN_VALUE && riverTopY >= h) {
-                        int effWaterBlockY = Math.max(waterTopBlockY, riverTopY);
+                        int effWaterBlockY = Math.max(colWaterTopBlockY[idx], riverTopY);
                         int effWaterVY = (scaleY == 1) ? effWaterBlockY : Math.floorDiv(effWaterBlockY, scaleY);
+                        hasWaterColumn[idx] = true;
                         colWaterTopBlockY[idx] = effWaterBlockY;
                         colWaterTopVY[idx] = effWaterVY;
                         uplandRiver[idx] = true;
@@ -207,7 +218,7 @@ final class CoarseLodColumnGenerator {
                     }
                 }
 
-                int topVY = quantizeSurfaceVoxelY(h, scaleY, seaLevel, seaVoxelY, uplandRiver[idx]);
+                int topVY = quantizeSurfaceVoxelY(h, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], uplandRiver[idx]);
                 int neighborVY = scaleY == 1 ? minNeighborH : Math.floorDiv(minNeighborH, scaleY);
                 int bottomVY = Math.max(minFloorVY, Math.min(topVY - Math.max(1, 4 / scaleY), neighborVY - 1));
                 colBottomVY[idx] = bottomVY;
@@ -249,7 +260,7 @@ final class CoarseLodColumnGenerator {
                         int idx = (lz << 4) | lx;
                         String bKey = biomeColorMap.getBiomeKey(biomeIds[idx]).toLowerCase();
                         int surfY = surfaceYs[idx];
-                        int topVY = quantizeSurfaceVoxelY(surfY, scaleY, seaLevel, seaVoxelY, uplandRiver[idx]);
+                        int topVY = quantizeSurfaceVoxelY(surfY, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], uplandRiver[idx]);
 
                         for (int bIdx = 0; bIdx < macroBoxes.size(); bIdx++) {
                             ExactSeedStructurePlacer.MacroStructureBox box = macroBoxes.get(bIdx);
@@ -258,7 +269,7 @@ final class CoarseLodColumnGenerator {
                             }
                             structureOccupied[idx] = true;
                             if (box.kind() == ExactSeedStructurePlacer.MacroKind.ROAD_OR_PLATFORM) {
-                                if (!uplandRiver[idx] && surfY >= seaLevel - 1) {
+                                if (!uplandRiver[idx] && !hasWaterColumn[idx] && surfY >= seaLevel - 1) {
                                     topBlockIds[idx] = (bKey.contains("desert") || bKey.contains("badlands"))
                                             ? engine.sandstoneId
                                             : engine.dirtPathId;
@@ -341,7 +352,8 @@ final class CoarseLodColumnGenerator {
                     int colIdx = (lz << 4) | lx;
                     int syBlock = surfaceYs[colIdx];
                     boolean isRiverCell = uplandRiver[colIdx];
-                    int topVY = quantizeSurfaceVoxelY(syBlock, scaleY, seaLevel, seaVoxelY, isRiverCell);
+                    boolean hasWater = hasWaterColumn[colIdx];
+                    int topVY = quantizeSurfaceVoxelY(syBlock, scaleY, colWaterTopBlockY[colIdx], colWaterTopVY[colIdx], isRiverCell);
                     int bId = biomeIds[colIdx];
                     int topId = topBlockIds[colIdx];
                     int subId = subBlockIds[colIdx];
@@ -350,10 +362,11 @@ final class CoarseLodColumnGenerator {
                     int effWaterVY = colWaterTopVY[colIdx];
                     int effWaterBlockY = colWaterTopBlockY[colIdx];
                     int localMin = Math.max(secBaseVY, colBottomVY[colIdx]);
-                    int localMax = Math.min(secBaseVY + 15, Math.max(topVY, effWaterVY));
-                    boolean freezeWater = ((effWaterVY >= localMin && effWaterVY <= localMax && effWaterVY > topVY)
+                    int localMax = Math.min(secBaseVY + 15, hasWater ? Math.max(topVY, effWaterVY) : topVY);
+                    boolean freezeWater = hasWater
+                            && ((effWaterVY >= localMin && effWaterVY <= localMax && effWaterVY > topVY)
                             || (isRiverCell && effWaterVY == topVY))
-                            && terrain.shouldSnowAt(wx, effWaterBlockY, wz);
+                            && terrain.shouldSnowAt(wx, effWaterBlockY + 1, wz);
                     for (int vy = localMin; vy <= localMax; vy++) {
                         int ly = vy - secBaseVY;
                         int vIdx = LodSection.index(lx, ly, lz);
@@ -436,7 +449,7 @@ final class CoarseLodColumnGenerator {
                     }
 
                     // Smooth, clustered multi-ring forest transition across LOD1..LOD7
-                    if (lodLevel >= 1 && !cellHasStruct && !isRiverCell
+                    if (lodLevel >= 1 && !cellHasStruct && !isRiverCell && !hasWater
                             && syBlock >= seaLevel && syBlock >= effWaterBlockY
                             && surfaceClassifier.canSupportCoarseTrees(bId, topId)) {
                         float excess = canopyModel.sampleCoarseTreeExcess(bId, wx, syBlock, wz, scaleXZ, lodLevel);
