@@ -17,6 +17,14 @@ import java.util.function.Supplier;
 @Pseudo
 @Mixin(targets = "net.irisshaders.iris.pipeline.IrisRenderingPipeline", remap = false)
 public final class IrisSamplersPipelineMixin {
+    @Inject(method = "<init>", at = @At("HEAD"), require = 0)
+    private void seedgenlod$resetShadowHooksOnPipelineInit(
+            @Coerce Object programSet,
+            CallbackInfo ci
+    ) {
+        IrisCompat.onPipelineConstructStart();
+    }
+
     @Inject(method = "addGbufferOrShadowSamplers", at = @At("RETURN"), require = 0)
     private void seedgenlod$registerSunShadowSamplers(
             @Coerce Object samplerHolder,

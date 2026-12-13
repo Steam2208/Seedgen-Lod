@@ -22,11 +22,11 @@ public final class IrisSamplersMixin {
             @Coerce Object samplerHolder,
             Supplier<?> flipped,
             @Coerce Object renderTargets,
-            boolean isShadowPass,
+            boolean isFullsize,
             @Coerce Object pipeline,
             CallbackInfo ci
     ) {
-        IrisCompat.onCompositeSamplerSetup(samplerHolder, isShadowPass, pipeline);
+        IrisCompat.onCompositeSamplerSetup(samplerHolder, isFullsize, pipeline);
     }
 }
 

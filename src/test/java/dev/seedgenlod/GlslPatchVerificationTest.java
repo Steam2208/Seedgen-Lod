@@ -360,6 +360,33 @@ final class GlslPatchVerificationTest {
         assertEquals(true, patchedBlissDefault.contains("seedgen_sampleCompositeSunVisibility()"));
         assertEquals(true, patchedBlissDefault.contains("seedgen_applyShadowSample(shadow2D(shadow, vec3(0.5))"));
         assertEquals(true, patchedBlissDefault.contains("float LM_shadowMapFallback = ((min(max(lightleak - 0.8, 0.0) * 25.0, 1.0)) * seedgen_sampleCompositeSunVisibility());"));
+        assertEquals(1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
+
+        // Calling onCompositeSamplerSetup mid-pipeline (isFullsize=true) must NOT reset compositeShadowHookActive
+        dev.seedgenlod.compat.iris.IrisCompat.onCompositeSamplerSetup(null, true, new Object());
+        assertEquals(1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
+        dev.seedgenlod.compat.iris.IrisCompat.onPipelineConstructStart();
+        assertEquals(0, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
+
+        // Iris TransformPatcher turns #version 120 shadow2D(shadow, p) into vec4(texture(shadow, p)) in Bliss composite2
+        String blissTransformedComposite2 = """
+                #version 330 core
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjectionInverse;
+                uniform sampler2DShadow shadow;
+                void main() {
+                    float lightmapY = 1.0f;
+                    float LM_shadowMapFallback = min(max(lightmapY - 0.8f, 0.0f) * 25, 1.0f);
+                    float c = vec4(texture(shadow, vec3(0.5f))).x;
+                    iris_FragData0 = vec4(mix(LM_shadowMapFallback, c, 0.5f));
+                }
+                """;
+        String patchedBlissComposite2 = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite2", blissTransformedComposite2);
+        assertEquals(true, patchedBlissComposite2.contains("vec4(seedgen_applyShadowSample(texture(shadow, vec3(0.5f)), seedgen_sampleCompositeSunVisibility())).x"));
+        assertEquals(true, patchedBlissComposite2.contains("float LM_shadowMapFallback = ((min(max(lightmapY - 0.8f, 0.0f) * 25, 1.0f)) * seedgen_sampleCompositeSunVisibility());"));
+        assertEquals(1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
 
         // Bliss composite VPS blocker search pass must NOT be treated as a surface pass
         String blissCompositeBlocker = """

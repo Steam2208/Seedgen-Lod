@@ -105,12 +105,16 @@ public final class IrisCompat implements ModCompat {
         IrisShadowBridge.registerSeedgenShadowUniforms(uniformHolder);
     }
 
+    public static void onPipelineConstructStart() {
+        IrisShadowBridge.onPipelineConstructStart();
+    }
+
     public static void onCompositeSamplerSetup(
             @Nullable Object samplerHolder,
-            boolean isShadowPass,
+            boolean isFullsize,
             @Nullable Object pipeline
     ) {
-        IrisShadowBridge.onCompositeSamplerSetup(samplerHolder, isShadowPass, pipeline);
+        IrisShadowBridge.onCompositeSamplerSetup(samplerHolder, isFullsize, pipeline);
     }
 
     public static void registerSeedgenShadowSamplers(@Nullable Object samplerHolder) {

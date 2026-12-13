@@ -66,16 +66,20 @@ final class IrisShadowBridge {
         }
     }
 
+    static void onPipelineConstructStart() {
+        lastCompositePipelineRef = new WeakReference<>(null);
+        IrisSodiumShadowPatcher.resetPipelineHooks();
+    }
+
     static void onCompositeSamplerSetup(
             @Nullable Object samplerHolder,
-            boolean isShadowPass,
+            boolean isFullsize,
             @Nullable Object pipeline
     ) {
         if (pipeline != null && lastCompositePipelineRef.get() != pipeline) {
             lastCompositePipelineRef = new WeakReference<>(pipeline);
-            IrisSodiumShadowPatcher.resetPipelineHooks();
         }
-        if (!isShadowPass) {
+        if (isFullsize) {
             registerSeedgenShadowSamplers(samplerHolder);
         }
     }
@@ -93,7 +97,8 @@ final class IrisShadowBridge {
                     (IntSupplier) ShadowResources::getVisNearTexId, new String[]{"u_SeedgenShadowNear"});
             samplerAddDynamicHandle.invoke(samplerHolder,
                     (IntSupplier) ShadowResources::getVisFarTexId, new String[]{"u_SeedgenShadowFar"});
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            ReflectLookup.warnOnce(SODIUM_SHADOW_WARNED, "Failed registering Iris sun shadow samplers", t);
         }
     }
 
