@@ -55,7 +55,7 @@ public final class IrisSodiumShadowPatcher {
                     vec2 farUv = (worldPos.xz - u_SeedgenFarOrigin) / max(1.0, u_SeedgenFarSpan);
                     if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
                         float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
-                        float blend = smoothstep(0.02, 0.08, edge);
+                        float blend = smoothstep(0.02, 0.22, edge);
                         vec2 sFar = textureLod(u_SeedgenShadowFar, farUv, 0.0).rg;
                         sh = mix(sFar, sNear, blend);
                     } else {
@@ -70,8 +70,8 @@ public final class IrisSodiumShadowPatcher {
                 if (sh.g <= -1500.0) {
                     return 1.0;
                 }
-                float inShadowCone = 1.0 - smoothstep(sh.g - 1.5, sh.g + 3.5, worldPos.y);
-                // Clipmap encodes sh.r in [0.24..1.0]; remap to [0..1] so shadowtex0 gating blocks 100% of leaked sunlight/SSS
+                float inShadowCone = 1.0 - smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y);
+                // Clipmap encodes sh.r in [0.24..1.0]; remap to [0..1] so shadowtex0 gating blocks leaked sunlight
                 float sunOcc = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
                 return mix(1.0, sunOcc, inShadowCone);
             }
@@ -91,14 +91,14 @@ public final class IrisSodiumShadowPatcher {
                 vec3 seedgenWorldPos = (_vert_position + u_RegionOffset + _get_draw_translation(_draw_id)) + u_SeedgenCamPos;
                 float sunVis = seedgen_sampleSunVisibility(seedgenWorldPos);
                 v_SeedgenSunVis = sunVis * caveBlock;
-                if (sunVis >= 0.995 || _vert_tex_light_coord.y <= 88.0) {
+                // When the shaderpack shadow/composite sampler is gated directly, keep native vertex color and
+                // skyLight untouched so sky ambient fill matches native shaderpack shadows.
+                if (u_SeedgenSubtleVertexTint != 0 || sunVis >= 0.995 || _vert_tex_light_coord.y <= 88.0) {
                     return;
                 }
                 float skyFade = smoothstep(88.0, 144.0, _vert_tex_light_coord.y);
-                vec3 tintMin = (u_SeedgenSubtleVertexTint != 0)
-                        ? vec3(0.70, 0.76, 0.88)
-                        : vec3(0.42, 0.49, 0.63);
-                float lmDrop = (u_SeedgenSubtleVertexTint != 0) ? 104.0 : 112.0;
+                vec3 tintMin = vec3(0.42, 0.49, 0.63);
+                float lmDrop = 112.0;
                 _vert_color.rgb *= mix(tintMin, vec3(1.0), sunVis);
                 _vert_tex_light_coord.y = max(88.0, _vert_tex_light_coord.y - (1.0 - sunVis) * lmDrop * skyFade);
             }

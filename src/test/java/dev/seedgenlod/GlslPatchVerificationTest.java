@@ -121,6 +121,8 @@ final class GlslPatchVerificationTest {
         String patchedVert = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVertexShader(sampleSodiumVert);
         assertEquals(true, patchedVert.contains("uniform sampler2D u_SeedgenShadowNear;"));
         assertEquals(true, patchedVert.contains("uniform int u_SeedgenSubtleVertexTint;"));
+        assertEquals(true, patchedVert.contains("if (u_SeedgenSubtleVertexTint != 0 || sunVis >= 0.995"));
+        assertEquals(true, patchedVert.contains("smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y)"));
         assertEquals(true, patchedVert.contains("out float v_SeedgenSunVis;"));
         assertEquals(true, patchedVert.contains("void seedgen_applySunShadow()"));
         assertEquals(true, patchedVert.contains("_vert_init(); seedgen_applySunShadow();"));
@@ -266,8 +268,8 @@ final class GlslPatchVerificationTest {
         assertNotNull(patchedVert);
         assertNotNull(patchedFrag);
         assertEquals(true, patchedVert.contains("clamp((sh.r - 0.24) / 0.76, 0.0, 1.0)"));
-        assertEquals(true, patchedVert.contains("smoothstep(sh.g - 1.5, sh.g + 3.5, worldPos.y)"));
-        assertEquals(true, patchedVert.contains("104.0"));
+        assertEquals(true, patchedVert.contains("smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y)"));
+        assertEquals(true, patchedVert.contains("if (u_SeedgenSubtleVertexTint != 0 || sunVis >= 0.995"));
         assertEquals(true, patchedFrag.contains("seedgen_applyShadowSample(shadow2D(shadowtex0, p), seedgen_fragSunVis())"));
         assertEquals(true, patchedFrag.contains("seedgen_applyShadowSample(shadow2D(shadowtex1, p), seedgen_fragSunVis())"));
     }

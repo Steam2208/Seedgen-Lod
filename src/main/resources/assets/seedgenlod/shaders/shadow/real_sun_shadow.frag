@@ -29,7 +29,7 @@ float sampleSunVisibility(vec3 worldPos) {
         vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
         if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
             float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
-            float blend = smoothstep(0.02, 0.08, edge);
+            float blend = smoothstep(0.02, 0.22, edge);
             vec2 sFar = textureLod(u_SunShadowFar, farUv, 0.0).rg;
             sh = mix(sFar, sNear, blend);
         } else {

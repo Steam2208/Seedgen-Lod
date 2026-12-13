@@ -63,9 +63,9 @@ void main() {
     }
 
     vec2 dirXZ = (horizLen > 1e-4) ? (u_SunDir.xz / horizLen) : vec2(1.0, 0.0);
-    // Keep anti-stairstep bias near the ray start so distant mountain ridges keep full height (~4km near / ~6.5km far)
+    // Ramp close-range occluders past local LOD cell jitter; far ridges/mountains keep full weight
     float nearBias = (u_Cascade == 0) ? 3.5 : 8.0;
-    float dist = (u_Cascade == 0) ? 10.0 : 28.0;
+    float dist = (u_Cascade == 0) ? 16.0 : 32.0;
     float maxStep = (u_Cascade == 0) ? 54.0 : 84.0;
     float minVis = 1.0;
     float shadowCeilingY = -2048.0;
@@ -74,15 +74,19 @@ void main() {
         vec2 samplePosXZ = worldXZ + dirXZ * dist;
         float occH = sampleCascadeHeight(samplePosXZ);
         if (occH > EMPTY_SENTINEL) {
-            float localBias = mix(nearBias, 0.5, smoothstep(16.0, 128.0, dist));
-            float shadowTopAtSample = occH - dist * slopeY;
-            shadowCeilingY = max(shadowCeilingY, shadowTopAtSample);
+            float localBias = mix(nearBias, 0.5, smoothstep(20.0, 140.0, dist));
             float rayY = h0 + dist * slopeY;
             float clearance = rayY - (occH - localBias);
-            if (clearance <= 0.0) {
+            if (clearance < 0.0) {
+                float shadowTopAtSample = occH - dist * slopeY;
+                shadowCeilingY = max(shadowCeilingY, shadowTopAtSample);
                 minVis = 0.0;
             } else {
-                float penumbra = clearance / max(6.0, dist * 0.036);
+                float penumbra = clearance / max(8.0, dist * 0.042);
+                if (penumbra < 1.0) {
+                    float shadowTopAtSample = occH - dist * slopeY;
+                    shadowCeilingY = max(shadowCeilingY, shadowTopAtSample);
+                }
                 minVis = min(minVis, clamp(penumbra, 0.0, 1.0));
             }
         }

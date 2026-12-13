@@ -195,7 +195,7 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, dhTerrain.contains("writeDhVertex"));
             assertEquals(true, dhTerrain.contains("sampleSunVisibility"));
             assertEquals(true, dhTerrain.contains("(sh.r - 0.24) / 0.76"));
-            assertEquals(true, dhTerrain.contains("smoothstep(sh.g - 1.5, sh.g + 5.0, worldPos.y)"));
+            assertEquals(true, dhTerrain.contains("smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y)"));
             assertEquals(true, dhTerrain.contains("skip cross-quad foliage"));
             assertEquals(true, dhModel.contains("u_DhRenderOrigin"));
             assertEquals(true, dhModel.contains("dominantAxisNormIdx"));

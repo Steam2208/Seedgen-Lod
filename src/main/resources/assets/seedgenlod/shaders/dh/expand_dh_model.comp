@@ -70,11 +70,20 @@ float sampleSunVisibility(vec3 worldPos) {
     }
     vec2 nearUv = (worldPos.xz - u_ShadowNearOrigin) / u_ShadowNearSpan;
     vec2 sh = vec2(1.0, -2000.0);
-    if (nearUv.x >= 0.01 && nearUv.x <= 0.99 && nearUv.y >= 0.01 && nearUv.y <= 0.99) {
-        sh = texture(u_SunShadowNear, nearUv).rg;
-    } else {
+    if (nearUv.x >= 0.02 && nearUv.x <= 0.98 && nearUv.y >= 0.02 && nearUv.y <= 0.98) {
+        vec2 sNear = texture(u_SunShadowNear, nearUv).rg;
         vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
         if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
+            float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
+            float blend = smoothstep(0.02, 0.22, edge);
+            vec2 sFar = texture(u_SunShadowFar, farUv).rg;
+            sh = mix(sFar, sNear, blend);
+        } else {
+            sh = sNear;
+        }
+    } else {
+        vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
+        if (farUv.x >= 0.005 && farUv.x <= 0.995 && farUv.y >= 0.005 && farUv.y <= 0.995) {
             sh = texture(u_SunShadowFar, farUv).rg;
         } else {
             return 1.0;
@@ -84,13 +93,13 @@ float sampleSunVisibility(vec3 worldPos) {
         return 1.0;
     }
     float sunOcc = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
-    float inShadowCone = 1.0 - smoothstep(sh.g - 1.5, sh.g + 5.0, worldPos.y);
+    float inShadowCone = 1.0 - smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y);
     return mix(1.0, sunOcc, inShadowCone);
 }
 
 uint dhLightMeta(uint blockLight, uint baseAtten, float sunVis) {
-    uint atten = min(14u, baseAtten + uint(round((1.0 - sunVis) * 7.0)));
-    uint skyLight = 15u - atten;
+    uint atten = min(14u, baseAtten + uint(round((1.0 - sunVis) * 4.5)));
+    uint skyLight = max(2u, 15u - atten);
     return ((blockLight & 0xFu) << 4u) | (skyLight & 0xFu);
 }
 
@@ -157,7 +166,7 @@ void main() {
         for (int vtx = 0; vtx < 4; vtx++) {
             vec3 worldPos = secOrigin + positions[vtx];
             float sunVis = (!isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
-            vec3 tint = (sunVis < 0.995) ? mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis) : vec3(1.0);
+            vec3 tint = (sunVis < 0.995) ? mix(vec3(0.86, 0.91, 1.00), vec3(1.0), sunVis) : vec3(1.0);
             float r = clamp(baseR * tint.r, 0.0, 1.0);
             float g = clamp(baseG * tint.g, 0.0, 1.0);
             float b = clamp(baseB * tint.b, 0.0, 1.0);

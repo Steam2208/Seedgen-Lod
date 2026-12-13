@@ -135,7 +135,7 @@ float sampleSunVisibility(vec3 worldPos) {
         vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
         if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
             float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
-            float blend = smoothstep(0.02, 0.08, edge);
+            float blend = smoothstep(0.02, 0.22, edge);
             vec2 sFar = textureLod(u_SunShadowFar, farUv, 0.0).rg;
             sh = mix(sFar, sNear, blend);
         } else {
@@ -151,7 +151,7 @@ float sampleSunVisibility(vec3 worldPos) {
         return 1.0;
     }
     float sunOcc = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
-    float inShadowCone = 1.0 - smoothstep(sh.g - 1.5, sh.g + 5.0, worldPos.y);
+    float inShadowCone = 1.0 - smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y);
     return mix(1.0, sunOcc, inShadowCone);
 }
 
@@ -164,8 +164,8 @@ uint applyDhSunShadowColor(uint inColor, vec3 shadeTint) {
 }
 
 uint dhLightMeta(uint baseAtten, uint blockLight, float sunVis) {
-    uint atten = min(15u, baseAtten + uint(round((1.0 - sunVis) * 7.0)));
-    uint skyLight = max(1u, 15u - atten);
+    uint atten = min(15u, baseAtten + uint(round((1.0 - sunVis) * 4.5)));
+    uint skyLight = max(2u, 15u - atten);
     return ((blockLight & 0xFu) << 4u) | (skyLight & 0xFu);
 }
 
@@ -438,7 +438,7 @@ void main() {
                 vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
                 uint subAtten = 15u - (baseMeta & 0xFu);
                 float sunVis = (!isWater && !isEmissive && subAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
-                uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(packedColor, mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis)) : packedColor;
+                uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(packedColor, mix(vec3(0.86, 0.91, 1.00), vec3(1.0), sunVis)) : packedColor;
                 uint vMeta = (sunVis < 0.995) ? dhLightMeta(subAtten, blockLight, sunVis) : baseMeta;
                 writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
             }
@@ -469,7 +469,7 @@ void main() {
                                     face, qx, qy, qz, float(tx) + cu, float(ty) + cv, h, boxHeight);
                             vec3 worldPos = secOrigin + localPos;
                             float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
-                            uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(tilePackedColor, mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis)) : tilePackedColor;
+                            uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(tilePackedColor, mix(vec3(0.86, 0.91, 1.00), vec3(1.0), sunVis)) : tilePackedColor;
                             uint vMeta = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
                             writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
                         }
@@ -493,7 +493,7 @@ void main() {
                     vec3 localPos = standardCornerLocalPos(face, qx, qy, qz, cu * w, cv * h, h, boxHeight);
                     vec3 worldPos = secOrigin + localPos;
                     float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
-                    uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(quadColorOut, mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis)) : quadColorOut;
+                    uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(quadColorOut, mix(vec3(0.86, 0.91, 1.00), vec3(1.0), sunVis)) : quadColorOut;
                     uint vMeta = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
                     writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
                 }
@@ -534,7 +534,7 @@ void main() {
                                     face, qx, qy, qz, (float(tx) + cu) * stepU, (float(ty) + cv) * stepV, h, boxHeight);
                             vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
                             float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
-                            uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(qColor, mix(vec3(0.38, 0.44, 0.56), vec3(1.0), sunVis)) : qColor;
+                            uint vColor = (sunVis < 0.995) ? applyDhSunShadowColor(qColor, mix(vec3(0.86, 0.91, 1.00), vec3(1.0), sunVis)) : qColor;
                             uint vMeta = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
                             writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
                         }

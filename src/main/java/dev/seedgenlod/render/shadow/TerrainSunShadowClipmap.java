@@ -244,35 +244,37 @@ public final class TerrainSunShadowClipmap {
         boolean forceImmediateUpload = false;
 
         if (targetNearX != nearOriginX || targetNearZ != nearOriginZ) {
+            boolean firstInit = (nearOriginX == Integer.MIN_VALUE);
             recenterHeightArray(nearHeights, nearSourceLevel, nearOriginX, nearOriginZ, targetNearX, targetNearZ, NEAR_CELL_SIZE);
-            if (nearOriginX == Integer.MIN_VALUE) {
-                forceImmediateUpload = true;
-            }
             nearOriginX = targetNearX;
             nearOriginZ = targetNearZ;
-            sweepColNear = 0;
+            if (firstInit) {
+                sweepColNear = 0;
+            }
+            forceImmediateUpload = true;
             nearHeightDirty = true;
             nearShadowDirty = true;
         }
         if (targetFarX != farOriginX || targetFarZ != farOriginZ) {
+            boolean firstInit = (farOriginX == Integer.MIN_VALUE);
             recenterHeightArray(farHeights, farSourceLevel, farOriginX, farOriginZ, targetFarX, targetFarZ, FAR_CELL_SIZE);
-            if (farOriginX == Integer.MIN_VALUE) {
-                forceImmediateUpload = true;
-            }
             farOriginX = targetFarX;
             farOriginZ = targetFarZ;
-            sweepColFar = 0;
+            if (firstInit) {
+                sweepColFar = 0;
+            }
+            forceImmediateUpload = true;
             farHeightDirty = true;
             farShadowDirty = true;
         }
 
-        // 1. Drain a tightly capped budget of newly uploaded LOD columns using bulk 256-cell decoding
-        drainDirtyColumns(pyramid, 10);
+        // 1. Drain a capped budget of newly uploaded LOD columns using bulk 256-cell decoding
+        drainDirtyColumns(pyramid, forceImmediateUpload ? 32 : 16);
 
-        // 2. Amortized rolling column sweep hydrates 2km near (LOD2) & 8km far (LOD4) in <0.1ms/frame
+        // 2. Amortized rolling column sweep hydrates 2km near (LOD2) & 8km far (LOD4) without starving on recenter
         if (pyramid.getSectionCount() > 0) {
-            sweepCascadeColumns(pyramid, true, forceImmediateUpload ? 32 : 12);
-            sweepCascadeColumns(pyramid, false, forceImmediateUpload ? 48 : 16);
+            sweepCascadeColumns(pyramid, true, forceImmediateUpload ? 64 : 24);
+            sweepCascadeColumns(pyramid, false, forceImmediateUpload ? 64 : 24);
         }
 
         // 3. Check fine sun angle delta (~0.023 deg) so moving shadows glide smoothly without 1-5s snapping
