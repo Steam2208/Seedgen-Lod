@@ -58,7 +58,8 @@ public final class ShadowPipeline {
                 TerrainSunShadowClipmap.NEAR_SPAN,
                 TerrainSunShadowClipmap.FAR_SPAN,
                 taaRenderScale,
-                caveSuppressFactor
+                caveSuppressFactor,
+                !dev.seedgenlod.Config.SPEC.isLoaded() || dev.seedgenlod.Config.NEAR_LOD_SHADOWS.get()
         );
     }
 

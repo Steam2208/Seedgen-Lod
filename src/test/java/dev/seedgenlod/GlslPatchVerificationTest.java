@@ -371,6 +371,35 @@ final class GlslPatchVerificationTest {
         assertEquals(true, patchedPhotonD4.contains("texelFetch(dhDepthTex, seedgenTexel, 0).x"));
         assertEquals(true, patchedPhotonD4.contains("(seedgenUseDh ? dhProjectionInverse : gbufferProjectionInverse)"));
 
+        String photonFullD4 = """
+                #version 400 compatibility
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjectionInverse;
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                uniform float shadowDistance;
+                uniform float far;
+                float get_shadow_distance_fade() {
+                    float effective_shadow_distance = min(shadowDistance, far);
+                    return effective_shadow_distance;
+                }
+                float get_screen_space_shadows(vec2 uv, float depth) {
+                    return 1.0;
+                }
+                void main() {
+                    float a = texture(shadowtex0, vec2(0.5)).x;
+                    float distant = get_screen_space_shadows(vec2(0.5), texelFetch(dhDepthTex, ivec2(0), 0).x);
+                    gl_FragColor = vec4(a * distant);
+                }
+                """;
+        String patchedFullD4 = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", photonFullD4);
+        assertEquals(true, patchedFullD4.contains("uniform int u_SeedgenNearLodShadows;"));
+        assertEquals(true, patchedFullD4.contains("(u_SeedgenNearLodShadows != 0 ? shadowDistance : min(shadowDistance, far))"));
+        assertEquals(true, patchedFullD4.contains("float get_screen_space_shadows(vec2 uv, float depth) {"));
+        assertEquals(true, patchedFullD4.contains("(get_screen_space_shadows(vec2(0.5), texelFetch(dhDepthTex, ivec2(0), 0).x) * seedgen_sampleCompositeSunVisibility())"));
+
         // Verify ShadowResources replaces near/far origin Vector2f references on change so Iris Vector2Uniform updates
         dev.seedgenlod.render.shadow.ShadowResources.updateFrameState(
                 true, 10, 11, 12.0, 70.0, 24.0, -1024.0f, -1024.0f, -4096.0f, -4096.0f, 2048.0f, 8192.0f, 1.0f, 0.0f);

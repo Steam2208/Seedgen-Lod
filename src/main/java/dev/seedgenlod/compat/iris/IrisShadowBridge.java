@@ -59,6 +59,8 @@ final class IrisShadowBridge {
                     (DoubleSupplier) ShadowResources::getTaaRenderScale);
             dynUniform1fDoubleHandle.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenCaveFactor",
                     (DoubleSupplier) ShadowResources::getCaveFactor);
+            dynUniform1iHandle.invoke(uniformHolder, uniformFreqPerFrame, "u_SeedgenNearLodShadows",
+                    (IntSupplier) ShadowResources::getNearLodShadowsInt);
         } catch (Throwable t) {
             ReflectLookup.warnOnce(SODIUM_SHADOW_WARNED, "Failed registering Iris sun shadow uniforms", t);
         }

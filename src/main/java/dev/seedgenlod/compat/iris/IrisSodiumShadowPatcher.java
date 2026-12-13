@@ -28,6 +28,12 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern SHADOW_CALL_PATTERN = Pattern.compile(
             "\\b(texture2DLod|textureLod|textureProj|textureOffset|textureGrad|texture2D|texture|shadow2DLod|shadow2D|texelFetchOffset|texelFetch2D|texelFetch)\\s*\\("
     );
+    private static final Pattern DISTANT_SHADOW_CALL_PATTERN = Pattern.compile(
+            "\\b(get_screen_space_shadows|get_lightmap_shadows)\\s*\\("
+    );
+    private static final Pattern MIN_SHADOW_FAR_PATTERN = Pattern.compile(
+            "\\bmin\\s*\\(\\s*shadowDistance\\s*,\\s*far\\s*\\)"
+    );
 
     private static final String VERT_INIT_CALL = "_vert_init();";
     private static final String SENTINEL = "seedgen_applySunShadow";
@@ -130,6 +136,7 @@ public final class IrisSodiumShadowPatcher {
             """;
 
     private static final String COMPOSITE_TOP_HELPERS = """
+            uniform int u_SeedgenNearLodShadows;
             uniform float u_SeedgenTaaScale;
             uniform float u_SeedgenCaveFactor;
             float seedgen_cachedSunVis = -1.0;
@@ -281,11 +288,24 @@ public final class IrisSodiumShadowPatcher {
         if (!mainAfterRewrite.find()) {
             return fragSrc;
         }
+        int mainPos = mainAfterRewrite.start();
+        if (surfacePass) {
+            // Photon skips shadowtex lookups past min(shadowDistance, far); extend distance fade to shadowDistance
+            // when near-LOD shadows are active and gate distant SSRT/lightmap shadows with the mountain clipmap.
+            if (rewritten.contains("dhDepthTex") && rewritten.contains("dhProjectionInverse")) {
+                rewritten = rewriteMinShadowDistanceFar(rewritten, mainPos);
+                mainAfterRewrite = MAIN_PATTERN.matcher(rewritten);
+                if (!mainAfterRewrite.find()) {
+                    return fragSrc;
+                }
+                mainPos = mainAfterRewrite.start();
+            }
+            rewritten = rewriteDistantShadowCalls(rewritten, mainPos, gateFn);
+        }
         int topInsert = findTopPreambleEnd(rewritten);
         if (topInsert < 0) {
             return fragSrc;
         }
-        int mainPos = mainAfterRewrite.start();
         String topHelpers = surfacePass ? COMPOSITE_TOP_HELPERS : VOLUMETRIC_TOP_HELPERS;
         String compositeImpl = surfacePass
                 ? buildCompositeMainHelper(rewritten, depthSampler)
@@ -519,6 +539,50 @@ public final class IrisSodiumShadowPatcher {
             out.append(wrapper).append('(');
             out.append(src, callStart, closeParen + 1);
             out.append(", ").append(gateExpr).append(')');
+            lastCopyEnd = closeParen + 1;
+        }
+
+        if (out == null) {
+            return src;
+        }
+        out.append(src, lastCopyEnd, src.length());
+        return out.toString();
+    }
+
+    private static String rewriteMinShadowDistanceFar(String src, int mainPos) {
+        String prefix = src.substring(0, mainPos);
+        Matcher m = MIN_SHADOW_FAR_PATTERN.matcher(prefix);
+        if (!m.find()) {
+            return src;
+        }
+        String replaced = m.replaceAll("(u_SeedgenNearLodShadows != 0 ? shadowDistance : min(shadowDistance, far))");
+        return replaced + src.substring(mainPos);
+    }
+
+    private static String rewriteDistantShadowCalls(String src, int mainPos, String gateExpr) {
+        boolean[] commentMask = buildCommentMask(src);
+        Matcher matcher = DISTANT_SHADOW_CALL_PATTERN.matcher(src);
+        matcher.region(mainPos, src.length());
+        StringBuilder out = null;
+        int lastCopyEnd = 0;
+
+        while (matcher.find()) {
+            int callStart = matcher.start();
+            if (callStart < lastCopyEnd || commentMask[callStart]) {
+                continue;
+            }
+            int openParen = matcher.end() - 1;
+            int closeParen = findMatchingCloseParen(src, openParen, commentMask);
+            if (closeParen < 0) {
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(src.length() + 128);
+            }
+            out.append(src, lastCopyEnd, callStart);
+            out.append('(');
+            out.append(src, callStart, closeParen + 1);
+            out.append(" * ").append(gateExpr).append(')');
             lastCopyEnd = closeParen + 1;
         }
 
