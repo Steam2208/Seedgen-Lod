@@ -1,6 +1,7 @@
 package dev.seedgenlod.compat.iris;
 
 import dev.seedgenlod.render.common.ExpandedQuadArena;
+import dev.seedgenlod.render.common.FrameContext;
 import dev.seedgenlod.render.common.FrameState;
 import dev.seedgenlod.render.common.DepthRangeMath;
 import dev.seedgenlod.render.common.ProjectionMath;
@@ -8,6 +9,7 @@ import dev.seedgenlod.render.common.GlStateSnapshot;
 import dev.seedgenlod.render.common.GlTextureUtils;
 import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
+import dev.seedgenlod.render.common.LodRenderPipeline;
 import dev.seedgenlod.render.common.LodShaderProgram;
 import dev.seedgenlod.render.shadow.ShadowResources;
 import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
@@ -44,7 +46,7 @@ import java.nio.FloatBuffer;
  * {@code TERRAIN_CUTOUT} / {@code TERRAIN_TRANSLUCENT} shaders into an isolated high-precision depth buffer,
  * and re-projects LOD depth into Iris {@code depthtex0} for composite/post-processing compatibility.
  */
-public final class IrisLodRenderer {
+public final class IrisLodRenderer implements LodRenderPipeline {
     public static final int INITIAL_OPAQUE_QUADS = ExpandedQuadArena.INITIAL_OPAQUE_QUADS;
     public static final int MAX_OPAQUE_QUADS_LIMIT = ExpandedQuadArena.MAX_OPAQUE_QUADS_LIMIT;
     public static final int INITIAL_WATER_QUADS = ExpandedQuadArena.INITIAL_WATER_QUADS;
@@ -125,8 +127,32 @@ public final class IrisLodRenderer {
         return DepthRangeMath.computeEffectiveIrisFarBlocks(vanillaBlocks, lodDistBlocks, enabled);
     }
 
-    public interface DepthConsumer {
-        void accept(int depthTex, int width, int height);
+    @Override
+    public boolean renderOpaque(FrameContext ctx) {
+        return prepareAndRenderOpaque(
+                ctx.arena(),
+                ctx.expandedArena(),
+                ctx.vanillaProj(),
+                ctx.modelView(),
+                ctx.camPos(),
+                ctx.nearPlane(),
+                ctx.farPlane(),
+                ctx.maxLodDistBlocks(),
+                ctx.undergroundCam(),
+                ctx.profiler(),
+                ctx.hiZConsumer(),
+                ctx.sunShadowClipmap()
+        );
+    }
+
+    @Override
+    public void renderTranslucent(
+            ExpandedQuadArena expandedArena,
+            Matrix4f vanillaProj,
+            Matrix4f modelView,
+            LodGpuProfiler profiler
+    ) {
+        renderTranslucentWater(expandedArena, vanillaProj, modelView, profiler);
     }
 
     public boolean prepareAndRenderOpaque(
@@ -140,7 +166,7 @@ public final class IrisLodRenderer {
             float lodHorizon,
             boolean undergroundCam,
             LodGpuProfiler profiler,
-            DepthConsumer hiZConsumer,
+            FrameContext.DepthConsumer hiZConsumer,
             @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
     ) {
         if (!ensureReady(expandedArena)) {

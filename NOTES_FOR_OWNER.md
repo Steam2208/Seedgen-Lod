@@ -32,6 +32,12 @@
 - **Проверить в игре:** запуск (а) без Iris, (б) с Iris + шейдерпак, (в) с Iris + Sodium, (г) с настоящим Distant Horizons, (д) с Railways Untold. Искать в логе `Mixin apply failed`, `InvalidMixinException`.
 - **Статус:** не проверено.
 
+### Исправленный сквозной проход `AFTER_LEVEL` (шаг 9d-2)
+- **Класс:** `render/vanilla/LodRenderer.onRenderLevelStage` (`AFTER_LEVEL`).
+- **Наблюдение:** раньше, когда `AFTER_CUTOUT_BLOCKS` успешно рендерил через `DH` или `Iris + SodiumHook`, в `AFTER_LEVEL` не срабатывал `return`, и кадр повторно запускал ванильный fallback-проход поверх финальной картинки. После перевода на `PipelineSelector` при успешном `cutoutRenderedThisFrame` стадия `AFTER_LEVEL` всегда завершается (предварительно нарисовав `RealChunkSunShadowOverlay`, если он нужен).
+- **Проверить в игре:** с Iris + Sodium и в DH-compat режиме проверить, что дальние LOD не пропали и нет регрессий на границе чанков.
+- **Статус:** не проверено.
+
 ## Решения за вами
 
 ### `LICENSE`

@@ -1,0 +1,403 @@
+package dev.seedgenlod.render.vanilla;
+
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
+import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.render.common.FrameContext;
+import dev.seedgenlod.render.common.LodGpuArena;
+import dev.seedgenlod.render.common.LodGpuProfiler;
+import dev.seedgenlod.render.common.LodRenderPipeline;
+import dev.seedgenlod.render.common.LodShaderProgram;
+import dev.seedgenlod.render.common.LodViewMath;
+import dev.seedgenlod.render.shadow.ShadowResources;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL13C;
+import org.lwjgl.opengl.GL15C;
+import org.lwjgl.opengl.GL20C;
+import org.lwjgl.opengl.GL30C;
+import org.lwjgl.opengl.GL40C;
+import org.lwjgl.opengl.GL43C;
+import org.lwjgl.opengl.GL46C;
+import org.lwjgl.system.MemoryUtil;
+
+import java.nio.FloatBuffer;
+
+/**
+ * Built-in LOD render pipeline (without Iris shader pack, or fallback when a shader pack
+ * cannot run universal G-buffer / DH compat). Renders terrain, baked models, and water via
+ * {@code lod.vert/frag} and {@code lod_model.vert/frag}.
+ */
+public final class VanillaLodPipeline implements LodRenderPipeline {
+    private boolean initialized = false;
+    private boolean supported = true;
+
+    private LodShaderProgram renderShader;
+    private LodShaderProgram modelRenderShader;
+
+    private int vanillaDepthFbo = 0;
+    private int vanillaDepthTex = 0;
+    private int vanillaDepthW = 0;
+    private int vanillaDepthH = 0;
+    private int vanillaDepthFormat = 0;
+    private boolean vanillaDepthFboComplete = false;
+
+    private int lastFallbackDraws = 0;
+    private final FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
+
+    @Override
+    public boolean renderOpaque(FrameContext ctx) {
+        if (!ensureReady() || renderShader == null) {
+            return false;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        LodGpuArena arena = ctx.arena();
+        LodGpuProfiler gpuProfiler = ctx.profiler();
+        Vec3 camPos = ctx.camPos();
+        Matrix4f vanillaProj = ctx.vanillaProj();
+        Matrix4f viewProj = ctx.viewProj();
+        float[] fogColor = ctx.fogColor();
+        float fogStart = ctx.maxLodDistBlocks() * 0.75f;
+        float fogEnd = ctx.maxLodDistBlocks() * 0.98f;
+        int sectionCount = ctx.sectionCount();
+
+        int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+        int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+        int prevTex1 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
+        int prevTex2 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
+        int prevTex3 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE4);
+        int prevTex4 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        GL13C.glActiveTexture(prevActiveTex);
+
+        boolean clipWithCopiedVanillaDepth = false;
+        RenderTarget mainTarget = mc.getMainRenderTarget();
+        int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
+        if (ctx.shaderActive() && mainTarget != null && mainTarget.getDepthTextureId() > 0) {
+            clipWithCopiedVanillaDepth = copyMainDepthToScratch(mainTarget);
+        }
+
+        if (ctx.shaderActive() && mainTarget != null) {
+            mainTarget.bindWrite(false);
+        }
+
+        GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
+        RenderSystem.enableDepthTest();
+        RenderSystem.depthFunc(GL11C.GL_LEQUAL);
+        RenderSystem.depthMask(true);
+        RenderSystem.enableCull();
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+
+        renderShader.bind();
+        int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, atlasTexId);
+        GL20C.glUniform1i(renderShader.getUniformLocation("u_BlockAtlas"), 0);
+
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, clipWithCopiedVanillaDepth ? vanillaDepthTex : 0);
+        GL20C.glUniform1i(renderShader.getUniformLocation("u_VanillaDepth"), 1);
+        GL20C.glUniform1i(renderShader.getUniformLocation("u_ClipVanillaDepth"), clipWithCopiedVanillaDepth ? 1 : 0);
+
+        mc.gameRenderer.lightTexture().turnOnLightLayer();
+        int lightMapTexId = RenderSystem.getShaderTexture(2);
+        boolean hasLightMap = lightMapTexId > 0;
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hasLightMap ? lightMapTexId : 0);
+        GL20C.glUniform1i(renderShader.getUniformLocation("u_LightMap"), 2);
+        GL20C.glUniform1i(renderShader.getUniformLocation("u_HasLightMap"), hasLightMap ? 1 : 0);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+
+        uploadMat4(renderShader.getUniformLocation("u_ViewProj"), viewProj);
+        GL20C.glUniform3f(renderShader.getUniformLocation("u_CameraPos"), (float) camPos.x, (float) camPos.y, (float) camPos.z);
+        GL20C.glUniform4f(renderShader.getUniformLocation("u_FogColor"), fogColor[0], fogColor[1], fogColor[2], fogColor[3]);
+        GL20C.glUniform1f(renderShader.getUniformLocation("u_FogStart"), fogStart);
+        GL20C.glUniform1f(renderShader.getUniformLocation("u_FogEnd"), fogEnd);
+        GL20C.glUniform1f(renderShader.getUniformLocation("u_SkyBrightness"), ctx.skyBrightness());
+        GL20C.glUniform1f(renderShader.getUniformLocation("u_SeaLevel"), ctx.seaLevel());
+        GL20C.glUniform1f(renderShader.getUniformLocation("u_VanillaCutoff"), ctx.vanillaCutoffBlocks());
+        GL20C.glUniform1f(renderShader.getUniformLocation("u_TransitionWidth"), ctx.transitionWidth());
+        int zoomLoc = renderShader.getUniformLocation("u_ZoomScale");
+        if (zoomLoc >= 0) {
+            float zScale = Math.max(1.0f, Math.min(12.0f, vanillaProj.m11() / LodViewMath.BASE_TAN_HALF_FOV_M11));
+            GL20C.glUniform1f(zoomLoc, zScale);
+        }
+        ShadowResources.bindClipmapUniforms(
+                renderShader,
+                ctx.sunShadowsEnabled() ? ctx.sunShadowClipmap() : null,
+                3,
+                4
+        );
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+
+        GL30C.glBindVertexArray(arena.getEmptyVao());
+        GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getIndirectCmdSsbo());
+
+        int renderPassLoc = renderShader.getUniformLocation("u_RenderPass");
+        if (GL.getCapabilities().OpenGL46) {
+            GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, arena.getDrawCounterSsbo());
+            // Pass 0: All opaque/partial terrain & lakebeds with depth writes enabled
+            gpuProfiler.beginPass(LodGpuProfiler.Pass.OPAQUE);
+            GL20C.glUniform1i(renderPassLoc, 0);
+            GL11C.glDepthMask(true);
+            GL46C.glMultiDrawArraysIndirectCount(GL11C.GL_TRIANGLES, 0L, 0L, sectionCount, 0);
+
+            // Pass 0b: Exact BakedQuad models & Create curved track meshes (cutout alpha, depth write on)
+            drawModelPass(true, ctx, clipWithCopiedVanillaDepth, fogStart, fogEnd, hasLightMap);
+            gpuProfiler.endPass();
+
+            // Pass 1: Translucent water surface over full lakebed & model depth buffer
+            gpuProfiler.beginPass(LodGpuProfiler.Pass.WATER);
+            renderShader.bind();
+            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getIndirectCmdSsbo());
+            GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, arena.getDrawCounterSsbo());
+            GL20C.glUniform1i(renderPassLoc, 1);
+            GL11C.glDepthMask(false);
+            GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
+            GL11C.glPolygonOffset(-0.5f, -2.0f);
+            GL46C.glMultiDrawArraysIndirectCount(GL11C.GL_TRIANGLES, 0L, 0L, sectionCount, 0);
+            GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+            GL11C.glPolygonOffset(0.0f, 0.0f);
+            GL11C.glDepthMask(true);
+            gpuProfiler.endPass();
+            GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, 0);
+        } else {
+            int drawCount = arena.readDrawCounterFallback();
+            lastFallbackDraws = drawCount;
+            gpuProfiler.beginPass(LodGpuProfiler.Pass.OPAQUE);
+            if (drawCount > 0) {
+                GL20C.glUniform1i(renderPassLoc, 0);
+                GL11C.glDepthMask(true);
+                GL43C.glMultiDrawArraysIndirect(GL11C.GL_TRIANGLES, 0L, drawCount, 0);
+            }
+
+            drawModelPass(false, ctx, clipWithCopiedVanillaDepth, fogStart, fogEnd, hasLightMap);
+            gpuProfiler.endPass();
+
+            if (drawCount > 0) {
+                gpuProfiler.beginPass(LodGpuProfiler.Pass.WATER);
+                renderShader.bind();
+                GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getIndirectCmdSsbo());
+                GL20C.glUniform1i(renderPassLoc, 1);
+                GL11C.glDepthMask(false);
+                GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
+                GL11C.glPolygonOffset(-0.5f, -2.0f);
+                GL43C.glMultiDrawArraysIndirect(GL11C.GL_TRIANGLES, 0L, drawCount, 0);
+                GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+                GL11C.glPolygonOffset(0.0f, 0.0f);
+                GL11C.glDepthMask(true);
+                gpuProfiler.endPass();
+            }
+        }
+
+        GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
+        GL30C.glBindVertexArray(0);
+        LodShaderProgram.unbind();
+
+        // Sync RenderSystem texture & state shadow cache cleanly before GUI/Spyglass overlay draws
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+        RenderSystem.bindTexture(0);
+        RenderSystem.bindTexture(prevTex0);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
+        RenderSystem.bindTexture(0);
+        RenderSystem.bindTexture(prevTex1);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
+        RenderSystem.bindTexture(0);
+        RenderSystem.bindTexture(prevTex2);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE3);
+        RenderSystem.bindTexture(0);
+        RenderSystem.bindTexture(prevTex3);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE4);
+        RenderSystem.bindTexture(0);
+        RenderSystem.bindTexture(prevTex4);
+        RenderSystem.activeTexture(prevActiveTex);
+
+        if (clipWithCopiedVanillaDepth && mainTarget != null) {
+            restoreMainDepthFromScratch(mainTarget, prevDrawFbo, prevReadFbo);
+        } else {
+            if (mainTarget != null && mainTarget.getDepthTextureId() > 0 && ctx.hiZConsumer() != null) {
+                ctx.hiZConsumer().accept(mainTarget.getDepthTextureId(), mainTarget.width, mainTarget.height);
+            }
+            // Clear depth so vanilla terrain renders on top with its native 0.05..far precision
+            GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
+        }
+        return true;
+    }
+
+    public int getLastFallbackDraws() {
+        return lastFallbackDraws;
+    }
+
+    public void resetFallbackDraws() {
+        lastFallbackDraws = 0;
+    }
+
+    private void drawModelPass(
+            boolean gl46,
+            FrameContext ctx,
+            boolean clipWithCopiedVanillaDepth,
+            float fogStart,
+            float fogEnd,
+            boolean hasLightMap
+    ) {
+        if (modelRenderShader == null) {
+            return;
+        }
+        LodGpuArena arena = ctx.arena();
+        int modelDraws = gl46 ? -1 : arena.readModelDrawCounterFallback();
+        if (!gl46 && modelDraws <= 0) {
+            return;
+        }
+        Vec3 camPos = ctx.camPos();
+        float[] fogColor = ctx.fogColor();
+        modelRenderShader.bind();
+        GL20C.glUniform1i(modelRenderShader.getUniformLocation("u_BlockAtlas"), 0);
+        GL20C.glUniform1i(modelRenderShader.getUniformLocation("u_VanillaDepth"), 1);
+        GL20C.glUniform1i(modelRenderShader.getUniformLocation("u_ClipVanillaDepth"), clipWithCopiedVanillaDepth ? 1 : 0);
+        GL20C.glUniform1i(modelRenderShader.getUniformLocation("u_LightMap"), 2);
+        GL20C.glUniform1i(modelRenderShader.getUniformLocation("u_HasLightMap"), hasLightMap ? 1 : 0);
+        uploadMat4(modelRenderShader.getUniformLocation("u_ViewProj"), ctx.viewProj());
+        GL20C.glUniform3f(modelRenderShader.getUniformLocation("u_CameraPos"), (float) camPos.x, (float) camPos.y, (float) camPos.z);
+        GL20C.glUniform4f(modelRenderShader.getUniformLocation("u_FogColor"), fogColor[0], fogColor[1], fogColor[2], fogColor[3]);
+        GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_FogStart"), fogStart);
+        GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_FogEnd"), fogEnd);
+        GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_SkyBrightness"), ctx.skyBrightness());
+
+        GL11C.glDepthMask(true);
+        GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getModelIndirectCmdSsbo());
+        if (gl46) {
+            GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, arena.getModelDrawCounterSsbo());
+            GL46C.glMultiDrawArraysIndirectCount(GL11C.GL_TRIANGLES, 0L, 0L, ctx.sectionCount(), 0);
+        } else {
+            GL43C.glMultiDrawArraysIndirect(GL11C.GL_TRIANGLES, 0L, modelDraws, 0);
+        }
+    }
+
+    private boolean copyMainDepthToScratch(RenderTarget mainTarget) {
+        int w = mainTarget.width;
+        int h = mainTarget.height;
+        int mainDepthTex = mainTarget.getDepthTextureId();
+        if (w <= 0 || h <= 0 || mainDepthTex <= 0) {
+            return false;
+        }
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, mainDepthTex);
+        int fmt = GL11C.glGetTexLevelParameteri(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_TEXTURE_INTERNAL_FORMAT);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+        if (fmt <= 0) {
+            return false;
+        }
+        if (vanillaDepthFbo == 0 || w != vanillaDepthW || h != vanillaDepthH || fmt != vanillaDepthFormat) {
+            releaseVanillaDepthScratch();
+            vanillaDepthTex = GL11C.glGenTextures();
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, vanillaDepthTex);
+            boolean depthStencil24 = fmt == GL30C.GL_DEPTH24_STENCIL8;
+            boolean depthStencil32f = fmt == GL30C.GL_DEPTH32F_STENCIL8;
+            int uploadFmt = (depthStencil24 || depthStencil32f) ? GL30C.GL_DEPTH_STENCIL : GL11C.GL_DEPTH_COMPONENT;
+            int uploadType = depthStencil24 ? GL30C.GL_UNSIGNED_INT_24_8
+                    : (depthStencil32f ? GL30C.GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL11C.GL_FLOAT);
+            GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, fmt, w, h, 0,
+                    uploadFmt, uploadType, 0L);
+            GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
+            GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+
+            vanillaDepthFbo = GL30C.glGenFramebuffers();
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, vanillaDepthFbo);
+            int attachment = (depthStencil24 || depthStencil32f)
+                    ? GL30C.GL_DEPTH_STENCIL_ATTACHMENT
+                    : GL30C.GL_DEPTH_ATTACHMENT;
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, attachment, GL11C.GL_TEXTURE_2D, vanillaDepthTex, 0);
+            vanillaDepthFboComplete = GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) == GL30C.GL_FRAMEBUFFER_COMPLETE;
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, 0);
+            vanillaDepthW = w;
+            vanillaDepthH = h;
+            vanillaDepthFormat = fmt;
+        }
+        if (!vanillaDepthFboComplete) {
+            return false;
+        }
+        GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, mainTarget.frameBufferId);
+        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, vanillaDepthFbo);
+        GL30C.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL11C.GL_DEPTH_BUFFER_BIT, GL11C.GL_NEAREST);
+        GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, 0);
+        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, 0);
+        return true;
+    }
+
+    private void restoreMainDepthFromScratch(RenderTarget mainTarget, int prevDrawFbo, int prevReadFbo) {
+        GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, vanillaDepthFbo);
+        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, mainTarget.frameBufferId);
+        GL30C.glBlitFramebuffer(0, 0, vanillaDepthW, vanillaDepthH, 0, 0, vanillaDepthW, vanillaDepthH,
+                GL11C.GL_DEPTH_BUFFER_BIT, GL11C.GL_NEAREST);
+        GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, prevReadFbo);
+        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+    }
+
+    private void releaseVanillaDepthScratch() {
+        if (vanillaDepthFbo != 0) {
+            GL30C.glDeleteFramebuffers(vanillaDepthFbo);
+            vanillaDepthFbo = 0;
+        }
+        if (vanillaDepthTex != 0) {
+            GL11C.glDeleteTextures(vanillaDepthTex);
+            vanillaDepthTex = 0;
+        }
+        vanillaDepthW = 0;
+        vanillaDepthH = 0;
+        vanillaDepthFormat = 0;
+        vanillaDepthFboComplete = false;
+    }
+
+    private boolean ensureReady() {
+        if (!supported) {
+            return false;
+        }
+        if (initialized) {
+            return true;
+        }
+        initialized = true;
+        if (!GL.getCapabilities().OpenGL43) {
+            supported = false;
+            return false;
+        }
+        try {
+            renderShader = LodShaderProgram.createGraphics(
+                    "/assets/seedgenlod/shaders/vanilla/lod.vert",
+                    "/assets/seedgenlod/shaders/vanilla/lod.frag"
+            );
+            modelRenderShader = LodShaderProgram.createGraphics(
+                    "/assets/seedgenlod/shaders/vanilla/lod_model.vert",
+                    "/assets/seedgenlod/shaders/vanilla/lod_model.frag"
+            );
+            return true;
+        } catch (Exception e) {
+            supported = false;
+            SeedgenLodMod.LOGGER.error("Failed to initialize vanilla LOD shader pipeline", e);
+            return false;
+        }
+    }
+
+    private void uploadMat4(int location, Matrix4f mat) {
+        mat4Scratch.clear();
+        mat.get(mat4Scratch);
+        GL20C.glUniformMatrix4fv(location, false, mat4Scratch);
+    }
+
+    @Override
+    public void destroy() {
+        releaseVanillaDepthScratch();
+        if (renderShader != null) { renderShader.destroy(); renderShader = null; }
+        if (modelRenderShader != null) { modelRenderShader.destroy(); modelRenderShader = null; }
+        initialized = false;
+    }
+}

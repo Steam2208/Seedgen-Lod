@@ -3,10 +3,12 @@ package dev.seedgenlod.compat.dh;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.render.common.ExpandedQuadArena;
+import dev.seedgenlod.render.common.FrameContext;
 import dev.seedgenlod.render.common.GlStateSnapshot;
 import dev.seedgenlod.render.common.GlTextureUtils;
 import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
+import dev.seedgenlod.render.common.LodRenderPipeline;
 import dev.seedgenlod.render.common.LodShaderProgram;
 import dev.seedgenlod.render.shadow.ShadowResources;
 import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
@@ -31,7 +33,7 @@ import org.lwjgl.opengl.GL43C;
  * expands LOD/model quads into DH 28-byte vertices and dispatches opaque, water, and shadow passes
  * through {@link SeedgenDhCompatBridge}. Separated from Iris's universal G-buffer pipeline.
  */
-public final class DhCompatPipeline {
+public final class DhCompatPipeline implements LodRenderPipeline {
     private boolean initialized = false;
     private boolean supported = true;
 
@@ -49,6 +51,31 @@ public final class DhCompatPipeline {
     private int dhWidth = 0;
     private int dhHeight = 0;
     private Vec3 frameCamPos = Vec3.ZERO;
+
+    @Override
+    public boolean renderOpaque(FrameContext ctx) {
+        return renderOpaque(
+                ctx.arena(),
+                ctx.expandedArena(),
+                ctx.vanillaProj(),
+                ctx.modelView(),
+                ctx.camPos(),
+                ctx.maxLodDistBlocks(),
+                ctx.undergroundCam(),
+                ctx.profiler(),
+                ctx.sunShadowClipmap()
+        );
+    }
+
+    @Override
+    public void renderTranslucent(
+            ExpandedQuadArena expandedArena,
+            Matrix4f vanillaProj,
+            Matrix4f modelView,
+            LodGpuProfiler profiler
+    ) {
+        renderWater(expandedArena, vanillaProj, modelView, profiler);
+    }
 
     public boolean renderOpaque(
             LodGpuArena arena,
