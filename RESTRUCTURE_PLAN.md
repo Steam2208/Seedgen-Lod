@@ -47,10 +47,10 @@ client/      events, commands, ui, config
 | Compat: Create / Railways / ReTerraForged | `compat/*Compat` | 🟡 | шаг 5 |
 | Compat: общие | `CompatFlags`, `DirtyChunkRefreshQueue`, `StreamsReflowingRunner` | 🟡 | шаг 5 |
 | Mixin-ы | по подсистемам, плагин на мод | ✅ (остался `mixin/ClientLevelBlockUpdateMixin`) | — |
-| Построение мира | `worldgen/{terrain,trees,structures,decoration,scheduling,context}`; god-класс `AutonomousWorldGenEngine` | 🟡 | шаг 10 |
-| Bake | `bake/` | 🟡 (`NoiseGraphCompiler` 68 КБ) | шаг 10 |
+| Построение мира | `worldgen/{terrain,trees,structures,decoration,scheduling,context}` + разрезанный `AutonomousWorldGenEngine` + `FastLodColumnGenerator`/`SeedTierDetector` | ✅ | шаг 10 выполнен |
+| Bake | `bake/` (`NoiseGraphCompiler` разделён на `HeightStubChunk`, `SurfaceRuleCompiler`, `FallbackTerrainProviders`, `KarstCavesSampler`) | ✅ | шаг 10 выполнен |
 | Визуал блоков | `visual/`, `visual/client/` | ✅ | — |
-| LOD данные | `lod/` | 🟡 | шаг 10 |
+| LOD данные | `lod/` (`LodRegionStorage` + `LodColumnCodec`/`LodRegionFile`, `LodWorldPyramid` + `LodPyramidScratch`/`LodVoxelDownsampler`/`LodPyramidPropagator`/`LodColumnIngestor`) | ✅ | шаг 10 выполнен |
 | Рендер без шейдеров | `render/vanilla/VanillaLodPipeline` + оркестратор `LodRenderer` | ✅ (cull/Hi-Z вынесены в `render/common`) | — |
 | Рендер с шейдерами (Iris) | `compat/iris/IrisLodRenderer` + `IrisDepthStage` (`LodRenderPipeline`) | ✅ (остался `IrisCompat` в шаге 13) | — |
 | Общие GPU-части | `render/common/` | ✅ | — |
@@ -73,12 +73,12 @@ client/      events, commands, ui, config
 
 ### Фаза B. Разрезание крупных файлов и контракты
 - [x] **9. Рендер-пайплайны** — выполнен целиком: 9a карта `docs/RENDER_DEPENDENCY_MAP.md`; 9b `LodViewMath`/`DepthRangeMath` (`7bfc968`) + `FrameState` (`7ec5be8`); 9c `ShadowResources`/`GlStateSnapshot` (`311c5dd`) + `ShadowPipeline`/`RealChunkSunShadowOverlay` (`ff9490a`); 9d-1 `ExpandedQuadArena` + `DhCompatPipeline` (`89fea5b`); 9d-2 `FrameContext` + `LodRenderPipeline` + `PipelineSelector` + `VanillaLodPipeline` (`b35ea18`); 9e `FrustumHiZStage` (`render/common`) + `IrisDepthStage` (`compat/iris`).
-- [ ] **10. Разрезать god-классы данных и генерации**: `LodWorldPyramid` (116 КБ), `AutonomousWorldGenEngine` (133 КБ), `SeedTerrainGenerator` (56 КБ), `LodRegionStorage` (44 КБ), `NoiseGraphCompiler` (68 КБ).
-  - [x] `10a` (`LodRegionStorage` → `LodColumnCodec` + `LodRegionFile` + координатор `LodRegionStorage`)
-  - [x] `10b` (`LodWorldPyramid` → `LodPyramidScratch` + `LodVoxelDownsampler` + `LodPyramidPropagator` + `LodColumnIngestor` + `LodWorldPyramid`)
-  - [x] `10c` (`SeedTerrainGenerator` → `SeedTierDetector` + `FastLodColumnGenerator` + `SeedTerrainGenerator`)
-  - [x] `10d` (`NoiseGraphCompiler` → `HeightStubChunk` + `SurfaceRuleCompiler` + `FallbackTerrainProviders` + `KarstCavesSampler` + `NoiseGraphCompiler`)
-  - [ ] `10e` (`AutonomousWorldGenEngine`)
+- [x] **10. Разрезать god-классы данных и генерации**: `LodWorldPyramid`, `AutonomousWorldGenEngine`, `SeedTerrainGenerator`, `LodRegionStorage`, `NoiseGraphCompiler`:
+  - [x] `10a` (`LodRegionStorage` → `LodColumnCodec` + `LodRegionFile` + координатор `LodRegionStorage`) — `cf4bd94`
+  - [x] `10b` (`LodWorldPyramid` → `LodPyramidScratch` + `LodVoxelDownsampler` + `LodPyramidPropagator` + `LodColumnIngestor` + `LodWorldPyramid`) — `c17f5f8`
+  - [x] `10c` (`SeedTerrainGenerator` → `SeedTierDetector` + `FastLodColumnGenerator` + `SeedTerrainGenerator`) — `3fee493`
+  - [x] `10d` (`NoiseGraphCompiler` → `HeightStubChunk` + `SurfaceRuleCompiler` + `FallbackTerrainProviders` + `KarstCavesSampler` + `NoiseGraphCompiler`) — `7b6a842`
+  - [x] `10e` (`AutonomousWorldGenEngine` → `CoarseCanopyModel` + `MacroSurfaceClassifier` + `CoarseCaveCarver` + `CoarseLodColumnGenerator` + `DetailLodChunkGenerator` + координатор `AutonomousWorldGenEngine`)
 - [ ] **11. Клиент**: разрезать `SeedgenLodClient` на `events`, `commands`, `ui`; `Config`/`ServerConfig` → `core` или `client/config`.
 - [ ] **12. Тесты**: разбить `SeedVerificationTest` по областям (worldgen, lod, render-math, glsl-patch, shaders-resources).
 - [ ] **13. Compat-слой**: интерфейс `ModCompat`, общий reflection-слой (`MethodHandle`, единое логирование), разрезать `IrisCompat` (reflection / texture access / shadow bridge / TAA) и DH-мост (макросы / шейдеры / тени).

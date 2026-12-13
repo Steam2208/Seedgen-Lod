@@ -1,0 +1,588 @@
+package dev.seedgenlod.worldgen;
+
+import dev.seedgenlod.Config;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
+import dev.seedgenlod.lod.LodSection;
+import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.worldgen.context.ZeroLockPrng;
+import dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import net.minecraft.world.level.ChunkPos;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Generates coarse LOD columns (N = 2..128) using compiled heightmap + biome sampling,
+ * SurfaceRules on LOD1..2, macro rivers/structures/caves, and multi-ring forest canopies.
+ */
+final class CoarseLodColumnGenerator {
+    private final AutonomousWorldGenEngine engine;
+    private final MacroSurfaceClassifier surfaceClassifier;
+    private final CoarseCaveCarver caveCarver;
+    private final CoarseCanopyModel canopyModel;
+
+    CoarseLodColumnGenerator(
+            AutonomousWorldGenEngine engine,
+            MacroSurfaceClassifier surfaceClassifier,
+            CoarseCaveCarver caveCarver,
+            CoarseCanopyModel canopyModel
+    ) {
+        this.engine = engine;
+        this.surfaceClassifier = surfaceClassifier;
+        this.caveCarver = caveCarver;
+        this.canopyModel = canopyModel;
+    }
+
+    private static int quantizeSurfaceVoxelY(int syBlock, int scaleY, int seaLevel, int seaVoxelY, boolean isRiverCell) {
+        int topVY = (scaleY == 1) ? syBlock : Math.floorDiv(syBlock, scaleY);
+        if (scaleY > 1 && syBlock < seaLevel && !isRiverCell) {
+            return Math.min(topVY, seaVoxelY - 1);
+        }
+        return topVY;
+    }
+
+    AutonomousWorldGenEngine.GeneratedLodColumn generateCoarseColumn(int lodLevel, int sx, int sz) {
+        var terrain = engine.terrain;
+        var biomeColorMap = engine.biomeColorMap;
+        var visualMapper = engine.visualMapper;
+
+        int scaleXZ = LodWorldPyramid.scaleXZ(lodLevel);
+        int scaleY = LodWorldPyramid.scaleY(lodLevel);
+        int seaLevel = terrain.getSeaLevel();
+        int waterTopBlockY = seaLevel - 1;
+        int seaVoxelY = scaleY == 1 ? waterTopBlockY : Math.floorDiv(waterTopBlockY, scaleY);
+        int minFloorVY = Math.floorDiv(-48, scaleY);
+
+        int[] surfaceYs = new int[256];
+        int[] biomeIds = new int[256];
+        int[] topBlockIds = new int[256];
+        int[] subBlockIds = new int[256];
+        int[] cliffBlockIds = new int[256];
+        int[] colBottomVY = new int[256];
+        int[] colWaterTopBlockY = new int[256];
+        int[] colWaterTopVY = new int[256];
+        boolean[] uplandRiver = new boolean[256];
+        Arrays.fill(colWaterTopBlockY, waterTopBlockY);
+        Arrays.fill(colWaterTopVY, seaVoxelY);
+
+        int minVoxelY = Integer.MAX_VALUE;
+        int maxVoxelY = Integer.MIN_VALUE;
+        int maxWaterVY = seaVoxelY;
+
+        int originWx = sx * 16 * scaleXZ;
+        int originWz = sz * 16 * scaleXZ;
+        int sampleOffset = scaleXZ >> 1;
+
+        boolean useExactChunkCache = (lodLevel <= 2);
+        boolean[] snowColumn = new boolean[256];
+
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = originWz + lz * scaleXZ + sampleOffset;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = originWx + lx * scaleXZ + sampleOffset;
+                int idx = (lz << 4) | lx;
+                int sy = useExactChunkCache
+                        ? terrain.sampleSurfaceY(wx, wz)
+                        : terrain.sampleFastCoarseSurfaceY(wx, wz);
+                int bId = terrain.sampleBiomeId(wx, sy, wz);
+                surfaceYs[idx] = sy;
+                biomeIds[idx] = bId;
+
+                int topY = quantizeSurfaceVoxelY(sy, scaleY, seaLevel, seaVoxelY, false);
+                if (topY < minVoxelY) minVoxelY = topY;
+                if (topY > maxVoxelY) maxVoxelY = topY;
+            }
+        }
+
+        boolean evalSurfaceRules = (lodLevel <= 2 && terrain.hasSurfaceRules());
+        Long2ObjectOpenHashMap<NoiseGraphCompiler.SurfaceRuleSession> chunkSurfaceSessions =
+                evalSurfaceRules ? new Long2ObjectOpenHashMap<>(16) : null;
+
+        // Sample 1-cell border outside this section so cliff walls connect seamlessly with neighboring coarse sections
+        int minColBottomVY = Integer.MAX_VALUE;
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = originWz + lz * scaleXZ + sampleOffset;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = originWx + lx * scaleXZ + sampleOffset;
+                int idx = (lz << 4) | lx;
+                int h = surfaceYs[idx];
+                int hL = lx > 0 ? surfaceYs[idx - 1]
+                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz));
+                int hR = lx < 15 ? surfaceYs[idx + 1]
+                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz));
+                int hU = lz > 0 ? surfaceYs[idx - 16]
+                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx, wz - scaleXZ));
+                int hD = lz < 15 ? surfaceYs[idx + 16]
+                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx, wz + scaleXZ));
+                int hLU = (lx > 0 && lz > 0) ? surfaceYs[idx - 17]
+                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz - scaleXZ));
+                int hRU = (lx < 15 && lz > 0) ? surfaceYs[idx - 15]
+                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz - scaleXZ));
+                int hLD = (lx > 0 && lz < 15) ? surfaceYs[idx + 15]
+                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz + scaleXZ));
+                int hRD = (lx < 15 && lz < 15) ? surfaceYs[idx + 17]
+                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz + scaleXZ));
+                int rawSlope = Math.max(Math.max(Math.abs(h - hL), Math.abs(h - hR)),
+                        Math.max(Math.abs(h - hU), Math.abs(h - hD)));
+                float slopePerBlock = rawSlope / (float) scaleXZ;
+                int bId = biomeIds[idx];
+                int fallbackTop = (lodLevel >= 2)
+                        ? surfaceClassifier.chooseMacroSurfaceBlockId(bId, wx, h, wz, seaLevel, slopePerBlock)
+                        : surfaceClassifier.chooseTopBlockId(bId, h, seaLevel, slopePerBlock);
+                int fallbackSub = surfaceClassifier.chooseSubsurfaceBlockId(bId, h, seaLevel, slopePerBlock);
+                int coarseCliff = surfaceClassifier.chooseMacroCliffBlockId(bId, wx, h, wz);
+                int minNeighborH = Math.min(h, Math.min(
+                        Math.min(Math.min(hL, hR), Math.min(hU, hD)),
+                        Math.min(Math.min(hLU, hRU), Math.min(hLD, hRD))
+                ));
+                int maxNeighborH = Math.max(h, Math.max(Math.max(hL, hR), Math.max(hU, hD)));
+                String lowerBiomeKey = biomeColorMap.getBiomeKey(bId).toLowerCase();
+
+                if (lodLevel >= 2 && lodLevel <= 5) {
+                    StreamsReflowingRunner streams = engine.getStreamsReflowingRunner();
+                    int riverTopY = (streams != null)
+                            ? streams.sampleMacroRiverWaterTopY(h, lowerBiomeKey, seaLevel, minNeighborH, maxNeighborH)
+                            : StreamsReflowingRunner.estimateMacroRiverWaterTopY(false, h, lowerBiomeKey, seaLevel, minNeighborH, maxNeighborH);
+                    if (riverTopY != Integer.MIN_VALUE && riverTopY >= h) {
+                        int effWaterBlockY = Math.max(waterTopBlockY, riverTopY);
+                        int effWaterVY = (scaleY == 1) ? effWaterBlockY : Math.floorDiv(effWaterBlockY, scaleY);
+                        colWaterTopBlockY[idx] = effWaterBlockY;
+                        colWaterTopVY[idx] = effWaterVY;
+                        uplandRiver[idx] = true;
+                        if (effWaterVY > maxWaterVY) {
+                            maxWaterVY = effWaterVY;
+                        }
+                    }
+                }
+
+                if (chunkSurfaceSessions != null) {
+                    int cx = wx >> 4;
+                    int cz = wz >> 4;
+                    long ck = ChunkPos.asLong(cx, cz);
+                    NoiseGraphCompiler.SurfaceRuleSession session = chunkSurfaceSessions.get(ck);
+                    if (session == null) {
+                        session = terrain.createSurfaceRuleSession(cx, cz, terrain.getOrComputeChunkHeights(cx, cz));
+                        chunkSurfaceSessions.put(ck, session);
+                    }
+                    if (session != null) {
+                        session.beginColumn(wx, wz);
+                        int waterH = h < seaLevel ? seaLevel : Integer.MIN_VALUE;
+                        int ruleTop = session.sampleBlockId(wx, h, wz, 1, 64, waterH);
+                        int ruleSub = session.sampleBlockId(wx, h - 1, wz, 2, 64, waterH);
+                        int cliffY = Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, Math.min(h - 4, (h + minNeighborH) >> 1));
+                        int cliffDepthAbove = Math.max(5, h - cliffY + 1);
+                        int ruleCliff = session.sampleBlockId(wx, cliffY, wz, cliffDepthAbove, 64, waterH);
+                        int chosenCliff = ruleCliff >= 0 ? ruleCliff : (cliffY < 0 ? engine.deepslateId : coarseCliff);
+                        if (slopePerBlock >= 1.25f && h >= seaLevel && !terrain.shouldSnowAt(wx, h + 1, wz)) {
+                            topBlockIds[idx] = chosenCliff;
+                            subBlockIds[idx] = chosenCliff;
+                        } else {
+                            topBlockIds[idx] = ruleTop >= 0 ? ruleTop : fallbackTop;
+                            subBlockIds[idx] = ruleSub >= 0 ? ruleSub : fallbackSub;
+                        }
+                        cliffBlockIds[idx] = chosenCliff;
+                    } else {
+                        topBlockIds[idx] = fallbackTop;
+                        subBlockIds[idx] = fallbackSub;
+                        cliffBlockIds[idx] = coarseCliff;
+                    }
+                } else {
+                    topBlockIds[idx] = fallbackTop;
+                    subBlockIds[idx] = fallbackSub;
+                    cliffBlockIds[idx] = coarseCliff;
+                }
+
+                if (h >= seaLevel && terrain.shouldSnowAt(wx, h + 1, wz)) {
+                    if (scaleY == 1) {
+                        int tid = topBlockIds[idx];
+                        if (tid != engine.waterId && tid != engine.iceId
+                                && tid != engine.snowLayerId && tid != engine.snowBlockId) {
+                            snowColumn[idx] = true;
+                        }
+                    } else if (slopePerBlock < 2.2f) {
+                        topBlockIds[idx] = engine.snowBlockId;
+                    }
+                }
+
+                int topVY = quantizeSurfaceVoxelY(h, scaleY, seaLevel, seaVoxelY, uplandRiver[idx]);
+                int neighborVY = scaleY == 1 ? minNeighborH : Math.floorDiv(minNeighborH, scaleY);
+                int bottomVY = Math.max(minFloorVY, Math.min(topVY - Math.max(1, 4 / scaleY), neighborVY - 1));
+                colBottomVY[idx] = bottomVY;
+                if (bottomVY < minColBottomVY) {
+                    minColBottomVY = bottomVY;
+                }
+            }
+        }
+
+        boolean[] structureOccupied = null;
+        int[] structBaseVY = null;
+        int[] structWallTopVY = null;
+        int[] structRoofTopVY = null;
+        int[] structWallBlock = null;
+        int[] structRoofBlock = null;
+        int maxStructureVY = Integer.MIN_VALUE;
+
+        ExactSeedStructurePlacer structurePlacer = engine.getExactStructurePlacer();
+        if (lodLevel >= 2 && lodLevel <= 3 && structurePlacer != null) {
+            int maxWx = originWx + 16 * scaleXZ - 1;
+            int maxWz = originWz + 16 * scaleXZ - 1;
+            List<ExactSeedStructurePlacer.MacroStructureBox> macroBoxes =
+                    structurePlacer.collectMacroFootprints(originWx, originWz, maxWx, maxWz);
+            if (!macroBoxes.isEmpty()) {
+                structureOccupied = new boolean[256];
+                structBaseVY = new int[256];
+                structWallTopVY = new int[256];
+                structRoofTopVY = new int[256];
+                structWallBlock = new int[256];
+                structRoofBlock = new int[256];
+                Arrays.fill(structRoofTopVY, Integer.MIN_VALUE);
+
+                for (int lz = 0; lz < 16; lz++) {
+                    int cellZ0 = originWz + lz * scaleXZ;
+                    int cellZ1 = cellZ0 + scaleXZ - 1;
+                    for (int lx = 0; lx < 16; lx++) {
+                        int cellX0 = originWx + lx * scaleXZ;
+                        int cellX1 = cellX0 + scaleXZ - 1;
+                        int idx = (lz << 4) | lx;
+                        String bKey = biomeColorMap.getBiomeKey(biomeIds[idx]).toLowerCase();
+                        int surfY = surfaceYs[idx];
+                        int topVY = quantizeSurfaceVoxelY(surfY, scaleY, seaLevel, seaVoxelY, uplandRiver[idx]);
+
+                        for (int bIdx = 0; bIdx < macroBoxes.size(); bIdx++) {
+                            ExactSeedStructurePlacer.MacroStructureBox box = macroBoxes.get(bIdx);
+                            if (!box.intersectsXZ(cellX0, cellZ0, cellX1, cellZ1)) {
+                                continue;
+                            }
+                            structureOccupied[idx] = true;
+                            if (box.kind() == ExactSeedStructurePlacer.MacroKind.ROAD_OR_PLATFORM) {
+                                if (!uplandRiver[idx] && surfY >= seaLevel - 1) {
+                                    topBlockIds[idx] = (bKey.contains("desert") || bKey.contains("badlands"))
+                                            ? engine.sandstoneId
+                                            : engine.dirtPathId;
+                                    snowColumn[idx] = false;
+                                }
+                                continue;
+                            }
+
+                            long packedPalette = surfaceClassifier.pickMacroStructureBlocks(box.kind(), bKey);
+                            int wallBlock = (int) (packedPalette >>> 32);
+                            int roofBlock = (int) packedPalette;
+                            int maxKindHeight = (box.kind() == ExactSeedStructurePlacer.MacroKind.BUILDING) ? 8 : 16;
+                            int boxHeight = Math.max(4, Math.min(maxKindHeight, box.maxY() - box.minY() + 1));
+
+                            int baseBlockY;
+                            int roofBlockY;
+                            if (box.kind() == ExactSeedStructurePlacer.MacroKind.METEORITE) {
+                                baseBlockY = surfY;
+                                roofBlockY = surfY + Math.max(2, scaleY);
+                            } else if (box.kind() == ExactSeedStructurePlacer.MacroKind.MONUMENT) {
+                                baseBlockY = Math.min(surfY, box.minY());
+                                roofBlockY = Math.min(seaLevel - 2, surfY + boxHeight);
+                            } else if (box.kind() == ExactSeedStructurePlacer.MacroKind.BRIDGE) {
+                                baseBlockY = Math.min(surfY, Math.max(seaLevel - 1, box.minY()));
+                                roofBlockY = Math.max(seaLevel + 2, Math.max(surfY + 2, box.maxY()));
+                            } else {
+                                // Snap surface buildings cleanly onto LOD terrain so slopes never float or bury roofs
+                                baseBlockY = Math.min(surfY, Math.max(surfY - 2, box.minY()));
+                                roofBlockY = surfY + boxHeight;
+                            }
+
+                            int bVY = (scaleY == 1) ? baseBlockY : Math.floorDiv(baseBlockY, scaleY);
+                            int rVY = (box.kind() == ExactSeedStructurePlacer.MacroKind.METEORITE)
+                                    ? (topVY + 1)
+                                    : Math.max(scaleY == 1 ? roofBlockY : Math.floorDiv(roofBlockY, scaleY), topVY + (scaleY == 1 ? 3 : 1));
+                            int wVY = Math.max(bVY, rVY - 1);
+                            if (rVY > structRoofTopVY[idx]) {
+                                structBaseVY[idx] = bVY;
+                                structWallTopVY[idx] = wVY;
+                                structRoofTopVY[idx] = rVY;
+                                structWallBlock[idx] = wallBlock;
+                                structRoofBlock[idx] = roofBlock;
+                                if (rVY > maxStructureVY) {
+                                    maxStructureVY = rVY;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        boolean includeCoarseCaves = lodLevel >= 1 && lodLevel <= 3
+                && terrain.supportsCoarseCaves()
+                && (!Config.SPEC.isLoaded() || Config.ENABLE_LOD_CAVES.get());
+        CoarseCaveCarver.CoarseCaveGrid caveGrid = includeCoarseCaves
+                ? caveCarver.buildCoarseCaveGrid(originWx, originWz, scaleXZ, scaleY, sampleOffset, useExactChunkCache, surfaceYs)
+                : null;
+
+        int maxCanopyReach = (lodLevel >= 1 && lodLevel <= 4) ? Math.max(2, 8 / scaleY) : 2;
+        int topReachY = Math.max(maxVoxelY + maxCanopyReach, Math.max(maxWaterVY, maxStructureVY));
+        int bottomReachY = Math.max(minFloorVY, Math.min(minVoxelY - 3, minColBottomVY));
+        if (caveGrid != null) {
+            bottomReachY = Math.min(bottomReachY, caveGrid.floorVY);
+        }
+        int minSecY = Math.floorDiv(bottomReachY, 16);
+        int maxSecY = Math.floorDiv(topReachY, 16);
+
+        List<AutonomousWorldGenEngine.GeneratedSectionData> sections = new ArrayList<>();
+        for (int secY = minSecY; secY <= maxSecY; secY++) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            boolean any = false;
+            int secBaseVY = secY * 16;
+
+            for (int lz = 0; lz < 16; lz++) {
+                int wz = originWz + lz * scaleXZ + sampleOffset;
+                for (int lx = 0; lx < 16; lx++) {
+                    int wx = originWx + lx * scaleXZ + sampleOffset;
+                    int colIdx = (lz << 4) | lx;
+                    int syBlock = surfaceYs[colIdx];
+                    boolean isRiverCell = uplandRiver[colIdx];
+                    int topVY = quantizeSurfaceVoxelY(syBlock, scaleY, seaLevel, seaVoxelY, isRiverCell);
+                    int bId = biomeIds[colIdx];
+                    int topId = topBlockIds[colIdx];
+                    int subId = subBlockIds[colIdx];
+                    int cliffId = cliffBlockIds[colIdx];
+
+                    int effWaterVY = colWaterTopVY[colIdx];
+                    int effWaterBlockY = colWaterTopBlockY[colIdx];
+                    int localMin = Math.max(secBaseVY, colBottomVY[colIdx]);
+                    int localMax = Math.min(secBaseVY + 15, Math.max(topVY, effWaterVY));
+                    boolean freezeWater = ((effWaterVY >= localMin && effWaterVY <= localMax && effWaterVY > topVY)
+                            || (isRiverCell && effWaterVY == topVY))
+                            && terrain.shouldSnowAt(wx, effWaterBlockY, wz);
+                    for (int vy = localMin; vy <= localMax; vy++) {
+                        int ly = vy - secBaseVY;
+                        int vIdx = LodSection.index(lx, ly, lz);
+                        if (caveGrid != null && vy <= topVY - 2 && vy >= caveGrid.floorVY && vy <= caveGrid.maxCaveVY) {
+                            byte cell = caveGrid.cellAt(lx, vy, lz);
+                            if (cell != 0) {
+                                byte fPart = caveGrid.formationPartAt(lx, vy, lz);
+                                if (fPart != 0) {
+                                    caveCarver.emitCoarseFormationVoxel(fPart, bId, wx, wz, vIdx, colors, uvs);
+                                    any = true;
+                                } else if (caveCarver.emitCoarseCaveFluidVoxel(cell, bId, wx, wz, vIdx, colors, uvs)) {
+                                    any = true;
+                                }
+                                continue;
+                            }
+                            int exposedTheme = caveGrid.adjacentNonSolidTheme(lx, vy, lz);
+                            if (exposedTheme != 0) {
+                                caveCarver.emitCoarseCaveWallVoxel(exposedTheme, bId, lx, vy * scaleY, lz, wx, wz, vIdx, colors, uvs);
+                                any = true;
+                                continue;
+                            }
+                        }
+                        int blockId;
+                        int subDepth = Math.max(1, 2 / scaleY);
+                        if (vy > topVY || (isRiverCell && vy == topVY && effWaterVY >= topVY)) {
+                            blockId = (vy == effWaterVY && freezeWater) ? engine.iceId : engine.waterId;
+                        } else {
+                            blockId = (vy == topVY ? topId : (vy >= topVY - subDepth ? subId : cliffId));
+                        }
+                        int color = visualMapper.resolveColor(blockId, bId, wx, wz);
+                        if (color != 0) {
+                            if (caveGrid != null
+                                    && vy <= topVY - 3
+                                    && vy <= topVY - subDepth - 1
+                                    && ((color >>> 24) & 0xFF) == LodSection.TAG_OPAQUE
+                                    && caveGrid.hasCaveBelowWithin(lx, vy, lz, Math.max(4, 16 / scaleY))) {
+                                color = (LodSection.TAG_CAVE_OPAQUE << 24) | (color & 0x00FFFFFF);
+                            }
+                            colors[vIdx] = color;
+                            uvs[vIdx] = visualMapper.resolveAtlasUv(blockId);
+                            any = true;
+                        }
+                    }
+
+                    if (caveGrid != null) {
+                        int caveStartVY = Math.max(secBaseVY, caveGrid.floorVY);
+                        int caveEndVY = Math.min(secBaseVY + 15, Math.min(caveGrid.maxCaveVY, colBottomVY[colIdx] - 1));
+                        if (caveStartVY <= caveEndVY && caveCarver.emitCoarseCaveColumnVoxels(
+                                caveGrid, lx, lz, wx, wz, scaleY, secBaseVY, caveStartVY, caveEndVY, bId, colors, uvs)) {
+                            any = true;
+                        }
+                    }
+
+                    boolean cellHasStruct = (structureOccupied != null && structureOccupied[colIdx]);
+                    if (cellHasStruct && structRoofTopVY[colIdx] != Integer.MIN_VALUE) {
+                        int sMin = Math.max(secBaseVY, structBaseVY[colIdx]);
+                        int sMax = Math.min(secBaseVY + 15, structRoofTopVY[colIdx]);
+                        int wTop = structWallTopVY[colIdx];
+                        int wallColor = visualMapper.resolveColor(structWallBlock[colIdx], bId, wx, wz);
+                        long wallUv = visualMapper.resolveAtlasUv(structWallBlock[colIdx]);
+                        int roofColor = visualMapper.resolveColor(structRoofBlock[colIdx], bId, wx, wz);
+                        long roofUv = visualMapper.resolveAtlasUv(structRoofBlock[colIdx]);
+                        for (int vy = sMin; vy <= sMax; vy++) {
+                            boolean isRoof = vy > wTop;
+                            int c = isRoof ? roofColor : wallColor;
+                            if (c != 0) {
+                                int vIdx = LodSection.index(lx, vy - secBaseVY, lz);
+                                colors[vIdx] = c;
+                                uvs[vIdx] = isRoof ? roofUv : wallUv;
+                                any = true;
+                            }
+                        }
+                    }
+
+                    // Thin snow layer on cold LOD1/LOD2 mountains & cliffs
+                    if (snowColumn[colIdx] && !cellHasStruct && !isRiverCell) {
+                        int snowVY = topVY + 1;
+                        if (snowVY >= secBaseVY && snowVY <= secBaseVY + 15) {
+                            int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
+                            if (snowColor != 0) {
+                                int vIdx = LodSection.index(lx, snowVY - secBaseVY, lz);
+                                colors[vIdx] = snowColor;
+                                uvs[vIdx] = visualMapper.resolveAtlasUv(engine.snowLayerId);
+                                any = true;
+                            }
+                        }
+                    }
+
+                    // Smooth, clustered multi-ring forest transition across LOD1..LOD7
+                    if (lodLevel >= 1 && !cellHasStruct && !isRiverCell
+                            && syBlock >= seaLevel && syBlock >= effWaterBlockY
+                            && surfaceClassifier.canSupportCoarseTrees(bId, topId)) {
+                        float excess = canopyModel.sampleCoarseTreeExcess(bId, wx, syBlock, wz, scaleXZ, lodLevel);
+                        if (excess > 0.0f) {
+                            long speciesPacked = canopyModel.pickCoarseTreeBlocks(bId, wx, wz);
+                            int logBlock = (int) (speciesPacked >>> 32);
+                            int canopyBlock = (int) speciesPacked;
+                            int leafColor = visualMapper.resolveColor(canopyBlock, bId, wx, wz);
+                            long leafUv = visualMapper.resolveAtlasUv(canopyBlock);
+                            if (leafColor != 0) {
+                                if (lodLevel <= 2) {
+                                    int trunkH;
+                                    int crownH;
+                                    if (scaleY == 1) {
+                                        trunkH = (lodLevel == 1)
+                                                ? (excess > 0.62f ? 3 : (excess > 0.28f ? 2 : 1))
+                                                : (excess > 0.58f ? 2 : (excess > 0.18f ? 1 : 0));
+                                        crownH = (lodLevel == 1)
+                                                ? (excess > 0.45f ? 4 : 3)
+                                                : (excess > 0.58f ? 4 : (excess > 0.18f ? 3 : 2));
+                                    } else if (scaleY == 2) {
+                                        trunkH = (excess > 0.55f ? 2 : 1);
+                                        crownH = (excess > 0.42f ? 2 : 1);
+                                    } else {
+                                        trunkH = (excess > 0.62f ? 1 : 0);
+                                        crownH = (trunkH == 0 && excess > 0.68f) ? 2 : 1;
+                                    }
+                                    int totalH = trunkH + crownH;
+                                    int logColor = trunkH > 0 ? visualMapper.resolveColor(logBlock, bId, wx, wz) : 0;
+                                    long logUv = trunkH > 0 ? visualMapper.resolveAtlasUv(logBlock) : 0L;
+                                    for (int dy = 1; dy <= totalH; dy++) {
+                                        int vy = topVY + dy;
+                                        if (vy < secBaseVY || vy > secBaseVY + 15) {
+                                            continue;
+                                        }
+                                        int vIdx = LodSection.index(lx, vy - secBaseVY, lz);
+                                        if (dy <= trunkH && logColor != 0) {
+                                            colors[vIdx] = logColor;
+                                            uvs[vIdx] = logUv;
+                                        } else {
+                                            colors[vIdx] = leafColor;
+                                            uvs[vIdx] = leafUv;
+                                        }
+                                        any = true;
+                                    }
+                                    int canopyTop = topVY + totalH;
+                                    if (snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
+                                        int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
+                                        if (snowColor != 0) {
+                                            int sIdx = LodSection.index(lx, canopyTop + 1 - secBaseVY, lz);
+                                            colors[sIdx] = snowColor;
+                                            uvs[sIdx] = visualMapper.resolveAtlasUv(engine.snowLayerId);
+                                        }
+                                    }
+                                } else if (lodLevel == 3) {
+                                    float crownHash = ZeroLockPrng.nextFloat(ZeroLockPrng.hashCoords(
+                                            engine.worldSeed, Math.floorDiv(wx, 8), Math.floorDiv(wz, 8),
+                                            ZeroLockPrng.TREE_SALT ^ 0xD6E8FEB86659FD93L));
+                                    int rawLayers = CoarseCanopyModel.computeLod3CanopyVoxelHeight(excess, crownHash);
+                                    int layers = (scaleY <= 2) ? rawLayers : ((scaleY == 4) ? Math.max(1, (rawLayers + 1) >> 1) : 1);
+                                    boolean hasTrunkBase = (scaleY <= 4 && layers >= 2 && (excess > 0.45f || crownHash > 0.72f));
+                                    int trunkBaseBlock = (logBlock == engine.birchLogId) ? engine.oakLogId : logBlock;
+                                    int logColor = hasTrunkBase ? visualMapper.resolveColor(trunkBaseBlock, bId, wx, wz) : 0;
+                                    long logUv = hasTrunkBase ? visualMapper.resolveAtlasUv(trunkBaseBlock) : 0L;
+                                    int canopyTop = topVY + layers;
+                                    for (int vy = Math.max(secBaseVY, topVY + 1); vy <= Math.min(secBaseVY + 15, canopyTop); vy++) {
+                                        int vIdx = LodSection.index(lx, vy - secBaseVY, lz);
+                                        if (vy == topVY + 1 && logColor != 0) {
+                                            colors[vIdx] = logColor;
+                                            uvs[vIdx] = logUv;
+                                        } else {
+                                            colors[vIdx] = leafColor;
+                                            uvs[vIdx] = leafUv;
+                                        }
+                                        any = true;
+                                    }
+                                    if (snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
+                                        int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
+                                        if (snowColor != 0) {
+                                            int sIdx = LodSection.index(lx, canopyTop + 1 - secBaseVY, lz);
+                                            colors[sIdx] = snowColor;
+                                            uvs[sIdx] = visualMapper.resolveAtlasUv(engine.snowLayerId);
+                                        }
+                                    }
+                                } else if (lodLevel == 4) {
+                                    float crownHash = ZeroLockPrng.nextFloat(ZeroLockPrng.hashCoords(
+                                            engine.worldSeed, Math.floorDiv(wx, 16), Math.floorDiv(wz, 16),
+                                            ZeroLockPrng.TREE_SALT ^ 0xD6E8FEB86659FD93L));
+                                    int rawLayers = CoarseCanopyModel.computeLod4CanopyVoxelHeight(excess, crownHash);
+                                    int layers = (scaleY <= 2) ? rawLayers : ((scaleY == 4) ? Math.max(1, (rawLayers + 1) >> 1) : 1);
+                                    int canopyTop = topVY + layers;
+                                    for (int vy = Math.max(secBaseVY, topVY + 1); vy <= Math.min(secBaseVY + 15, canopyTop); vy++) {
+                                        int vIdx = LodSection.index(lx, vy - secBaseVY, lz);
+                                        colors[vIdx] = leafColor;
+                                        uvs[vIdx] = leafUv;
+                                        any = true;
+                                    }
+                                    if (snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
+                                        int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
+                                        if (snowColor != 0) {
+                                            int sIdx = LodSection.index(lx, canopyTop + 1 - secBaseVY, lz);
+                                            colors[sIdx] = snowColor;
+                                            uvs[sIdx] = visualMapper.resolveAtlasUv(engine.snowLayerId);
+                                        }
+                                    }
+                                } else {
+                                    int groundColor = visualMapper.resolveColor(topId, bId, wx, wz);
+                                    int blendedColor = (groundColor != 0)
+                                            ? CoarseCanopyModel.blendForestCarpetSrgb(groundColor, leafColor, excess)
+                                            : leafColor;
+                                    if (topVY >= secBaseVY && topVY <= secBaseVY + 15) {
+                                        int vIdx = LodSection.index(lx, topVY - secBaseVY, lz);
+                                        colors[vIdx] = blendedColor;
+                                        uvs[vIdx] = leafUv;
+                                        any = true;
+                                    }
+                                    if (lodLevel == 5 && scaleY <= 16 && excess > 0.60f) {
+                                        float peakHash = ZeroLockPrng.nextFloat(ZeroLockPrng.hashCoords(
+                                                engine.worldSeed, Math.floorDiv(wx, 32), Math.floorDiv(wz, 32),
+                                                ZeroLockPrng.TREE_SALT ^ 0x94D049BB133111EBL));
+                                        int canopyTop = topVY + 1;
+                                        if (peakHash > 0.44f && canopyTop >= secBaseVY && canopyTop <= secBaseVY + 15) {
+                                            int pIdx = LodSection.index(lx, canopyTop - secBaseVY, lz);
+                                            colors[pIdx] = blendedColor;
+                                            uvs[pIdx] = leafUv;
+                                            any = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (any) {
+                sections.add(new AutonomousWorldGenEngine.GeneratedSectionData(secY, colors, uvs));
+            }
+        }
+        return new AutonomousWorldGenEngine.GeneratedLodColumn(lodLevel, sx, sz, sections);
+    }
+}
