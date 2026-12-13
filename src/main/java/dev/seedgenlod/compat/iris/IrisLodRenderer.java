@@ -1,11 +1,9 @@
 package dev.seedgenlod.compat.iris;
 
+import dev.seedgenlod.render.common.ExpandedQuadArena;
 import dev.seedgenlod.render.common.FrameState;
-
 import dev.seedgenlod.render.common.DepthRangeMath;
-
 import dev.seedgenlod.render.common.ProjectionMath;
-
 import dev.seedgenlod.render.common.GlStateSnapshot;
 import dev.seedgenlod.render.common.GlTextureUtils;
 import dev.seedgenlod.render.common.LodGpuArena;
@@ -16,13 +14,11 @@ import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
 
 import dev.seedgenlod.compat.dh.SeedgenDhCompatBridge;
 
-import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
-import dev.seedgenlod.compat.iris.IrisCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.world.inventory.InventoryMenu;
@@ -32,21 +28,15 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL12C;
 import org.lwjgl.opengl.GL13C;
-import org.lwjgl.opengl.GL14C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
-import org.lwjgl.opengl.GL31C;
-import org.lwjgl.opengl.GL32C;
 import org.lwjgl.opengl.GL40C;
 import org.lwjgl.opengl.GL42C;
 import org.lwjgl.opengl.GL43C;
 import org.lwjgl.system.MemoryUtil;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
-import java.nio.IntBuffer;
 
 /**
  * Universal Iris G-buffer LOD renderer.
@@ -55,42 +45,26 @@ import java.nio.IntBuffer;
  * and re-projects LOD depth into Iris {@code depthtex0} for composite/post-processing compatibility.
  */
 public final class IrisLodRenderer {
-    public static final int INITIAL_OPAQUE_QUADS = 2_097_152;
-    public static final int MAX_OPAQUE_QUADS_LIMIT = 8_388_608;
-    public static final int INITIAL_WATER_QUADS = 524_288;
-    public static final int MAX_WATER_QUADS_LIMIT = 2_097_152;
+    public static final int INITIAL_OPAQUE_QUADS = ExpandedQuadArena.INITIAL_OPAQUE_QUADS;
+    public static final int MAX_OPAQUE_QUADS_LIMIT = ExpandedQuadArena.MAX_OPAQUE_QUADS_LIMIT;
+    public static final int INITIAL_WATER_QUADS = ExpandedQuadArena.INITIAL_WATER_QUADS;
+    public static final int MAX_WATER_QUADS_LIMIT = ExpandedQuadArena.MAX_WATER_QUADS_LIMIT;
     private static final int TERRAIN_STRIDE_BYTES = IrisCompat.EXPECTED_TERRAIN_VERTEX_STRIDE; // 52 bytes
-    private static final int DRAW_BUFFER_BYTES = 64; // 4 uint counters/pad + 2 DrawElementsIndirectCommand (20B each)
-    private static final long OPAQUE_CMD_OFFSET = 16L;
-    private static final long WATER_CMD_OFFSET = 36L;
 
     private boolean initialized = false;
     private boolean supported = true;
 
     private LodShaderProgram expandTerrainShader;
     private LodShaderProgram expandModelShader;
-    private LodShaderProgram expandDhTerrainShader;
-    private LodShaderProgram expandDhModelShader;
     private LodShaderProgram depthMaskShader;
     private LodShaderProgram depthTransferShader;
 
-    private int opaqueQuadCapacity = INITIAL_OPAQUE_QUADS;
-    private int waterQuadCapacity = INITIAL_WATER_QUADS;
-    private int eboQuadCapacity = INITIAL_OPAQUE_QUADS;
-
-    private int opaqueVbo = 0;
-    private int waterVbo = 0;
-    private int sharedEbo = 0;
-    private int irisDrawSsbo = 0;
     private int terrainVaoOpaque = 0;
     private int terrainVaoWater = 0;
-    private int dhVaoOpaque = 0;
-    private int dhVaoWater = 0;
+    private int builtOpaqueVersion = -1;
+    private int builtWaterVersion = -1;
+    private VertexFormat builtTerrainFormat = null;
     private int emptyFsVao = 0;
-    private final int[] counterReadbackBuffers = new int[2];
-    private final long[] counterReadbackFences = new long[2];
-    private int readbackWriteSlot = 0;
-    private ByteBuffer readbackScratch;
 
     private int lodDepthFbo = 0;
     private int lodDepthTex = 0;
@@ -105,8 +79,6 @@ public final class IrisLodRenderer {
     private int lastIrisDepthTexId = 0;
     private int lastIrisNoHandDepthTexId = 0;
 
-    private ByteBuffer zeroDrawBuffer;
-
     private final Matrix4f frameExtProj = new Matrix4f();
     private final Matrix4f frameVanillaViewProj = new Matrix4f();
     private final Matrix4f projInvScratch = new Matrix4f();
@@ -117,76 +89,6 @@ public final class IrisLodRenderer {
     private float frameLodFar = 4096.0f;
     private float frameLodHorizon = 4096.0f;
     private float frameEffectiveFar = 4096.0f;
-    private boolean frameRenderedViaDh = false;
-    private int dhOriginX = 0;
-    private int dhOriginY = -512;
-    private int dhOriginZ = 0;
-    private int dhWidth = 0;
-    private int dhHeight = 0;
-
-    public boolean wasFrameRenderedViaDh() {
-        return frameRenderedViaDh;
-    }
-
-    public void renderDhShadowPassFromArena(
-            LodGpuArena arena,
-            org.joml.Matrix4fc shadowProj,
-            org.joml.Matrix4fc shadowModelView,
-            Vec3 camPos,
-            float lodHorizon,
-            @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
-    ) {
-        if (!ensureReady() || expandDhTerrainShader == null || expandDhModelShader == null
-                || dhVaoOpaque == 0 || !SeedgenDhCompatBridge.hasShadowProgram()) {
-            return;
-        }
-        int halfSpan = Math.max(4096, ((int) Math.ceil(lodHorizon / 1024.0) + 2) * 1024);
-        int shOriginX = net.minecraft.util.Mth.floor(camPos.x) - halfSpan;
-        int shOriginY = -512;
-        int shOriginZ = net.minecraft.util.Mth.floor(camPos.z) - halfSpan;
-        int prevOriginX = dhOriginX;
-        int prevOriginY = dhOriginY;
-        int prevOriginZ = dhOriginZ;
-        Vec3 prevCam = frameCamPos;
-
-        int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
-        int prevProg = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
-        int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
-        int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        boolean prevDepthTest = GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST);
-        int prevDepthFunc = GL11C.glGetInteger(GL11C.GL_DEPTH_FUNC);
-        boolean prevDepthMask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK);
-        boolean prevCull = GL11C.glIsEnabled(GL11C.GL_CULL_FACE);
-        try {
-            dhOriginX = shOriginX;
-            dhOriginY = shOriginY;
-            dhOriginZ = shOriginZ;
-            frameCamPos = camPos;
-            expandDhQuads(arena, sunShadowClipmap);
-            SeedgenDhCompatBridge.renderShadowPassDirect(
-                    shadowProj, shadowModelView, camPos,
-                    shOriginX, shOriginY, shOriginZ,
-                    dhVaoOpaque, irisDrawSsbo, OPAQUE_CMD_OFFSET
-            );
-        } finally {
-            dhOriginX = prevOriginX;
-            dhOriginY = prevOriginY;
-            dhOriginZ = prevOriginZ;
-            frameCamPos = prevCam;
-            GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
-            GL20C.glUseProgram(prevProg);
-            GL30C.glBindVertexArray(prevVao);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex0);
-            GL13C.glActiveTexture(prevActiveTex);
-            if (prevDepthTest) GL11C.glEnable(GL11C.GL_DEPTH_TEST); else GL11C.glDisable(GL11C.GL_DEPTH_TEST);
-            GL11C.glDepthFunc(prevDepthFunc);
-            GL11C.glDepthMask(prevDepthMask);
-            if (prevCull) GL11C.glEnable(GL11C.GL_CULL_FACE); else GL11C.glDisable(GL11C.GL_CULL_FACE);
-        }
-    }
 
     public static boolean shouldExtendShaderProjection() {
         return !SeedgenDhCompatBridge.isActive()
@@ -229,23 +131,7 @@ public final class IrisLodRenderer {
 
     public boolean prepareAndRenderOpaque(
             LodGpuArena arena,
-            Matrix4f vanillaProj,
-            Matrix4f modelView,
-            Vec3 camPos,
-            float lodNear,
-            float lodFar,
-            float lodHorizon,
-            LodGpuProfiler profiler,
-            DepthConsumer hiZConsumer,
-            @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
-    ) {
-        return prepareAndRenderOpaque(
-                arena, vanillaProj, modelView, camPos, lodNear, lodFar, lodHorizon,
-                false, profiler, hiZConsumer, sunShadowClipmap);
-    }
-
-    public boolean prepareAndRenderOpaque(
-            LodGpuArena arena,
+            ExpandedQuadArena expandedArena,
             Matrix4f vanillaProj,
             Matrix4f modelView,
             Vec3 camPos,
@@ -257,57 +143,10 @@ public final class IrisLodRenderer {
             DepthConsumer hiZConsumer,
             @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
     ) {
-        frameRenderedViaDh = false;
-        if (!ensureReady()) {
+        if (!ensureReady(expandedArena)) {
             return false;
         }
         int irisDepthTex = IrisCompat.getIrisDepthTextureId();
-
-        if (SeedgenDhCompatBridge.isActive() && expandDhTerrainShader != null && expandDhModelShader != null) {
-            Minecraft mc = Minecraft.getInstance();
-            int w = 0;
-            int h = 0;
-            if (irisDepthTex > 0) {
-                int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
-                w = dims[0];
-                h = dims[1];
-            } else if (mc.getMainRenderTarget() != null) {
-                w = mc.getMainRenderTarget().width;
-                h = mc.getMainRenderTarget().height;
-            }
-            if (w <= 0 || h <= 0) {
-                return false;
-            }
-            float vanillaFar = mc.gameRenderer != null ? mc.gameRenderer.getDepthFar() : 384.0f;
-            SeedgenDhCompatBridge.updateFrameMatrices(vanillaProj, vanillaFar, lodHorizon, undergroundCam);
-            int halfSpan = Math.max(4096, ((int) Math.ceil(lodHorizon / 1024.0) + 2) * 1024);
-            dhOriginX = net.minecraft.util.Mth.floor(camPos.x) - halfSpan;
-            dhOriginY = -512;
-            dhOriginZ = net.minecraft.util.Mth.floor(camPos.z) - halfSpan;
-            frameCamPos = camPos;
-            dhWidth = w;
-            dhHeight = h;
-
-            GlStateSnapshot saved = GlStateSnapshot.capture();
-            try {
-                if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
-                expandDhQuads(arena, sunShadowClipmap);
-                if (profiler != null) profiler.endPass();
-
-                if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.OPAQUE);
-                boolean rendered = SeedgenDhCompatBridge.renderOpaquePass(
-                        modelView, camPos, dhOriginX, dhOriginY, dhOriginZ,
-                        dhVaoOpaque, irisDrawSsbo, OPAQUE_CMD_OFFSET, w, h, irisDepthTex
-                );
-                if (profiler != null) profiler.endPass();
-                frameRenderedViaDh = rendered;
-                // Do NOT feed vanilla-projected irisDepthTex (0.05..vanillaFar) into Hi-Z when
-                // rendering via DH: cull.comp tests bounds projected with dhProjection (near..far).
-                return rendered;
-            } finally {
-                saved.restore(vanillaProj);
-            }
-        }
 
         ShaderInstance cutoutShader = IrisCompat.getTerrainCutoutShader();
         VertexFormat terrainFormat = IrisCompat.getTerrainVertexFormat();
@@ -341,7 +180,7 @@ public final class IrisLodRenderer {
                     dims[0], dims[1], 1
             );
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
-            expandQuads(arena, camPos, terrainFormat, sunShadowClipmap);
+            expandQuads(arena, expandedArena, camPos, terrainFormat, sunShadowClipmap);
             if (profiler != null) profiler.endPass();
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.DEPTH);
@@ -350,8 +189,8 @@ public final class IrisLodRenderer {
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.OPAQUE);
             boolean rendered = drawThroughIrisShader(
-                    cutoutShader, terrainFormat, terrainVaoOpaque, OPAQUE_CMD_OFFSET,
-                    vanillaProj, modelView, dims[0], dims[1], false
+                    cutoutShader, terrainFormat, terrainVaoOpaque, expandedArena.getDrawSsbo(),
+                    ExpandedQuadArena.OPAQUE_CMD_OFFSET, vanillaProj, modelView, dims[0], dims[1], false
             );
             if (profiler != null) profiler.endPass();
             if (!rendered) {
@@ -395,29 +234,13 @@ public final class IrisLodRenderer {
         }
     }
 
-    public void renderTranslucentWater(Matrix4f vanillaProj, Matrix4f modelView, LodGpuProfiler profiler) {
-        if (!supported || !initialized) {
-            return;
-        }
-        if (frameRenderedViaDh && SeedgenDhCompatBridge.isActive()) {
-            if (dhWidth <= 0 || dhHeight <= 0 || dhVaoWater == 0) {
-                return;
-            }
-            GlStateSnapshot saved = GlStateSnapshot.capture();
-            try {
-                if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.WATER);
-                int irisDepthTex = IrisCompat.getIrisDepthTextureId();
-                SeedgenDhCompatBridge.renderWaterPass(
-                        modelView, frameCamPos, dhOriginX, dhOriginY, dhOriginZ,
-                        dhVaoWater, irisDrawSsbo, WATER_CMD_OFFSET, dhWidth, dhHeight, irisDepthTex
-                );
-                if (profiler != null) profiler.endPass();
-            } finally {
-                saved.restore(vanillaProj);
-            }
-            return;
-        }
-        if (depthWidth <= 0 || depthHeight <= 0 || postLodOpaqueDepthTex == 0) {
+    public void renderTranslucentWater(
+            ExpandedQuadArena expandedArena,
+            Matrix4f vanillaProj,
+            Matrix4f modelView,
+            LodGpuProfiler profiler
+    ) {
+        if (!supported || !initialized || depthWidth <= 0 || depthHeight <= 0 || postLodOpaqueDepthTex == 0) {
             return;
         }
         ShaderInstance waterShader = IrisCompat.getTerrainTranslucentShader();
@@ -426,6 +249,7 @@ public final class IrisLodRenderer {
         if (waterShader == null || terrainFormat == null || irisDepthTex <= 0) {
             return;
         }
+        syncVaos(expandedArena, terrainFormat);
 
         int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
         if (dims[0] != depthWidth || dims[1] != depthHeight) {
@@ -445,8 +269,8 @@ public final class IrisLodRenderer {
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.WATER);
             boolean rendered = drawThroughIrisShader(
-                    waterShader, terrainFormat, terrainVaoWater, WATER_CMD_OFFSET,
-                    vanillaProj, modelView, dims[0], dims[1], true
+                    waterShader, terrainFormat, terrainVaoWater, expandedArena.getDrawSsbo(),
+                    ExpandedQuadArena.WATER_CMD_OFFSET, vanillaProj, modelView, dims[0], dims[1], true
             );
             if (profiler != null) profiler.endPass();
             if (rendered) {
@@ -472,87 +296,16 @@ public final class IrisLodRenderer {
     public Matrix4f getFrameVanillaViewProj() { return frameVanillaViewProj; }
     public Vec3 getFrameCamPos() { return frameCamPos; }
 
-    private void expandDhQuads(
-            LodGpuArena arena,
-            @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
-    ) {
-        pollAsyncCapacityFeedback(IrisCompat.getTerrainVertexFormat());
-
-        zeroDrawBuffer.clear();
-        GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, irisDrawSsbo);
-        GL15C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, zeroDrawBuffer);
-
-        Minecraft mc = Minecraft.getInstance();
-        float seaLevel = mc.level != null ? (float) mc.level.getSeaLevel() : 63.0f;
-
-        bindTerrainExpandBuffers(arena);
-        int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, atlasTexId);
-
-        expandDhTerrainShader.bind();
-        GL20C.glUniform3f(expandDhTerrainShader.getUniformLocation("u_CameraPos"),
-                (float) frameCamPos.x, (float) frameCamPos.y, (float) frameCamPos.z);
-        GL30C.glUniform3i(expandDhTerrainShader.getUniformLocation("u_DhRenderOrigin"),
-                dhOriginX, dhOriginY, dhOriginZ);
-        GL30C.glUniform1ui(expandDhTerrainShader.getUniformLocation("u_MaxOpaqueQuads"), opaqueQuadCapacity);
-        GL30C.glUniform1ui(expandDhTerrainShader.getUniformLocation("u_MaxWaterQuads"), waterQuadCapacity);
-        GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_Finalize"), 0);
-        GL20C.glUniform1f(expandDhTerrainShader.getUniformLocation("u_SeaLevel"), seaLevel);
-        GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_BlockAtlas"), 0);
-
-        int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandDhTerrainShader, sunShadowClipmap, 1, 2);
-
-        GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getDrawCounterSsbo());
-        GL43C.glDispatchComputeIndirect(4L);
-        GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
-
-        // Pass B: Expand Baked/Curved ModelQuads into DH vertices (reusing bound shadow clipmap textures)
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 0, arena.getSectionMetaSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, arena.getModelIndirectCmdSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, arena.getModelDrawCounterSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, arena.getModelQuadSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 4, opaqueVbo);
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 5, irisDrawSsbo);
-
-        expandDhModelShader.bind();
-        GL30C.glUniform3i(expandDhModelShader.getUniformLocation("u_DhRenderOrigin"),
-                dhOriginX, dhOriginY, dhOriginZ);
-        GL30C.glUniform1ui(expandDhModelShader.getUniformLocation("u_MaxOpaqueQuads"), opaqueQuadCapacity);
-        ShadowResources.uploadClipmapUniforms(expandDhModelShader, sunShadowClipmap, 1, 2);
-
-        GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getModelDrawCounterSsbo());
-        GL43C.glDispatchComputeIndirect(4L);
-        GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
-
-        ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
-
-        // Pass C: Finalize DrawElementsIndirectCommand structs inside irisDrawSsbo
-        bindTerrainExpandBuffers(arena);
-        expandDhTerrainShader.bind();
-        GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_Finalize"), 1);
-        GL43C.glDispatchCompute(1, 1, 1);
-
-        GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, 0);
-        GL42C.glMemoryBarrier(GL42C.GL_COMMAND_BARRIER_BIT
-                | GL43C.GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
-                | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
-        LodShaderProgram.unbind();
-        recordAsyncCounterReadback();
-        arena.bindStorageBuffers();
-    }
-
     private void expandQuads(
             LodGpuArena arena,
+            ExpandedQuadArena expandedArena,
             Vec3 camPos,
             VertexFormat terrainFormat,
             @javax.annotation.Nullable TerrainSunShadowClipmap sunShadowClipmap
     ) {
-        pollAsyncCapacityFeedback(terrainFormat);
-
-        zeroDrawBuffer.clear();
-        GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, irisDrawSsbo);
-        GL15C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, zeroDrawBuffer);
+        expandedArena.pollAsyncCapacityFeedback();
+        syncVaos(expandedArena, terrainFormat);
+        expandedArena.zeroDrawBuffer();
 
         int waterEntityId = IrisCompat.getWaterBlockEntityId();
         int lavaEntityId = IrisCompat.getLavaBlockEntityId();
@@ -562,7 +315,7 @@ public final class IrisLodRenderer {
         float seaLevel = mc.level != null ? (float) mc.level.getSeaLevel() : 63.0f;
 
         // Pass A: Expand Terrain & SubBox & Cross quads from QuadBuffer -> opaqueVbo + waterVbo
-        bindTerrainExpandBuffers(arena);
+        expandedArena.bindTerrainExpandBuffers(arena);
         int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, atlasTexId);
@@ -583,8 +336,8 @@ public final class IrisLodRenderer {
         expandTerrainShader.bind();
         GL20C.glUniform3f(expandTerrainShader.getUniformLocation("u_CameraPos"),
                 (float) camPos.x, (float) camPos.y, (float) camPos.z);
-        GL30C.glUniform1ui(expandTerrainShader.getUniformLocation("u_MaxOpaqueQuads"), opaqueQuadCapacity);
-        GL30C.glUniform1ui(expandTerrainShader.getUniformLocation("u_MaxWaterQuads"), waterQuadCapacity);
+        GL30C.glUniform1ui(expandTerrainShader.getUniformLocation("u_MaxOpaqueQuads"), expandedArena.getOpaqueQuadCapacity());
+        GL30C.glUniform1ui(expandTerrainShader.getUniformLocation("u_MaxWaterQuads"), expandedArena.getWaterQuadCapacity());
         GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_WaterEntityId"), waterEntityId);
         GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_LavaEntityId"), lavaEntityId);
         GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_EmissiveEntityId"), emissiveEntityId);
@@ -602,25 +355,20 @@ public final class IrisLodRenderer {
         ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
 
         // Pass B: Expand Baked/Curved ModelQuads -> opaqueVbo
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 0, arena.getSectionMetaSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, arena.getModelIndirectCmdSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, arena.getModelDrawCounterSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, arena.getModelQuadSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 4, opaqueVbo);
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 5, irisDrawSsbo);
+        expandedArena.bindModelExpandBuffers(arena);
 
         expandModelShader.bind();
         GL20C.glUniform3f(expandModelShader.getUniformLocation("u_CameraPos"),
                 (float) camPos.x, (float) camPos.y, (float) camPos.z);
-        GL30C.glUniform1ui(expandModelShader.getUniformLocation("u_MaxOpaqueQuads"), opaqueQuadCapacity);
+        GL30C.glUniform1ui(expandModelShader.getUniformLocation("u_MaxOpaqueQuads"), expandedArena.getOpaqueQuadCapacity());
         GL20C.glUniform1i(expandModelShader.getUniformLocation("u_EmissiveEntityId"), emissiveEntityId);
 
         GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getModelDrawCounterSsbo());
         GL43C.glDispatchComputeIndirect(4L);
         GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
 
-        // Pass C: Finalize DrawElementsIndirectCommand structs inside irisDrawSsbo
-        bindTerrainExpandBuffers(arena);
+        // Pass C: Finalize DrawElementsIndirectCommand structs inside drawSsbo
+        expandedArena.bindTerrainExpandBuffers(arena);
         expandTerrainShader.bind();
         GL20C.glUniform1i(expandTerrainShader.getUniformLocation("u_Finalize"), 1);
         GL43C.glDispatchCompute(1, 1, 1);
@@ -630,119 +378,8 @@ public final class IrisLodRenderer {
                 | GL43C.GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
                 | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
         LodShaderProgram.unbind();
-        recordAsyncCounterReadback();
+        expandedArena.recordAsyncCounterReadback();
         arena.bindStorageBuffers();
-    }
-
-    private void pollAsyncCapacityFeedback(VertexFormat terrainFormat) {
-        long maxOpaqueNeeded = 0L;
-        long maxWaterNeeded = 0L;
-        for (int i = 0; i < 2; i++) {
-            long fence = counterReadbackFences[i];
-            if (fence == 0L) {
-                continue;
-            }
-            int status = GL32C.glClientWaitSync(fence, 0, 0L);
-            if (status == GL32C.GL_ALREADY_SIGNALED || status == GL32C.GL_CONDITION_SATISFIED) {
-                GL32C.glDeleteSync(fence);
-                counterReadbackFences[i] = 0L;
-                if (readbackScratch != null && counterReadbackBuffers[i] != 0) {
-                    readbackScratch.clear();
-                    GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, counterReadbackBuffers[i]);
-                    GL15C.glGetBufferSubData(GL31C.GL_COPY_READ_BUFFER, 0L, readbackScratch);
-                    GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
-                    maxOpaqueNeeded = Math.max(maxOpaqueNeeded, Integer.toUnsignedLong(readbackScratch.getInt(0)));
-                    maxWaterNeeded = Math.max(maxWaterNeeded, Integer.toUnsignedLong(readbackScratch.getInt(4)));
-                }
-            }
-        }
-
-        int newOpaqueCap = DepthRangeMath.computeNextBufferCapacity(opaqueQuadCapacity, maxOpaqueNeeded, MAX_OPAQUE_QUADS_LIMIT);
-        int newWaterCap = DepthRangeMath.computeNextBufferCapacity(waterQuadCapacity, maxWaterNeeded, MAX_WATER_QUADS_LIMIT);
-        if (newOpaqueCap == opaqueQuadCapacity && newWaterCap == waterQuadCapacity) {
-            return;
-        }
-
-        int neededEboCap = Math.max(newOpaqueCap, newWaterCap);
-        boolean eboChanged = neededEboCap > eboQuadCapacity;
-        if (eboChanged) {
-            if (sharedEbo != 0) {
-                GL15C.glDeleteBuffers(sharedEbo);
-            }
-            sharedEbo = createSharedQuadIndexBuffer(neededEboCap);
-            eboQuadCapacity = neededEboCap;
-        }
-
-        boolean opaqueChanged = newOpaqueCap != opaqueQuadCapacity;
-        if (opaqueChanged) {
-            if (opaqueVbo != 0) {
-                GL15C.glDeleteBuffers(opaqueVbo);
-            }
-            opaqueVbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, opaqueVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, (long) newOpaqueCap * 4L * TERRAIN_STRIDE_BYTES, GL15C.GL_DYNAMIC_DRAW);
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
-            opaqueQuadCapacity = newOpaqueCap;
-            SeedgenLodMod.LOGGER.info("Expanded Iris opaque LOD buffer to {} quads (scene needed {})", newOpaqueCap, maxOpaqueNeeded);
-        }
-
-        boolean waterChanged = newWaterCap != waterQuadCapacity;
-        if (waterChanged) {
-            if (waterVbo != 0) {
-                GL15C.glDeleteBuffers(waterVbo);
-            }
-            waterVbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, (long) newWaterCap * 4L * TERRAIN_STRIDE_BYTES, GL15C.GL_DYNAMIC_DRAW);
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
-            waterQuadCapacity = newWaterCap;
-            SeedgenLodMod.LOGGER.info("Expanded Iris water LOD buffer to {} quads (scene needed {})", newWaterCap, maxWaterNeeded);
-        }
-
-        if (opaqueChanged || eboChanged) {
-            if (terrainVaoOpaque != 0) {
-                GL30C.glDeleteVertexArrays(terrainVaoOpaque);
-            }
-            terrainVaoOpaque = terrainFormat != null ? buildTerrainVao(opaqueVbo, sharedEbo, terrainFormat) : 0;
-            if (dhVaoOpaque != 0) {
-                GL30C.glDeleteVertexArrays(dhVaoOpaque);
-            }
-            dhVaoOpaque = buildDhVao(opaqueVbo, sharedEbo);
-        }
-        if (waterChanged || eboChanged) {
-            if (terrainVaoWater != 0) {
-                GL30C.glDeleteVertexArrays(terrainVaoWater);
-            }
-            terrainVaoWater = terrainFormat != null ? buildTerrainVao(waterVbo, sharedEbo, terrainFormat) : 0;
-            if (dhVaoWater != 0) {
-                GL30C.glDeleteVertexArrays(dhVaoWater);
-            }
-            dhVaoWater = buildDhVao(waterVbo, sharedEbo);
-        }
-    }
-
-    private void recordAsyncCounterReadback() {
-        if (counterReadbackFences[readbackWriteSlot] != 0L || counterReadbackBuffers[readbackWriteSlot] == 0) {
-            return;
-        }
-        GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, irisDrawSsbo);
-        GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, counterReadbackBuffers[readbackWriteSlot]);
-        GL31C.glCopyBufferSubData(GL31C.GL_COPY_READ_BUFFER, GL31C.GL_COPY_WRITE_BUFFER, 0L, 0L, 8L);
-        GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
-        GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0);
-        counterReadbackFences[readbackWriteSlot] = GL32C.glFenceSync(GL32C.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        readbackWriteSlot ^= 1;
-    }
-
-    private void bindTerrainExpandBuffers(LodGpuArena arena) {
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 0, arena.getSectionMetaSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, arena.getIndirectCmdSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, arena.getDrawCounterSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, arena.getQuadSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 4, arena.getSubBoxSsbo());
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 5, opaqueVbo);
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 6, waterVbo);
-        GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 7, irisDrawSsbo);
     }
 
     private void runDepthMaskPass(int mode, int vanDepthTex, int vanSolidTex, int prevLodSolidTex) {
@@ -788,6 +425,7 @@ public final class IrisLodRenderer {
             ShaderInstance shader,
             VertexFormat terrainFormat,
             int vaoId,
+            int drawSsbo,
             long cmdByteOffset,
             Matrix4f vanillaProj,
             Matrix4f modelView,
@@ -868,7 +506,7 @@ public final class IrisLodRenderer {
             // Respect per-buffer blend & color masks configured by shader.apply() (e.g. Complementary colortex4/8 = off).
 
             GL30C.glBindVertexArray(vaoId);
-            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, irisDrawSsbo);
+            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             GL30C.glBindVertexArray(0);
@@ -939,16 +577,8 @@ public final class IrisLodRenderer {
         RenderSystem.colorMask(true, true, true, true);
     }
 
-    private boolean ensureReady() {
-        if (!supported) {
-            return false;
-        }
-        if (initialized) {
-            return true;
-        }
-        initialized = true;
-        if (!GL.getCapabilities().OpenGL43) {
-            supported = false;
+    private boolean ensureReady(ExpandedQuadArena expandedArena) {
+        if (!supported || !expandedArena.ensureReady()) {
             return false;
         }
         VertexFormat terrainFormat = IrisCompat.getTerrainVertexFormat();
@@ -956,12 +586,19 @@ public final class IrisLodRenderer {
             supported = false;
             return false;
         }
+        if (initialized) {
+            syncVaos(expandedArena, terrainFormat);
+            return true;
+        }
+        initialized = true;
+        if (!GL.getCapabilities().OpenGL43) {
+            supported = false;
+            return false;
+        }
 
         try {
             expandTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp");
             expandModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/iris/expand_iris_model.comp");
-            expandDhTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
-            expandDhModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_model.comp");
             depthMaskShader = LodShaderProgram.createGraphics(
                     "/assets/seedgenlod/shaders/common/fullscreen.vert",
                     "/assets/seedgenlod/shaders/iris/iris_depth_mask.frag");
@@ -969,47 +606,13 @@ public final class IrisLodRenderer {
                     "/assets/seedgenlod/shaders/common/fullscreen.vert",
                     "/assets/seedgenlod/shaders/iris/iris_depth_transfer.frag");
 
-            zeroDrawBuffer = MemoryUtil.memCalloc(DRAW_BUFFER_BYTES);
-            readbackScratch = MemoryUtil.memAlloc(8).order(ByteOrder.nativeOrder());
-            opaqueQuadCapacity = INITIAL_OPAQUE_QUADS;
-            waterQuadCapacity = INITIAL_WATER_QUADS;
-            eboQuadCapacity = Math.max(opaqueQuadCapacity, waterQuadCapacity);
-
-            long opaqueBytes = (long) opaqueQuadCapacity * 4L * TERRAIN_STRIDE_BYTES;
-            long waterBytes = (long) waterQuadCapacity * 4L * TERRAIN_STRIDE_BYTES;
-
-            opaqueVbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, opaqueVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, opaqueBytes, GL15C.GL_DYNAMIC_DRAW);
-
-            waterVbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, waterBytes, GL15C.GL_DYNAMIC_DRAW);
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
-
-            sharedEbo = createSharedQuadIndexBuffer(eboQuadCapacity);
-
-            irisDrawSsbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, irisDrawSsbo);
-            GL15C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, DRAW_BUFFER_BYTES, GL15C.GL_DYNAMIC_DRAW);
-            GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, 0);
-
-            for (int i = 0; i < 2; i++) {
-                counterReadbackBuffers[i] = GL15C.glGenBuffers();
-                GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, counterReadbackBuffers[i]);
-                GL15C.glBufferData(GL31C.GL_COPY_WRITE_BUFFER, 8L, GL15C.GL_STREAM_READ);
-            }
-            GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0);
-
-            terrainVaoOpaque = buildTerrainVao(opaqueVbo, sharedEbo, terrainFormat);
-            terrainVaoWater = buildTerrainVao(waterVbo, sharedEbo, terrainFormat);
-            dhVaoOpaque = buildDhVao(opaqueVbo, sharedEbo);
-            dhVaoWater = buildDhVao(waterVbo, sharedEbo);
+            syncVaos(expandedArena, terrainFormat);
             emptyFsVao = GL30C.glGenVertexArrays();
 
             SeedgenLodMod.LOGGER.info(
                     "Iris universal G-buffer LOD bridge initialized (opaque={}..{} quads, water={}..{} quads)",
-                    opaqueQuadCapacity, MAX_OPAQUE_QUADS_LIMIT, waterQuadCapacity, MAX_WATER_QUADS_LIMIT);
+                    expandedArena.getOpaqueQuadCapacity(), MAX_OPAQUE_QUADS_LIMIT,
+                    expandedArena.getWaterQuadCapacity(), MAX_WATER_QUADS_LIMIT);
             return true;
         } catch (Throwable t) {
             supported = false;
@@ -1020,53 +623,23 @@ public final class IrisLodRenderer {
         }
     }
 
-    private static int createSharedQuadIndexBuffer(int maxQuads) {
-        int ebo = GL15C.glGenBuffers();
-        long indexBytes = (long) maxQuads * 6L * 4L;
-        GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, ebo);
-        GL15C.glBufferData(GL15C.GL_ELEMENT_ARRAY_BUFFER, indexBytes, GL15C.GL_STATIC_DRAW);
-
-        final int chunkQuads = 65_536;
-        IntBuffer batch = MemoryUtil.memAllocInt(chunkQuads * 6);
-        try {
-            int offsetQuads = 0;
-            while (offsetQuads < maxQuads) {
-                int count = Math.min(chunkQuads, maxQuads - offsetQuads);
-                batch.clear();
-                for (int i = 0; i < count; i++) {
-                    int base = (offsetQuads + i) * 4;
-                    batch.put(base).put(base + 1).put(base + 2)
-                         .put(base + 2).put(base + 3).put(base);
-                }
-                batch.flip();
-                GL15C.glBufferSubData(GL15C.GL_ELEMENT_ARRAY_BUFFER, (long) offsetQuads * 6L * 4L, batch);
-                offsetQuads += count;
+    private void syncVaos(ExpandedQuadArena expandedArena, VertexFormat terrainFormat) {
+        boolean formatChanged = terrainFormat != builtTerrainFormat;
+        if (formatChanged || builtOpaqueVersion != expandedArena.getOpaqueLayoutVersion()) {
+            if (terrainVaoOpaque != 0) {
+                GL30C.glDeleteVertexArrays(terrainVaoOpaque);
             }
-        } finally {
-            MemoryUtil.memFree(batch);
-            GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, 0);
+            terrainVaoOpaque = buildTerrainVao(expandedArena.getOpaqueVbo(), expandedArena.getSharedEbo(), terrainFormat);
+            builtOpaqueVersion = expandedArena.getOpaqueLayoutVersion();
         }
-        return ebo;
-    }
-
-    private static int buildDhVao(int vboId, int eboId) {
-        int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
-        int vao = GL30C.glGenVertexArrays();
-        GL30C.glBindVertexArray(vao);
-        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, vboId);
-        // 0: in uvec4 vPosition (4 * uint = 16 bytes)
-        GL20C.glEnableVertexAttribArray(0);
-        GL30C.glVertexAttribIPointer(0, 4, GL11C.GL_UNSIGNED_INT, 28, 0L);
-        // 1: in vec4 iris_color (4 * ubyte normalized = 4 bytes)
-        GL20C.glEnableVertexAttribArray(1);
-        GL20C.glVertexAttribPointer(1, 4, GL11C.GL_UNSIGNED_BYTE, true, 28, 16L);
-        // 2: in uvec4 irisExtra (2 * uint = 8 bytes)
-        GL20C.glEnableVertexAttribArray(2);
-        GL30C.glVertexAttribIPointer(2, 2, GL11C.GL_UNSIGNED_INT, 28, 20L);
-        GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, eboId);
-        GL30C.glBindVertexArray(prevVao);
-        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
-        return vao;
+        if (formatChanged || builtWaterVersion != expandedArena.getWaterLayoutVersion()) {
+            if (terrainVaoWater != 0) {
+                GL30C.glDeleteVertexArrays(terrainVaoWater);
+            }
+            terrainVaoWater = buildTerrainVao(expandedArena.getWaterVbo(), expandedArena.getSharedEbo(), terrainFormat);
+            builtWaterVersion = expandedArena.getWaterLayoutVersion();
+        }
+        builtTerrainFormat = terrainFormat;
     }
 
     private static int buildTerrainVao(int vboId, int eboId, VertexFormat format) {
@@ -1161,31 +734,14 @@ public final class IrisLodRenderer {
         releaseDepthTargets();
         if (expandTerrainShader != null) { expandTerrainShader.destroy(); expandTerrainShader = null; }
         if (expandModelShader != null) { expandModelShader.destroy(); expandModelShader = null; }
-        if (expandDhTerrainShader != null) { expandDhTerrainShader.destroy(); expandDhTerrainShader = null; }
-        if (expandDhModelShader != null) { expandDhModelShader.destroy(); expandDhModelShader = null; }
         if (depthMaskShader != null) { depthMaskShader.destroy(); depthMaskShader = null; }
         if (depthTransferShader != null) { depthTransferShader.destroy(); depthTransferShader = null; }
         if (terrainVaoOpaque != 0) { GL30C.glDeleteVertexArrays(terrainVaoOpaque); terrainVaoOpaque = 0; }
         if (terrainVaoWater != 0) { GL30C.glDeleteVertexArrays(terrainVaoWater); terrainVaoWater = 0; }
-        if (dhVaoOpaque != 0) { GL30C.glDeleteVertexArrays(dhVaoOpaque); dhVaoOpaque = 0; }
-        if (dhVaoWater != 0) { GL30C.glDeleteVertexArrays(dhVaoWater); dhVaoWater = 0; }
         if (emptyFsVao != 0) { GL30C.glDeleteVertexArrays(emptyFsVao); emptyFsVao = 0; }
-        if (opaqueVbo != 0) { GL15C.glDeleteBuffers(opaqueVbo); opaqueVbo = 0; }
-        if (waterVbo != 0) { GL15C.glDeleteBuffers(waterVbo); waterVbo = 0; }
-        if (sharedEbo != 0) { GL15C.glDeleteBuffers(sharedEbo); sharedEbo = 0; }
-        if (irisDrawSsbo != 0) { GL15C.glDeleteBuffers(irisDrawSsbo); irisDrawSsbo = 0; }
-        for (int i = 0; i < 2; i++) {
-            if (counterReadbackFences[i] != 0L) {
-                GL32C.glDeleteSync(counterReadbackFences[i]);
-                counterReadbackFences[i] = 0L;
-            }
-            if (counterReadbackBuffers[i] != 0) {
-                GL15C.glDeleteBuffers(counterReadbackBuffers[i]);
-                counterReadbackBuffers[i] = 0;
-            }
-        }
-        if (zeroDrawBuffer != null) { MemoryUtil.memFree(zeroDrawBuffer); zeroDrawBuffer = null; }
-        if (readbackScratch != null) { MemoryUtil.memFree(readbackScratch); readbackScratch = null; }
+        builtOpaqueVersion = -1;
+        builtWaterVersion = -1;
+        builtTerrainFormat = null;
         initialized = false;
     }
 }

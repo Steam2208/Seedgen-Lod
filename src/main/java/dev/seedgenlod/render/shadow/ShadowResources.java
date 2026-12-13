@@ -152,3 +152,4 @@ public final class ShadowResources {
         GL13C.glActiveTexture(saved[0]);
     }
 }
+

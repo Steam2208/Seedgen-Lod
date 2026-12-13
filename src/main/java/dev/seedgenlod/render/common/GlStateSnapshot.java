@@ -75,3 +75,4 @@ public record GlStateSnapshot(
         RenderSystem.colorMask(true, true, true, true);
     }
 }
+

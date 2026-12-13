@@ -19,3 +19,4 @@ public final class GlTextureUtils {
         return new int[]{w, h, fmt};
     }
 }
+

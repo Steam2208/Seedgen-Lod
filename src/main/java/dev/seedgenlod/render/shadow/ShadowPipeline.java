@@ -103,3 +103,4 @@ public final class ShadowPipeline {
         ShadowResources.clearFrameState();
     }
 }
+
