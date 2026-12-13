@@ -41,7 +41,7 @@
     - Ввести динамическую дистанцию отсечения `BakedQuad`-моделей (`modelCommands`) и/или мелких `shape != 0` на основе проекции вокселя и активного зума (`effectiveFocal` / `spyglassFocus`), чтобы вблизи ваниллы и при прицеливании биноклем/зумом рельсы Create, заборы и фонари оставались 1:1, а далеко за порогом видимости не тратили draw-вызовы.
 - **Проверка:** `LodMesherVerificationTest`, `ShaderResourcesVerificationTest`, `RenderMathVerificationTest`.
 
-## [x] Шаг 5. `ThreadLocal` scratch-буферы, отключение тяжёлого `NoiseChunk` на `LOD2` и пакетная пропагация
+## [x] (e46408c) Шаг 5. `ThreadLocal` scratch-буферы, отключение тяжёлого `NoiseChunk` на `LOD2` и пакетная пропагация
 **Цель:** кратно ускорить среднее кольцо `LOD2` и снизить аллокации GC в генераторе и пирамиде.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/worldgen/DetailLodChunkGenerator.java`:
@@ -52,7 +52,7 @@
     - Агрегировать обновления для верхних уровней `LOD2..LOD7` (coalescing / отложенная пропагация по грязным колонкам вместо мгновенного пересчёта всей башни при каждом одиночном `LOD0`-чанке).
 - **Проверка:** `./gradlew test --console=plain` (`WorldgenVerificationTest`, `LodPyramidAndQueueTest`).
 
-## [ ] Шаг 6. Динамическая трилинейная сетка плотности в `DetailLodChunkGenerator`
+## [x] Шаг 6. Динамическая трилинейная сетка плотности в `DetailLodChunkGenerator`
 **Цель:** ускорить генерацию 3D-оболочки и пещер `LOD0` в 3–8× с сохранением 100% точности ванили и датапаков.
 - **Файлы:**
   - `src/main/java/dev/seedgenlod/bake/NoiseGraphCompiler.java`, `src/main/java/dev/seedgenlod/worldgen/DetailLodChunkGenerator.java`:

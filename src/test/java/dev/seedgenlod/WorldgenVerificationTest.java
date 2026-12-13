@@ -1371,4 +1371,72 @@ final class WorldgenVerificationTest {
         assertEquals(true, keptCeilingSkirt,
                 "Shallow TAG_OPAQUE cave ceiling at chunk seam must keep seam skirt");
     }
+
+    @Test
+    void detailGeneratorUsesNoiseSettingsCellGridToCutShellDensityEvaluations() {
+        BiomeColorMap biomes = new BiomeColorMap(
+                new String[]{"minecraft:plains"},
+                new int[]{0xFF91BD59},
+                new int[]{0xFF77AB2F},
+                new int[]{0xFF3F76E4},
+                new float[]{0.8f},
+                new boolean[]{false}
+        );
+        AtomicInteger callsDirect = new AtomicInteger(0);
+        AtomicInteger callsGrid = new AtomicInteger(0);
+
+        // Flat surface at y=80 with an underground cave pocket in y in [68..74] inside surface shell
+        NoiseGraphCompiler.DensitySampler surfaceOnly = (wx, wy, wz) -> wy <= 80 ? 1.0 : -1.0;
+        AutonomousWorldGenEngine.VoxelVisualMapper dummyMapper = new AutonomousWorldGenEngine.VoxelVisualMapper() {
+            @Override public int resolveColor(int paletteId, int biomeId, int wx, int wz) { return 0xFF7D7D7D; }
+            @Override public long resolveAtlasUv(int paletteId) { return 1L; }
+        };
+
+        var directTerrain = new NoiseGraphCompiler.CompiledTerrainEvaluator(
+                surfaceOnly,
+                (wx, wy, wz) -> {
+                    callsDirect.incrementAndGet();
+                    if (wy > 80) return -1.0;
+                    if (wy >= 68 && wy <= 74 && wx >= 4 && wx <= 12 && wz >= 4 && wz <= 12) return -1.0;
+                    return 1.0;
+                },
+                null, null, biomes, -64, 319, 63, 1, 8, 1, 1
+        );
+        var gridTerrain = new NoiseGraphCompiler.CompiledTerrainEvaluator(
+                surfaceOnly,
+                (wx, wy, wz) -> {
+                    callsGrid.incrementAndGet();
+                    if (wy > 80) return -1.0;
+                    if (wy >= 68 && wy <= 74 && wx >= 4 && wx <= 12 && wz >= 4 && wz <= 12) return -1.0;
+                    return 1.0;
+                },
+                null, null, biomes, -64, 319, 63, 1, 8, 4, 8
+        );
+
+        var directEngine = AutonomousWorldGenEngine.createHeadlessForTests(1L, directTerrain, biomes, dummyMapper);
+        var gridEngine = AutonomousWorldGenEngine.createHeadlessForTests(1L, gridTerrain, biomes, dummyMapper);
+
+        var directCol = directEngine.generateDetailChunk(0, 0, AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES);
+        var gridCol = gridEngine.generateDetailChunk(0, 0, AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES);
+
+        assertEquals(false, gridCol.sections().isEmpty(), "Grid-sampled LOD0 detail chunk must produce terrain sections");
+        assertEquals(false, directCol.sections().isEmpty());
+        // Direct 1x1 shell adds ~4,352 finalDensity calls vs ~100 calls for 4x8 trilinear shell grid
+        assertEquals(true, callsDirect.get() - callsGrid.get() > 3500,
+                "4x8 cell grid must eliminate thousands of redundant per-block finalDensity calls (direct="
+                        + callsDirect.get() + ", grid=" + callsGrid.get() + ")");
+
+        // Verify cave opening inside shell (x=8, y=72, z=8 -> secY=4, ly=8) is still carved as air
+        boolean foundSec4 = false;
+        for (var secData : gridCol.sections()) {
+            if (secData.sy() == 4) {
+                foundSec4 = true;
+                assertEquals(0, secData.colors()[LodSection.index(8, 8, 8)],
+                        "Trilinear 4x8 shell grid must still carve cave air inside surface shell at (8, 72, 8)");
+                assertEquals(true, secData.colors()[LodSection.index(8, 15, 8)] != 0,
+                        "Surface block at y=79 (secY=4, ly=15) above shell cave must remain solid");
+            }
+        }
+        assertEquals(true, foundSec4, "Must emit sy=4 section containing shell cave");
+    }
 }

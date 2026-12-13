@@ -35,12 +35,23 @@ final class DetailLodChunkGenerator {
         final int[] biomeIds = new int[256];
         final int[] resolvedTopBlocks = new int[256];
         final int[] colFillFloorY = new int[256];
+        final int[] colShellMinY = new int[256];
+        final int[] colFallbackTop = new int[256];
+        final int[] colFallbackSub = new int[256];
         final boolean[] gradedColumns = new boolean[256];
         final Int2ObjectOpenHashMap<int[]> blockSections = new Int2ObjectOpenHashMap<>(16);
         final Int2ObjectOpenHashMap<int[]> biomeSections = new Int2ObjectOpenHashMap<>(16);
         final Int2ObjectOpenHashMap<long[]> caveShellMask = new Int2ObjectOpenHashMap<>(16);
         final java.util.ArrayDeque<int[]> int4096Pool = new java.util.ArrayDeque<>(32);
         final java.util.ArrayDeque<long[]> long64Pool = new java.util.ArrayDeque<>(16);
+        double[] shellDensityCorners = new double[5 * 8 * 5];
+
+        double[] borrowShellCorners(int needed) {
+            if (shellDensityCorners.length < needed) {
+                shellDensityCorners = new double[needed];
+            }
+            return shellDensityCorners;
+        }
 
         int[] borrowSectionInts() {
             int[] arr = int4096Pool.pollLast();
@@ -166,13 +177,16 @@ final class DetailLodChunkGenerator {
         int[] upChunkYs = terrain.getOrComputeChunkHeights(cx, cz - 1);
         int[] downChunkYs = terrain.getOrComputeChunkHeights(cx, cz + 1);
         int[] colFillFloorY = scratch.colFillFloorY;
+        int[] colShellMinY = scratch.colShellMinY;
+        int[] colFallbackTop = scratch.colFallbackTop;
+        int[] colFallbackSub = scratch.colFallbackSub;
         int maxFillFloorY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16;
+        int minShellGridY = Integer.MAX_VALUE;
+        int maxShellGridY = Integer.MIN_VALUE;
         Int2ObjectOpenHashMap<long[]> caveShellMask = null;
 
         for (int lz = 0; lz < 16; lz++) {
-            int wz = baseWz + lz;
             for (int lx = 0; lx < 16; lx++) {
-                int wx = baseWx + lx;
                 int colIdx = (lz << 4) | lx;
                 int sy = surfaceYs[colIdx];
                 int hLeft = lx > 0 ? surfaceYs[colIdx - 1] : leftChunkYs[(lz << 4) | 15];
@@ -187,8 +201,8 @@ final class DetailLodChunkGenerator {
                         Math.max(Math.abs(sy - hUp), Math.abs(sy - hDown)));
 
                 int bId = biomeIds[colIdx];
-                int fallbackTop = surfaceClassifier.chooseTopBlockId(bId, sy, seaLevel, slope);
-                int fallbackSub = surfaceClassifier.chooseSubsurfaceBlockId(bId, sy, seaLevel, slope);
+                colFallbackTop[colIdx] = surfaceClassifier.chooseTopBlockId(bId, sy, seaLevel, slope);
+                colFallbackSub[colIdx] = surfaceClassifier.chooseSubsurfaceBlockId(bId, sy, seaLevel, slope);
                 int shellMinY = CoarseCaveCarver.computeDetailShellMinY(sy, minNeighbor, !allowDeepCaves);
                 int fillFloorY = !allowDeepCaves
                         ? shellMinY
@@ -199,10 +213,64 @@ final class DetailLodChunkGenerator {
                         fillFloorY = structColFloorY;
                     }
                 }
+                colShellMinY[colIdx] = shellMinY;
                 colFillFloorY[colIdx] = fillFloorY;
                 if (fillFloorY > maxFillFloorY) {
                     maxFillFloorY = fillFloorY;
                 }
+                boolean isGradedColumn = gradedColumns != null && gradedColumns[colIdx];
+                if (allowDeepCaves && !isGradedColumn && sy >= shellMinY) {
+                    int colShellLow = Math.max(shellMinY, sy - NoiseGraphCompiler.SURFACE_SHELL_DEPTH);
+                    if (colShellLow < minShellGridY) {
+                        minShellGridY = colShellLow;
+                    }
+                    if (sy > maxShellGridY) {
+                        maxShellGridY = sy;
+                    }
+                }
+            }
+        }
+
+        int cellW = terrain.getCellWidth();
+        int cellH = terrain.getCellHeight();
+        boolean useTrilinearShell = allowDeepCaves && terrain.has3dDensity()
+                && (cellW > 1 || cellH > 1) && minShellGridY <= maxShellGridY;
+        double[] shellCorners = null;
+        int shellGridSpan = 0;
+        int shellNy = 0;
+        int shellGridBaseY = 0;
+        if (useTrilinearShell) {
+            shellGridSpan = Math.max(1, (16 + cellW - 1) / cellW) + 1;
+            int minCellY = Math.floorDiv(minShellGridY, cellH);
+            int maxCellY = Math.floorDiv(maxShellGridY, cellH) + 1;
+            shellGridBaseY = minCellY * cellH;
+            shellNy = (maxCellY - minCellY) + 1;
+            shellCorners = scratch.borrowShellCorners(shellGridSpan * shellNy * shellGridSpan);
+            int strideY = shellGridSpan * shellGridSpan;
+            for (int gy = 0; gy < shellNy; gy++) {
+                int wy = shellGridBaseY + gy * cellH;
+                int yOff = gy * strideY;
+                for (int gz = 0; gz < shellGridSpan; gz++) {
+                    int wz = baseWz + gz * cellW;
+                    int zOff = yOff + gz * shellGridSpan;
+                    for (int gx = 0; gx < shellGridSpan; gx++) {
+                        shellCorners[zOff + gx] = terrain.sampleDensity(baseWx + gx * cellW, wy, wz);
+                    }
+                }
+            }
+        }
+
+        for (int lz = 0; lz < 16; lz++) {
+            int wz = baseWz + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = baseWx + lx;
+                int colIdx = (lz << 4) | lx;
+                int sy = surfaceYs[colIdx];
+                int bId = biomeIds[colIdx];
+                int fallbackTop = colFallbackTop[colIdx];
+                int fallbackSub = colFallbackSub[colIdx];
+                int shellMinY = colShellMinY[colIdx];
+                int fillFloorY = colFillFloorY[colIdx];
                 int columnMaxY = Math.max(sy, waterTopBlockY);
 
                 if (surfaceSession != null) {
@@ -233,7 +301,23 @@ final class DetailLodChunkGenerator {
                             resolvedTopBlock = blockId;
                         }
                     } else {
-                        int densityBlock = terrain.sampleShellVoxel(wx, y, wz, sy);
+                        int densityBlock;
+                        if (shellCorners != null) {
+                            if (y < sy - NoiseGraphCompiler.SURFACE_SHELL_DEPTH) {
+                                densityBlock = terrain.getDefaultBlockId();
+                            } else {
+                                double d = evalShellTrilinear(
+                                        shellCorners, shellGridSpan, shellNy,
+                                        cellW, cellH, shellGridBaseY, lx, y, lz);
+                                if (d > 0.0) {
+                                    densityBlock = terrain.getDefaultBlockId();
+                                } else {
+                                    densityBlock = (y < seaLevel) ? terrain.getDefaultFluidId() : BlockPalette.AIR_ID;
+                                }
+                            }
+                        } else {
+                            densityBlock = terrain.sampleShellVoxel(wx, y, wz, sy);
+                        }
                         if (densityBlock == BlockPalette.AIR_ID || densityBlock == engine.waterId) {
                             if (maxSolidCoverBeforeAir >= 4) {
                                 seenAirBelowSurface = true;
@@ -351,8 +435,8 @@ final class DetailLodChunkGenerator {
                             if (id == BlockPalette.AIR_ID || id == engine.snowLayerId) {
                                 continue;
                             }
-                            if (palette.isOccluding(id) || id == engine.waterId || id == engine.iceId
-                                    || palette.toBlockState(id).is(BlockTags.LEAVES)) {
+                            if (isOccludingBlock(id) || id == engine.waterId || id == engine.iceId
+                                    || (palette != null && palette.toBlockState(id).is(BlockTags.LEAVES))) {
                                 highestSolidY = (secY << 4) | ly;
                                 highestId = id;
                                 break outerScan;
@@ -361,7 +445,8 @@ final class DetailLodChunkGenerator {
                     }
 
                     if (highestSolidY >= seaLevel - 1
-                            && !palette.isWaterTinted(highestId) && highestId != engine.iceId && highestId != engine.snowLayerId
+                            && (palette == null || !palette.isWaterTinted(highestId))
+                            && highestId != engine.waterId && highestId != engine.iceId && highestId != engine.snowLayerId
                             && terrain.shouldSnowAt(wx, highestSolidY + 1, wz)) {
                         if (CoarseCaveCarver.getVoxel(blockSections, lx, highestSolidY + 1, lz) == BlockPalette.AIR_ID) {
                             CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestSolidY + 1, lz, engine.snowLayerId, bId);
@@ -402,10 +487,10 @@ final class DetailLodChunkGenerator {
                             continue;
                         }
                         if (x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15
-                                && palette.isOccluding(id)
-                                && palette.isOccluding(ids[idx + 1]) && palette.isOccluding(ids[idx - 1])
-                                && palette.isOccluding(ids[idx + 16]) && palette.isOccluding(ids[idx - 16])
-                                && palette.isOccluding(ids[idx + 256]) && palette.isOccluding(ids[idx - 256])) {
+                                && isOccludingBlock(id)
+                                && isOccludingBlock(ids[idx + 1]) && isOccludingBlock(ids[idx - 1])
+                                && isOccludingBlock(ids[idx + 16]) && isOccludingBlock(ids[idx - 16])
+                                && isOccludingBlock(ids[idx + 256]) && isOccludingBlock(ids[idx - 256])) {
                             colors[idx] = LodSection.SOLID_INTERIOR_SENTINEL;
                             continue;
                         }
@@ -613,7 +698,7 @@ final class DetailLodChunkGenerator {
         int idx = LodSection.index(lx, wy & 15, lz);
         int existing = blocks[idx];
         // Preserve solid ground or existing trunks when pasting leaf canopies
-        if (existing != BlockPalette.AIR_ID && engine.palette.isOccluding(existing) && !engine.palette.isOccluding(blockId)) {
+        if (existing != BlockPalette.AIR_ID && isOccludingBlock(existing) && !isOccludingBlock(blockId)) {
             return;
         }
         if (existing != BlockPalette.AIR_ID && isLog(existing) && !isLog(blockId)) {
@@ -623,9 +708,81 @@ final class DetailLodChunkGenerator {
         biomes[idx] = biomeId;
     }
 
+    private boolean isOccludingBlock(int blockId) {
+        if (blockId == BlockPalette.AIR_ID) {
+            return false;
+        }
+        if (engine.palette != null) {
+            return engine.palette.isOccluding(blockId);
+        }
+        return blockId != engine.waterId
+                && blockId != engine.snowLayerId
+                && blockId != engine.shortGrassId
+                && blockId != engine.fernId
+                && blockId != engine.dandelionId
+                && blockId != engine.poppyId
+                && blockId != engine.oakLeavesId
+                && blockId != engine.birchLeavesId
+                && blockId != engine.spruceLeavesId
+                && blockId != engine.darkOakLeavesId
+                && blockId != engine.jungleLeavesId
+                && blockId != engine.acaciaLeavesId
+                && blockId != engine.cherryLeavesId;
+    }
+
     private boolean isLog(int blockId) {
+        if (engine.palette == null) {
+            return blockId == engine.oakLogId || blockId == engine.birchLogId || blockId == engine.spruceLogId
+                    || blockId == engine.darkOakLogId || blockId == engine.jungleLogId
+                    || blockId == engine.acaciaLogId || blockId == engine.cherryLogId;
+        }
         BlockState state = engine.palette.toBlockState(blockId);
         return state.is(BlockTags.LOGS);
+    }
+
+    private static double evalShellTrilinear(
+            double[] corners,
+            int gridSpanXZ,
+            int ny,
+            int cellW,
+            int cellH,
+            int gridBaseY,
+            int lx,
+            int wy,
+            int lz
+    ) {
+        int gx = Math.min(gridSpanXZ - 2, Math.max(0, lx / cellW));
+        int gz = Math.min(gridSpanXZ - 2, Math.max(0, lz / cellW));
+        int relY = wy - gridBaseY;
+        int gy = Math.min(ny - 2, Math.max(0, Math.floorDiv(relY, cellH)));
+
+        double tx = Math.max(0.0, Math.min(1.0, (lx - gx * cellW) / (double) cellW));
+        double ty = Math.max(0.0, Math.min(1.0, (relY - gy * cellH) / (double) cellH));
+        double tz = Math.max(0.0, Math.min(1.0, (lz - gz * cellW) / (double) cellW));
+
+        int strideY = gridSpanXZ * gridSpanXZ;
+        int yOff0 = gy * strideY;
+        int yOff1 = (gy + 1) * strideY;
+        int zOff0 = gz * gridSpanXZ;
+        int zOff1 = (gz + 1) * gridSpanXZ;
+
+        double c000 = corners[yOff0 + zOff0 + gx];
+        double c100 = corners[yOff0 + zOff0 + gx + 1];
+        double c001 = corners[yOff0 + zOff1 + gx];
+        double c101 = corners[yOff0 + zOff1 + gx + 1];
+        double c010 = corners[yOff1 + zOff0 + gx];
+        double c110 = corners[yOff1 + zOff0 + gx + 1];
+        double c011 = corners[yOff1 + zOff1 + gx];
+        double c111 = corners[yOff1 + zOff1 + gx + 1];
+
+        double x00 = c000 + (c100 - c000) * tx;
+        double x10 = c001 + (c101 - c001) * tx;
+        double x01 = c010 + (c110 - c010) * tx;
+        double x11 = c011 + (c111 - c011) * tx;
+
+        double y0 = x00 + (x10 - x00) * tz;
+        double y1 = x01 + (x11 - x01) * tz;
+        return y0 + (y1 - y0) * ty;
     }
 }
 

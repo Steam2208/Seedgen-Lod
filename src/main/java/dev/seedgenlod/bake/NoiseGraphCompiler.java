@@ -112,6 +112,8 @@ public final class NoiseGraphCompiler {
 
         int minY = noiseSettings.minY();
         int maxY = minY + noiseSettings.height() - 1;
+        int cellWidth = Math.max(1, noiseSettings.getCellWidth());
+        int cellHeight = Math.max(1, noiseSettings.getCellHeight());
         int seaLevel = settings.seaLevel();
         int defaultBlockId = palette.toInternalId(settings.defaultBlock());
         int defaultFluidId = palette.toInternalId(settings.defaultFluid());
@@ -158,7 +160,9 @@ public final class NoiseGraphCompiler {
                 defaultFluidId,
                 surfaceRuleCompiler,
                 null,
-                null
+                null,
+                cellWidth,
+                cellHeight
         );
     }
 
@@ -270,7 +274,9 @@ public final class NoiseGraphCompiler {
                 defaultFluidId,
                 null,
                 provider,
-                karstSampler
+                karstSampler,
+                1,
+                1
         );
     }
 
@@ -293,6 +299,8 @@ public final class NoiseGraphCompiler {
         private final int seaLevel;
         private final int defaultBlockId;
         private final int defaultFluidId;
+        private final int cellWidth;
+        private final int cellHeight;
         @Nullable
         private final SurfaceRuleCompiler surfaceRuleCompiler;
         @Nullable
@@ -321,7 +329,25 @@ public final class NoiseGraphCompiler {
                 int defaultFluidId
         ) {
             this(preliminaryDensity, finalDensity, biomeSource, climateSampler, biomeColorMap,
-                    minY, maxY, seaLevel, defaultBlockId, defaultFluidId, null, null, null);
+                    minY, maxY, seaLevel, defaultBlockId, defaultFluidId, null, null, null, 1, 1);
+        }
+
+        public CompiledTerrainEvaluator(
+                DensitySampler preliminaryDensity,
+                DensitySampler finalDensity,
+                BiomeSource biomeSource,
+                Climate.Sampler climateSampler,
+                BiomeColorMap biomeColorMap,
+                int minY,
+                int maxY,
+                int seaLevel,
+                int defaultBlockId,
+                int defaultFluidId,
+                int cellWidth,
+                int cellHeight
+        ) {
+            this(preliminaryDensity, finalDensity, biomeSource, climateSampler, biomeColorMap,
+                    minY, maxY, seaLevel, defaultBlockId, defaultFluidId, null, null, null, cellWidth, cellHeight);
         }
 
         private CompiledTerrainEvaluator(
@@ -337,7 +363,9 @@ public final class NoiseGraphCompiler {
                 int defaultFluidId,
                 @Nullable SurfaceRuleCompiler surfaceRuleCompiler,
                 @Nullable LodTerrainProvider terrainProvider,
-                @Nullable KarstCavesSampler karstSampler
+                @Nullable KarstCavesSampler karstSampler,
+                int cellWidth,
+                int cellHeight
         ) {
             this.preliminaryDensity = preliminaryDensity;
             this.finalDensity = finalDensity;
@@ -349,11 +377,21 @@ public final class NoiseGraphCompiler {
             this.seaLevel = seaLevel;
             this.defaultBlockId = defaultBlockId;
             this.defaultFluidId = defaultFluidId;
+            this.cellWidth = Math.max(1, cellWidth);
+            this.cellHeight = Math.max(1, cellHeight);
             this.surfaceRuleCompiler = surfaceRuleCompiler;
             this.terrainProvider = terrainProvider;
             this.karstSampler = karstSampler;
             this.providerChunkCache = terrainProvider != null ? new ConcurrentHashMap<>(512) : null;
             this.providerChunkOrder = terrainProvider != null ? new ConcurrentLinkedQueue<>() : null;
+        }
+
+        public int getCellWidth() {
+            return cellWidth;
+        }
+
+        public int getCellHeight() {
+            return cellHeight;
         }
 
         @Nullable
