@@ -1,0 +1,225 @@
+package dev.seedgenlod.client.commands;
+
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import dev.seedgenlod.Config;
+import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.bake.WorldBakeManager;
+import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.client.ClientVisualBake;
+import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
+import net.minecraft.client.Minecraft;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
+
+/**
+ * Registers the client-side {@code /seedlod} command tree for runtime toggles,
+ * distance/thread tuning, seed overrides, and crosshair section inspection.
+ */
+public final class SeedlodClientCommands {
+    private final SeedgenManager seedgenManager;
+    private final LodWorldPyramid lodPyramid;
+    private final ClientVisualBake clientVisualBake;
+
+    public SeedlodClientCommands(
+            SeedgenManager seedgenManager,
+            LodWorldPyramid lodPyramid,
+            ClientVisualBake clientVisualBake
+    ) {
+        this.seedgenManager = seedgenManager;
+        this.lodPyramid = lodPyramid;
+        this.clientVisualBake = clientVisualBake;
+    }
+
+    public void onRegisterClientCommands(RegisterClientCommandsEvent event) {
+        event.getDispatcher().register(
+                Commands.literal("seedlod")
+                        .then(Commands.literal("status")
+                                .executes(ctx -> {
+                                    int distance = Config.LOD_DISTANCE_CHUNKS.get();
+                                    boolean enabled = Config.SEEDGEN_ENABLED.get();
+                                    Long seed = seedgenManager.getActiveSeed();
+                                    long generated = seedgenManager.getTotalGenerated();
+                                    double rate = seedgenManager.getChunksPerSecond();
+                                    int sections = lodPyramid.getSectionCount();
+                                    ctx.getSource().sendSuccess(
+                                            () -> Component.literal(String.format(
+                                                    "[Seedgen LOD] Enabled: %s | Radius: %d ch | Seed: %s | Gen: %d (%.1f ch/s, %.2f ms/ch) | Sections: %d",
+                                                    enabled ? "ON" : "OFF",
+                                                    distance,
+                                                    seed != null ? seed.toString() : "unset",
+                                                    generated,
+                                                    rate,
+                                                    seedgenManager.getAverageChunkGenMs(),
+                                                    sections
+                                            )),
+                                            false
+                                    );
+                                    return 1;
+                                }))
+                        .then(Commands.literal("on")
+                                .executes(ctx -> {
+                                    Config.SEEDGEN_ENABLED.set(true);
+                                    Config.SPEC.save();
+                                    ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Enabled."), false);
+                                    return 1;
+                                }))
+                        .then(Commands.literal("off")
+                                .executes(ctx -> {
+                                    Config.SEEDGEN_ENABLED.set(false);
+                                    Config.SPEC.save();
+                                    seedgenManager.resetSession();
+                                    ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Disabled."), false);
+                                    return 1;
+                                }))
+                        .then(Commands.literal("hud")
+                                .then(Commands.literal("on")
+                                        .executes(ctx -> {
+                                            Config.DEBUG_HUD_OVERLAY.set(true);
+                                            Config.SPEC.save();
+                                            ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Diagnostic HUD ON."), false);
+                                            return 1;
+                                        }))
+                                .then(Commands.literal("off")
+                                        .executes(ctx -> {
+                                            Config.DEBUG_HUD_OVERLAY.set(false);
+                                            Config.SPEC.save();
+                                            ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Diagnostic HUD OFF."), false);
+                                            return 1;
+                                        })))
+                        .then(Commands.literal("upload")
+                                .then(Commands.literal("on")
+                                        .executes(ctx -> {
+                                            Config.SHARE_GENERATION_WITH_SERVER.set(true);
+                                            Config.SPEC.save();
+                                            ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Sharing generation with server: ON."), false);
+                                            return 1;
+                                        }))
+                                .then(Commands.literal("off")
+                                        .executes(ctx -> {
+                                            Config.SHARE_GENERATION_WITH_SERVER.set(false);
+                                            Config.SPEC.save();
+                                            ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Sharing generation with server: OFF."), false);
+                                            return 1;
+                                        })))
+                        .then(Commands.literal("radius")
+                                .then(Commands.argument("chunks", IntegerArgumentType.integer(32, 32768))
+                                        .executes(ctx -> {
+                                            int chunks = IntegerArgumentType.getInteger(ctx, "chunks");
+                                            Config.LOD_DISTANCE_CHUNKS.set(chunks);
+                                            Config.SPEC.save();
+                                            ctx.getSource().sendSuccess(
+                                                    () -> Component.literal("[Seedgen LOD] Radius set to " + chunks + " chunks."),
+                                                    false
+                                            );
+                                            return 1;
+                                        })))
+                        .then(Commands.literal("threads")
+                                .then(Commands.argument("count", IntegerArgumentType.integer(0, 64))
+                                        .executes(ctx -> {
+                                            int count = IntegerArgumentType.getInteger(ctx, "count");
+                                            Config.GENERATION_THREADS.set(count);
+                                            Config.SPEC.save();
+                                            ctx.getSource().sendSuccess(
+                                                    () -> Component.literal("[Seedgen LOD] Threads set to " + (count == 0 ? "auto" : count) + "."),
+                                                    false
+                                            );
+                                            return 1;
+                                        })))
+                        .then(Commands.literal("seed")
+                                .then(Commands.literal("clear")
+                                        .executes(ctx -> {
+                                            String key = seedgenManager.getSeedStorage().getCurrentWorldKey(Minecraft.getInstance());
+                                            if (key != null) {
+                                                seedgenManager.getSeedStorage().clearSeed(key);
+                                                seedgenManager.resetSession();
+                                            }
+                                            ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Cleared stored seed for current server."), false);
+                                            return 1;
+                                        }))
+                                .then(Commands.argument("value", StringArgumentType.greedyString())
+                                        .executes(ctx -> {
+                                            String raw = StringArgumentType.getString(ctx, "value").trim();
+                                            long parsed = parseSeed(raw);
+                                            String key = seedgenManager.getSeedStorage().getCurrentWorldKey(Minecraft.getInstance());
+                                            if (key == null) {
+                                                ctx.getSource().sendFailure(Component.literal("[Seedgen LOD] Not connected to a world."));
+                                                return 0;
+                                            }
+                                            seedgenManager.getSeedStorage().setSeed(key, parsed);
+                                            seedgenManager.resetSession();
+                                            ctx.getSource().sendSuccess(
+                                                    () -> Component.literal("[Seedgen LOD] Stored seed " + parsed + " for " + key),
+                                                    false
+                                            );
+                                            return 1;
+                                        })))
+                        .then(Commands.literal("inspect")
+                                .executes(ctx -> {
+                                    Minecraft mc = Minecraft.getInstance();
+                                    if (mc.level == null || mc.player == null) {
+                                        ctx.getSource().sendFailure(Component.literal("[Seedgen LOD] Not in a world."));
+                                        return 0;
+                                    }
+                                    Vec3 eye = mc.getEntityRenderDispatcher().camera != null
+                                            ? mc.getEntityRenderDispatcher().camera.getPosition()
+                                            : mc.player.getEyePosition();
+                                    Vec3 look = mc.player.getViewVector(1.0f);
+                                    LodWorldPyramid.RaycastTarget hit = lodPyramid.raycastTarget(
+                                            eye.x, eye.y, eye.z, look.x, look.y, look.z,
+                                            0.0, Config.LOD_DISTANCE_CHUNKS.get() * 16.0
+                                    );
+                                    if (hit == null) {
+                                        ctx.getSource().sendFailure(Component.literal("[Seedgen LOD] No LOD section under crosshair."));
+                                        return 0;
+                                    }
+                                    var sec = lodPyramid.getSection(hit.lodLevel(), hit.sx(), hit.sy(), hit.sz());
+                                    int partialCount = 0;
+                                    StringBuilder sample = new StringBuilder();
+                                    if (sec != null) {
+                                        BlockPalette pal = WorldBakeManager.getOrBakePalette();
+                                        synchronized (sec) {
+                                            for (int y = 0; y < 16; y++) {
+                                                for (int z = 0; z < 16; z++) {
+                                                    for (int x = 0; x < 16; x++) {
+                                                        int c = sec.get(x, y, z);
+                                                        if (((c >>> 24) & 0xFF) == 0xD4) {
+                                                            partialCount++;
+                                                            if (partialCount <= 4) {
+                                                                int bid = sec.getBlockId(x, y, z);
+                                                                int sb = sec.getSubBox(x, y, z);
+                                                                var tmpl = clientVisualBake.getModelQuads(bid);
+                                                                sample.append(String.format(" [%d,%d,%d id=%d(%s) sb=0x%x tmpl=%s]",
+                                                                        x, y, z, bid, pal.toBlockState(bid), sb,
+                                                                        tmpl == null ? "null" : ("q" + tmpl.quadCount() + "/skip=" + tmpl.skipPartialSubBox())));
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    int curveInts = (sec != null && sec.getCurveModelQuads() != null) ? sec.getCurveModelQuads().length : 0;
+                                    String msg = String.format(
+                                            "[Seedgen LOD] sec(%d,%d,%d) L%d @ %.0fm: partials=%d curveQuads=%d hasIds=%s%s",
+                                            hit.sx(), hit.sy(), hit.sz(), hit.lodLevel(), hit.distanceBlocks(),
+                                            partialCount, curveInts / 24, sec != null && sec.hasBlockIds(), sample
+                                    );
+                                    SeedgenLodMod.LOGGER.info("{}", msg);
+                                    ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                                    return 1;
+                                }))
+        );
+    }
+
+    private static long parseSeed(String raw) {
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException ignored) {
+            return raw.hashCode();
+        }
+    }
+}
