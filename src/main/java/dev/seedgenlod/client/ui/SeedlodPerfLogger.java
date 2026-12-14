@@ -13,6 +13,8 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.OperatingSystemMXBean;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Formats and optionally logs CPU, GPU, GC, worldgen, and meshing throughput metrics
@@ -25,6 +27,8 @@ public final class SeedlodPerfLogger {
     private long lastLogMs = 0L;
     private long prevGcCount = 0L;
     private long prevGcTimeMs = 0L;
+    private volatile String cachedCpuLoadText = "Cores=" + Runtime.getRuntime().availableProcessors();
+    private final AtomicBoolean cpuSampleInFlight = new AtomicBoolean(false);
 
     public boolean isPeriodicLogging() {
         return periodicLogging;
@@ -51,7 +55,8 @@ public final class SeedlodPerfLogger {
             return;
         }
         lastLogMs = now;
-        String line = formatSnapshot(mc, mgr, mesher, renderer, pyramid);
+        scheduleAsyncCpuSample();
+        String line = formatSnapshot(mc, mgr, mesher, renderer, pyramid, false);
         SeedgenLodMod.LOGGER.info("[SeedgenLOD-Perf] {}", line);
     }
 
@@ -62,6 +67,17 @@ public final class SeedlodPerfLogger {
             LodRenderer renderer,
             LodWorldPyramid pyramid
     ) {
+        return formatSnapshot(mc, mgr, mesher, renderer, pyramid, true);
+    }
+
+    private synchronized String formatSnapshot(
+            Minecraft mc,
+            SeedgenManager mgr,
+            LodMeshWorker mesher,
+            LodRenderer renderer,
+            LodWorldPyramid pyramid,
+            boolean allowBlockingCpuQuery
+    ) {
         LodGpuProfiler prof = renderer.getGpuProfiler();
         double frameMs = prof.getSmoothedFrameMs();
         double seedCpuMs = prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.TOTAL)
@@ -70,7 +86,7 @@ public final class SeedlodPerfLogger {
                 + prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.TRANSLUCENT);
         double otherCpuMs = frameMs > 0.0 ? Math.max(0.0, frameMs - seedCpuMs) : 0.0;
 
-        String cpuLoadStr = sampleCpuLoadText();
+        String cpuLoadStr = allowBlockingCpuQuery ? sampleCpuLoadText() : cachedCpuLoadText;
         long[] gcDelta = sampleGcDelta();
         Runtime rt = Runtime.getRuntime();
         long heapUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
@@ -123,6 +139,19 @@ public final class SeedlodPerfLogger {
         );
     }
 
+    private void scheduleAsyncCpuSample() {
+        if (!cpuSampleInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        CompletableFuture.runAsync(() -> {
+            try {
+                cachedCpuLoadText = sampleCpuLoadText();
+            } finally {
+                cpuSampleInFlight.set(false);
+            }
+        });
+    }
+
     private String sampleCpuLoadText() {
         OperatingSystemMXBean osBean = ManagementFactory.getOperatingSystemMXBean();
         if (osBean instanceof com.sun.management.OperatingSystemMXBean sunOs) {
@@ -130,7 +159,9 @@ public final class SeedlodPerfLogger {
             double sys = sunOs.getCpuLoad();
             String pStr = proc >= 0.0 ? String.format(Locale.ROOT, "%.0f%%", proc * 100.0) : "n/a";
             String sStr = sys >= 0.0 ? String.format(Locale.ROOT, "%.0f%%", sys * 100.0) : "n/a";
-            return "ProcCPU=" + pStr + " SysCPU=" + sStr + " (" + osBean.getAvailableProcessors() + "c)";
+            String text = "ProcCPU=" + pStr + " SysCPU=" + sStr + " (" + osBean.getAvailableProcessors() + "c)";
+            cachedCpuLoadText = text;
+            return text;
         }
         return "Cores=" + osBean.getAvailableProcessors();
     }

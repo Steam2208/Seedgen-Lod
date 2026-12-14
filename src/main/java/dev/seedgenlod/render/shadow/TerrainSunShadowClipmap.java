@@ -25,6 +25,7 @@ import org.lwjgl.opengl.GL43C;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.FloatBuffer;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Stage 8.7: id Tech style 2-cascade GPU Toroidal Heightfield Sun-Shadow Clipmap.
@@ -50,6 +51,21 @@ public final class TerrainSunShadowClipmap {
     private final float[] tmpColHeights256 = new float[256];
     private final LongOpenHashSet pendingDirtyCols = new LongOpenHashSet();
 
+    private float[] nearBackBuf = new float[GRID_SIZE * GRID_SIZE];
+    private float[] nearMailboxBuf = new float[GRID_SIZE * GRID_SIZE];
+    private float[] nearGlReadBuf = new float[GRID_SIZE * GRID_SIZE];
+    private float[] farBackBuf = new float[GRID_SIZE * GRID_SIZE];
+    private float[] farMailboxBuf = new float[GRID_SIZE * GRID_SIZE];
+    private float[] farGlReadBuf = new float[GRID_SIZE * GRID_SIZE];
+    private final Object publishLock = new Object();
+    private boolean nearMailboxReady = false;
+    private int nearMailboxOx = Integer.MIN_VALUE;
+    private int nearMailboxOz = Integer.MIN_VALUE;
+    private boolean farMailboxReady = false;
+    private int farMailboxOx = Integer.MIN_VALUE;
+    private int farMailboxOz = Integer.MIN_VALUE;
+    private volatile boolean hasPendingMailbox = false;
+
     private int heightNearTex = 0;
     private int heightFarTex = 0;
     private int visNearTex = 0;
@@ -64,14 +80,30 @@ public final class TerrainSunShadowClipmap {
     private int farOriginX = Integer.MIN_VALUE;
     private int farOriginZ = Integer.MIN_VALUE;
 
+    private int workerNearOriginX = Integer.MIN_VALUE;
+    private int workerNearOriginZ = Integer.MIN_VALUE;
+    private int workerFarOriginX = Integer.MIN_VALUE;
+    private int workerFarOriginZ = Integer.MIN_VALUE;
+    private volatile int desiredNearX = Integer.MIN_VALUE;
+    private volatile int desiredNearZ = Integer.MIN_VALUE;
+    private volatile int desiredFarX = Integer.MIN_VALUE;
+    private volatile int desiredFarZ = Integer.MIN_VALUE;
+    @Nullable
+    private volatile LodWorldPyramid activePyramid;
+    private volatile long resetEpoch = 0L;
+    private long observedResetEpoch = 0L;
+    private volatile boolean workerRunning = false;
+    @Nullable
+    private Thread workerThread;
+
     private int sweepColNear = 0;
     private int sweepColFar = 0;
-    private int uploadCooldown = 0;
     private int shadowCooldown = 0;
     private boolean nearHeightDirty = true;
     private boolean farHeightDirty = true;
     private boolean nearShadowDirty = true;
     private boolean farShadowDirty = true;
+    private long lastPublishMs = 0L;
 
     private float lastSunX = 0.0f;
     private float lastSunY = 1.0f;
@@ -178,25 +210,36 @@ public final class TerrainSunShadowClipmap {
                 pendingDirtyCols.add(colKey);
             }
         }
+        LockSupport.unpark(workerThread);
     }
 
     public void clearWorld() {
+        resetEpoch++;
         synchronized (pendingDirtyCols) {
             pendingDirtyCols.clear();
         }
-        clearCpuHeights();
+        synchronized (publishLock) {
+            nearMailboxReady = false;
+            farMailboxReady = false;
+            nearMailboxOx = Integer.MIN_VALUE;
+            nearMailboxOz = Integer.MIN_VALUE;
+            farMailboxOx = Integer.MIN_VALUE;
+            farMailboxOz = Integer.MIN_VALUE;
+            hasPendingMailbox = false;
+        }
+        desiredNearX = Integer.MIN_VALUE;
+        desiredNearZ = Integer.MIN_VALUE;
+        desiredFarX = Integer.MIN_VALUE;
+        desiredFarZ = Integer.MIN_VALUE;
+        activePyramid = null;
         nearOriginX = Integer.MIN_VALUE;
         nearOriginZ = Integer.MIN_VALUE;
         farOriginX = Integer.MIN_VALUE;
         farOriginZ = Integer.MIN_VALUE;
-        sweepColNear = 0;
-        sweepColFar = 0;
-        uploadCooldown = 0;
         shadowCooldown = 0;
-        nearHeightDirty = true;
-        farHeightDirty = true;
         nearShadowDirty = true;
         farShadowDirty = true;
+        LockSupport.unpark(workerThread);
     }
 
     public static boolean shouldRunSunShadows(boolean shaderPackActive, boolean configEnabled) {
@@ -241,43 +284,22 @@ public final class TerrainSunShadowClipmap {
         int targetNearZ = snapClipmapOrigin(camPos.z, NEAR_SPAN, 64);
         int targetFarX = snapClipmapOrigin(camPos.x, FAR_SPAN, 256);
         int targetFarZ = snapClipmapOrigin(camPos.z, FAR_SPAN, 256);
-        boolean forceImmediateUpload = false;
 
-        if (targetNearX != nearOriginX || targetNearZ != nearOriginZ) {
-            boolean firstInit = (nearOriginX == Integer.MIN_VALUE);
-            recenterHeightArray(nearHeights, nearSourceLevel, nearOriginX, nearOriginZ, targetNearX, targetNearZ, NEAR_CELL_SIZE);
-            nearOriginX = targetNearX;
-            nearOriginZ = targetNearZ;
-            if (firstInit) {
-                sweepColNear = 0;
-            }
-            forceImmediateUpload = true;
-            nearHeightDirty = true;
-            nearShadowDirty = true;
+        boolean wakeWorker = (activePyramid != pyramid);
+        activePyramid = pyramid;
+        if (targetNearX != desiredNearX || targetNearZ != desiredNearZ
+                || targetFarX != desiredFarX || targetFarZ != desiredFarZ) {
+            desiredNearX = targetNearX;
+            desiredNearZ = targetNearZ;
+            desiredFarX = targetFarX;
+            desiredFarZ = targetFarZ;
+            wakeWorker = true;
         }
-        if (targetFarX != farOriginX || targetFarZ != farOriginZ) {
-            boolean firstInit = (farOriginX == Integer.MIN_VALUE);
-            recenterHeightArray(farHeights, farSourceLevel, farOriginX, farOriginZ, targetFarX, targetFarZ, FAR_CELL_SIZE);
-            farOriginX = targetFarX;
-            farOriginZ = targetFarZ;
-            if (firstInit) {
-                sweepColFar = 0;
-            }
-            forceImmediateUpload = true;
-            farHeightDirty = true;
-            farShadowDirty = true;
+        if (wakeWorker) {
+            LockSupport.unpark(workerThread);
         }
 
-        // 1. Drain a capped budget of newly uploaded LOD columns using bulk 256-cell decoding
-        drainDirtyColumns(pyramid, forceImmediateUpload ? 32 : 16);
-
-        // 2. Amortized rolling column sweep hydrates 2km near (LOD2) & 8km far (LOD4) without starving on recenter
-        if (pyramid.getSectionCount() > 0) {
-            sweepCascadeColumns(pyramid, true, forceImmediateUpload ? 64 : 24);
-            sweepCascadeColumns(pyramid, false, forceImmediateUpload ? 64 : 24);
-        }
-
-        // 3. Check fine sun angle delta (~0.023 deg) so moving shadows glide smoothly without 1-5s snapping
+        // Check fine sun angle delta (~0.023 deg) so moving shadows glide smoothly without 1-5s snapping
         Vec3 sunDir = computeSunDirection(level, sunPathRotation);
         float sx = (float) sunDir.x;
         float sy = (float) sunDir.y;
@@ -290,29 +312,57 @@ public final class TerrainSunShadowClipmap {
             farShadowDirty = true;
         }
 
-        // Throttle only CPU->GPU height texture uploads; never skip shadow raymarch cooldown/dispatch
-        boolean uploadedAny = false;
-        if (forceImmediateUpload || uploadCooldown <= 0) {
-            if (nearHeightDirty) {
-                uploadHeightTexture(heightNearTex, nearHeights);
-                nearHeightDirty = false;
-                nearShadowDirty = true;
-                uploadedAny = true;
+        boolean doUploadNear = false;
+        boolean doUploadFar = false;
+        int uploadedNearOx = nearOriginX;
+        int uploadedNearOz = nearOriginZ;
+        int uploadedFarOx = farOriginX;
+        int uploadedFarOz = farOriginZ;
+        if (hasPendingMailbox) {
+            synchronized (publishLock) {
+                if (nearMailboxReady) {
+                    float[] swap = nearGlReadBuf;
+                    nearGlReadBuf = nearMailboxBuf;
+                    nearMailboxBuf = swap;
+                    uploadedNearOx = nearMailboxOx;
+                    uploadedNearOz = nearMailboxOz;
+                    nearMailboxReady = false;
+                    doUploadNear = true;
+                }
+                if (farMailboxReady) {
+                    float[] swap = farGlReadBuf;
+                    farGlReadBuf = farMailboxBuf;
+                    farMailboxBuf = swap;
+                    uploadedFarOx = farMailboxOx;
+                    uploadedFarOz = farMailboxOz;
+                    farMailboxReady = false;
+                    doUploadFar = true;
+                }
+                hasPendingMailbox = false;
             }
-            if (farHeightDirty) {
-                uploadHeightTexture(heightFarTex, farHeights);
-                farHeightDirty = false;
-                farShadowDirty = true;
-                nearShadowDirty = true;
-                uploadedAny = true;
-            }
-            if (uploadedAny) {
-                uploadCooldown = 4;
-            }
-        } else {
-            uploadCooldown--;
         }
-        if ((nearShadowDirty || farShadowDirty) && (forceImmediateUpload || shadowCooldown <= 0)) {
+
+        boolean forceImmediateShadow = false;
+        if (doUploadNear && uploadedNearOx != Integer.MIN_VALUE) {
+            if (uploadedNearOx != nearOriginX || uploadedNearOz != nearOriginZ) {
+                forceImmediateShadow = true;
+            }
+            nearOriginX = uploadedNearOx;
+            nearOriginZ = uploadedNearOz;
+            uploadHeightTexture(heightNearTex, nearGlReadBuf);
+            nearShadowDirty = true;
+        }
+        if (doUploadFar && uploadedFarOx != Integer.MIN_VALUE) {
+            if (uploadedFarOx != farOriginX || uploadedFarOz != farOriginZ) {
+                forceImmediateShadow = true;
+            }
+            farOriginX = uploadedFarOx;
+            farOriginZ = uploadedFarOz;
+            uploadHeightTexture(heightFarTex, farGlReadBuf);
+            farShadowDirty = true;
+            nearShadowDirty = true;
+        }
+        if ((nearShadowDirty || farShadowDirty) && (forceImmediateShadow || shadowCooldown <= 0)) {
             dispatchShadowCompute(sunDir);
             nearShadowDirty = false;
             farShadowDirty = false;
@@ -322,7 +372,147 @@ public final class TerrainSunShadowClipmap {
         }
     }
 
-    private void drainDirtyColumns(LodWorldPyramid pyramid, int maxCols) {
+    private void startWorkerThread() {
+        if (workerThread != null) {
+            return;
+        }
+        workerRunning = true;
+        Thread t = new Thread(this::workerLoop, "SeedgenLOD-SunShadow");
+        t.setDaemon(true);
+        t.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
+        workerThread = t;
+        t.start();
+    }
+
+    private void workerLoop() {
+        int cleanNearStreak = 0;
+        int cleanFarStreak = 0;
+        while (workerRunning) {
+            long targetEpoch = resetEpoch;
+            if (observedResetEpoch != targetEpoch) {
+                clearCpuHeights();
+                workerNearOriginX = Integer.MIN_VALUE;
+                workerNearOriginZ = Integer.MIN_VALUE;
+                workerFarOriginX = Integer.MIN_VALUE;
+                workerFarOriginZ = Integer.MIN_VALUE;
+                sweepColNear = 0;
+                sweepColFar = 0;
+                nearHeightDirty = false;
+                farHeightDirty = false;
+                cleanNearStreak = 0;
+                cleanFarStreak = 0;
+                observedResetEpoch = targetEpoch;
+            }
+
+            LodWorldPyramid pyramid = activePyramid;
+            int targetNearX = desiredNearX;
+            int targetNearZ = desiredNearZ;
+            int targetFarX = desiredFarX;
+            int targetFarZ = desiredFarZ;
+            if (pyramid == null || targetNearX == Integer.MIN_VALUE || targetFarX == Integer.MIN_VALUE) {
+                LockSupport.parkNanos(50_000_000L);
+                continue;
+            }
+
+            boolean forcePublish = false;
+            if (targetNearX != workerNearOriginX || targetNearZ != workerNearOriginZ) {
+                boolean firstInit = (workerNearOriginX == Integer.MIN_VALUE);
+                recenterHeightArray(nearHeights, nearSourceLevel, workerNearOriginX, workerNearOriginZ, targetNearX, targetNearZ, NEAR_CELL_SIZE);
+                workerNearOriginX = targetNearX;
+                workerNearOriginZ = targetNearZ;
+                if (firstInit) {
+                    sweepColNear = 0;
+                }
+                forcePublish = true;
+                nearHeightDirty = true;
+                cleanNearStreak = 0;
+            }
+            if (targetFarX != workerFarOriginX || targetFarZ != workerFarOriginZ) {
+                boolean firstInit = (workerFarOriginX == Integer.MIN_VALUE);
+                recenterHeightArray(farHeights, farSourceLevel, workerFarOriginX, workerFarOriginZ, targetFarX, targetFarZ, FAR_CELL_SIZE);
+                workerFarOriginX = targetFarX;
+                workerFarOriginZ = targetFarZ;
+                if (firstInit) {
+                    sweepColFar = 0;
+                }
+                forcePublish = true;
+                farHeightDirty = true;
+                cleanFarStreak = 0;
+            }
+
+            int drained = drainDirtyColumns(pyramid, forcePublish ? 64 : 32);
+            boolean didWork = drained > 0;
+
+            if (pyramid.getSectionCount() > 0) {
+                int budget = forcePublish ? 64 : 24;
+                if (cleanNearStreak < 16 || forcePublish) {
+                    boolean nearExtracted = sweepCascadeColumns(pyramid, true, budget);
+                    cleanNearStreak = nearExtracted ? 0 : (cleanNearStreak + 1);
+                    didWork |= nearExtracted;
+                }
+                if (cleanFarStreak < 16 || forcePublish) {
+                    boolean farExtracted = sweepCascadeColumns(pyramid, false, budget);
+                    cleanFarStreak = farExtracted ? 0 : (cleanFarStreak + 1);
+                    didWork |= farExtracted;
+                }
+            }
+
+            if (observedResetEpoch != resetEpoch) {
+                continue;
+            }
+
+            long nowMs = System.currentTimeMillis();
+            boolean publishNear = nearHeightDirty;
+            boolean publishFar = farHeightDirty;
+            if ((publishNear || publishFar) && (forcePublish || (nowMs - lastPublishMs) >= 65L)) {
+                if (publishNear) {
+                    System.arraycopy(nearHeights, 0, nearBackBuf, 0, nearHeights.length);
+                    nearHeightDirty = false;
+                }
+                if (publishFar) {
+                    System.arraycopy(farHeights, 0, farBackBuf, 0, farHeights.length);
+                    farHeightDirty = false;
+                }
+                synchronized (publishLock) {
+                    if (observedResetEpoch == resetEpoch) {
+                        if (publishNear) {
+                            float[] swap = nearMailboxBuf;
+                            nearMailboxBuf = nearBackBuf;
+                            nearBackBuf = swap;
+                            nearMailboxOx = workerNearOriginX;
+                            nearMailboxOz = workerNearOriginZ;
+                            nearMailboxReady = true;
+                        }
+                        if (publishFar) {
+                            float[] swap = farMailboxBuf;
+                            farMailboxBuf = farBackBuf;
+                            farBackBuf = swap;
+                            farMailboxOx = workerFarOriginX;
+                            farMailboxOz = workerFarOriginZ;
+                            farMailboxReady = true;
+                        }
+                        hasPendingMailbox = nearMailboxReady || farMailboxReady;
+                    }
+                }
+                lastPublishMs = nowMs;
+            }
+
+            boolean moreDirty;
+            synchronized (pendingDirtyCols) {
+                moreDirty = !pendingDirtyCols.isEmpty();
+            }
+            if (moreDirty) {
+                continue;
+            }
+            if (didWork || (cleanNearStreak < 16 && cleanFarStreak < 16)) {
+                LockSupport.parkNanos(16_000_000L);
+            } else {
+                LockSupport.parkNanos(250_000_000L);
+            }
+        }
+    }
+
+    private int drainDirtyColumns(LodWorldPyramid pyramid, int maxCols) {
         long[] cols = new long[maxCols];
         int count = 0;
         synchronized (pendingDirtyCols) {
@@ -347,13 +537,14 @@ public final class TerrainSunShadowClipmap {
                 splatColumnToCascade(false, level, sx, sz, tmpColHeights256);
             }
         }
+        return count;
     }
 
-    private void sweepCascadeColumns(LodWorldPyramid pyramid, boolean near, int colBudget) {
-        int sxBase = near ? nearOriginX : farOriginX;
-        int szBase = near ? nearOriginZ : farOriginZ;
+    private boolean sweepCascadeColumns(LodWorldPyramid pyramid, boolean near, int colBudget) {
+        int sxBase = near ? workerNearOriginX : workerFarOriginX;
+        int szBase = near ? workerNearOriginZ : workerFarOriginZ;
         if (sxBase == Integer.MIN_VALUE) {
-            return;
+            return false;
         }
         int baseColLevel = near ? 2 : 4; // LOD2 = 64m (16x16 @ 4m), LOD4 = 256m (16x16 @ 16m)
         int span = 16 * LodWorldPyramid.scaleXZ(baseColLevel);
@@ -363,6 +554,7 @@ public final class TerrainSunShadowClipmap {
         int extractRemaining = Math.max(1, colBudget);
         int inspectLimit = Math.min(TOTAL_COLS_PER_CASCADE, Math.max(colBudget, colBudget * 4));
         int visited = 0;
+        boolean extractedAny = false;
 
         for (; visited < inspectLimit && extractRemaining > 0; visited++) {
             int colIdx = (cursor + visited) % TOTAL_COLS_PER_CASCADE;
@@ -376,6 +568,7 @@ public final class TerrainSunShadowClipmap {
             if (pyramid.extractColumnHeightmap256(baseColLevel, sx, sz, tmpColHeights256)) {
                 splatColumnToCascade(near, baseColLevel, sx, sz, tmpColHeights256);
                 extractRemaining--;
+                extractedAny = true;
                 continue;
             }
             if (near) {
@@ -383,14 +576,17 @@ public final class TerrainSunShadowClipmap {
                         && pyramid.extractColumnHeightmap256(3, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256)) {
                     splatColumnToCascade(true, 3, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256);
                     extractRemaining--;
+                    extractedAny = true;
                 } else if (!isTileHydratedAtLevel(true, cx, cz, 4)
                         && pyramid.extractColumnHeightmap256(4, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256)) {
                     splatColumnToCascade(true, 4, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256);
                     extractRemaining--;
+                    extractedAny = true;
                 } else if (!isTileHydratedAtLevel(true, cx, cz, 5)
                         && pyramid.extractColumnHeightmap256(5, Math.floorDiv(sx, 8), Math.floorDiv(sz, 8), tmpColHeights256)) {
                     splatColumnToCascade(true, 5, Math.floorDiv(sx, 8), Math.floorDiv(sz, 8), tmpColHeights256);
                     extractRemaining--;
+                    extractedAny = true;
                 }
             } else {
                 // Hydrate coarse LOD5/LOD6 first so distant ranges fill evenly without leaving partial LOD4 holes
@@ -398,10 +594,12 @@ public final class TerrainSunShadowClipmap {
                         && pyramid.extractColumnHeightmap256(5, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256)) {
                     splatColumnToCascade(false, 5, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256);
                     extractRemaining--;
+                    extractedAny = true;
                 } else if (!isTileHydratedAtLevel(false, cx, cz, 6)
                         && pyramid.extractColumnHeightmap256(6, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256)) {
                     splatColumnToCascade(false, 6, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256);
                     extractRemaining--;
+                    extractedAny = true;
                 }
             }
         }
@@ -412,6 +610,7 @@ public final class TerrainSunShadowClipmap {
         } else {
             sweepColFar = nextCursor;
         }
+        return extractedAny;
     }
 
     private boolean isTileHydratedAtLevel(boolean near, int cx, int cz, int maxLevel) {
@@ -432,8 +631,8 @@ public final class TerrainSunShadowClipmap {
     }
 
     private void splatColumnToCascade(boolean near, int level, int sx, int sz, float[] heights256) {
-        int ox = near ? nearOriginX : farOriginX;
-        int oz = near ? nearOriginZ : farOriginZ;
+        int ox = near ? workerNearOriginX : workerFarOriginX;
+        int oz = near ? workerNearOriginZ : workerFarOriginZ;
         if (ox == Integer.MIN_VALUE) {
             return;
         }
@@ -563,6 +762,7 @@ public final class TerrainSunShadowClipmap {
             visNearTex = createFloatTexture(GL30C.GL_RG16F, GL30C.GL_RG, GL11C.GL_FLOAT);
             visFarTex = createFloatTexture(GL30C.GL_RG16F, GL30C.GL_RG, GL11C.GL_FLOAT);
             glInitialized = true;
+            startWorkerThread();
         } catch (Exception e) {
             supported = false;
             SeedgenLodMod.LOGGER.warn("Disabled Stage 8.7 GPU heightfield sun shadows: {}", e.getMessage());
@@ -671,6 +871,12 @@ public final class TerrainSunShadowClipmap {
     }
 
     public void destroy() {
+        workerRunning = false;
+        Thread wt = workerThread;
+        workerThread = null;
+        if (wt != null) {
+            LockSupport.unpark(wt);
+        }
         if (stagingBuf != null) {
             MemoryUtil.memFree(stagingBuf);
             stagingBuf = null;

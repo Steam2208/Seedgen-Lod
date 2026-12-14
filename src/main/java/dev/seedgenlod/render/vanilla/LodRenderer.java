@@ -484,9 +484,9 @@ public final class LodRenderer {
                 if (level >= 2) {
                     shadowPipeline.enqueueDirtyColumn(colKey);
                 }
-                int[] yRange = pyramid.sampleColumnSurfaceYRange(level, sx, sz);
-                if (yRange != null) {
-                    quadTree.setColumnYBounds(level, sx, sz, yRange[0], yRange[1]);
+                long yRange = pyramid.sampleColumnSurfaceYRangePacked(level, sx, sz);
+                if (yRange != Long.MIN_VALUE) {
+                    quadTree.setColumnYBounds(level, sx, sz, (int) (yRange >> 32), (int) yRange);
                 }
             }
         }

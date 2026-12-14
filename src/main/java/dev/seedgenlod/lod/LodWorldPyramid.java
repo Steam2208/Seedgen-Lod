@@ -1104,9 +1104,17 @@ public final class LodWorldPyramid implements AutoCloseable {
 
     @Nullable
     public int[] sampleColumnSurfaceYRange(int level, int sx, int sz) {
+        long packed = sampleColumnSurfaceYRangePacked(level, sx, sz);
+        if (packed == Long.MIN_VALUE) {
+            return null;
+        }
+        return new int[]{(int) (packed >> 32), (int) packed};
+    }
+
+    public long sampleColumnSurfaceYRangePacked(int level, int sx, int sz) {
         Long bounds = colSyBounds.get(packKey(level, sx, 0, sz));
         if (bounds == null) {
-            return null;
+            return Long.MIN_VALUE;
         }
         int scaleY = scaleY(level);
         int secBlocksY = 16 * scaleY;
@@ -1123,7 +1131,10 @@ public final class LodWorldPyramid implements AutoCloseable {
                 if (y1 > foundMax) foundMax = y1;
             }
         }
-        return (foundMin <= foundMax) ? new int[]{foundMin, foundMax} : null;
+        if (foundMin > foundMax) {
+            return Long.MIN_VALUE;
+        }
+        return ((long) foundMin << 32) | (foundMax & 0xFFFFFFFFL);
     }
 
     /**
