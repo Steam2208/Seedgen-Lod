@@ -29,7 +29,7 @@ public final class LodGpuArena {
 
     private static final int INITIAL_QUAD_CAPACITY = 4_194_304;       // 64 MB
     private static final int INITIAL_MODEL_QUAD_CAPACITY = 262_144;   // 24 MB
-    private static final int INITIAL_SECTION_CAPACITY = 16_384;       // 768 KB meta
+    private static final int INITIAL_SECTION_CAPACITY = 32_768;       // 1.5 MB meta
 
     private int emptyVao;
     private int sectionMetaSsbo;

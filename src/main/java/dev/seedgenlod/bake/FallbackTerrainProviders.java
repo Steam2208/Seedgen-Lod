@@ -126,36 +126,25 @@ final class FallbackTerrainProviders {
                 for (int gx = 0; gx < size; gx++) {
                     int wx = startWx + gx * step;
                     int idx = gz * size + gx;
-                    int rockH = generator.getBaseHeight(wx, wz, Heightmap.Types.OCEAN_FLOOR_WG, heightAccessor, randomState);
-                    int floorY = Math.max(minY, Math.min(maxY, rockH - 1));
-                    int surfH = generator.getBaseHeight(wx, wz, Heightmap.Types.WORLD_SURFACE_WG, heightAccessor, randomState);
-                    int surfY = Math.max(minY, Math.min(maxY, surfH - 1));
-
                     NoiseColumn col = generator.getBaseColumn(wx, wz, heightAccessor, randomState);
+                    int floorY = minY;
                     int waterTopY = Integer.MIN_VALUE;
-                    if (surfY > floorY) {
-                        for (int y = surfY; y > floorY; y--) {
-                            BlockState st = col.getBlock(y);
-                            if (isSurfaceFluidOrIce(st)) {
+                    for (int y = maxY; y >= minY; y--) {
+                        BlockState st = col.getBlock(y);
+                        if (st.isAir()) {
+                            continue;
+                        }
+                        if (isSurfaceFluidOrIce(st)) {
+                            if (waterTopY == Integer.MIN_VALUE) {
                                 waterTopY = y;
-                                break;
                             }
+                            continue;
                         }
+                        floorY = y;
+                        break;
                     }
-                    // Defensive check if OCEAN_FLOOR_WG included fluid in a non-vanilla generator
-                    if (floorY > minY && isSurfaceFluidOrIce(col.getBlock(floorY))) {
-                        if (waterTopY == Integer.MIN_VALUE) {
-                            waterTopY = floorY;
-                        }
-                        int probeFloor = Math.max(minY, floorY - 64);
-                        for (int y = floorY - 1; y >= probeFloor; y--) {
-                            BlockState st = col.getBlock(y);
-                            if (!st.isAir() && !isSurfaceFluidOrIce(st)) {
-                                floorY = y;
-                                break;
-                            }
-                        }
-                    } else if (waterTopY == Integer.MIN_VALUE && floorY < seaLevel && seaLevel - 1 <= maxY) {
+                    if (waterTopY == Integer.MIN_VALUE && floorY < seaLevel
+                            && seaLevel - 1 <= maxY && seaLevel - 1 >= minY) {
                         BlockState seaSt = col.getBlock(seaLevel - 1);
                         if (isSurfaceFluidOrIce(seaSt)) {
                             waterTopY = seaLevel - 1;

@@ -43,7 +43,7 @@ import org.lwjgl.opengl.GL;
  */
 public final class LodRenderer {
     private static final int MAX_UPLOADS_PER_FRAME = 512;
-    private static final long UPLOAD_CPU_BUDGET_NS = 4_000_000L; // 4.0 ms frame budget (min 32 meshes/frame)
+    private static final long UPLOAD_CPU_BUDGET_NS = 1_500_000L; // 1.5 ms frame budget (min 4 meshes/frame)
 
     private final LodMeshWorker meshWorker;
     private LodGpuArena arena;

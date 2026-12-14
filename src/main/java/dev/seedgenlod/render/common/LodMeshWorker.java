@@ -168,7 +168,7 @@ public final class LodMeshWorker {
         int uploaded = 0;
         long startNs = System.nanoTime();
         while (uploaded < maxPerFrame) {
-            if (uploaded >= 32 && (System.nanoTime() - startNs) >= budgetNs) {
+            if (uploaded >= 4 && (System.nanoTime() - startNs) >= budgetNs) {
                 break;
             }
             LodGreedyMesher.SectionMeshData mesh = readyMeshes.poll();
