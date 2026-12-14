@@ -28,6 +28,7 @@ public final class LodGreedyMesher {
         final int[] maskColor = new int[SIZE * SIZE];
         final long[] maskUv = new long[SIZE * SIZE];
         final byte[] maskAtten = new byte[SIZE * SIZE];
+        final int[] maskSubBox = new int[SIZE * SIZE];
         final int[] secColors = new int[LodSection.VOLUME];
         final long[] secUvs = new long[LodSection.VOLUME];
         final int[] secSubBoxes = new int[LodSection.VOLUME];
@@ -123,6 +124,7 @@ public final class LodGreedyMesher {
         int[] maskColor = scratch.maskColor;
         long[] maskUv = scratch.maskUv;
         byte[] maskAtten = scratch.maskAtten;
+        int[] maskSubBox = scratch.maskSubBox;
         int[] secColors = scratch.secColors;
         long[] secUvs = scratch.secUvs;
         int[] secSubBoxes = scratch.secSubBoxes;
@@ -131,16 +133,17 @@ public final class LodGreedyMesher {
         ModelQuadOut modelOut = scratch.modelOut;
 
         int lodLevel = section.lodLevel;
-        boolean extractSubs = (lodLevel == 0);
+        boolean hasSubBoxes;
         boolean hasBlockIds;
         int[] curveQuads;
         synchronized (section) {
+            hasSubBoxes = section.hasSubBoxes();
             hasBlockIds = (lodLevel == 0) && section.hasBlockIds();
             curveQuads = lodLevel == 0 ? section.getCurveModelQuads() : null;
             section.extractToScratch(
                     secColors,
                     secUvs,
-                    (extractSubs && section.hasSubBoxes()) ? secSubBoxes : null,
+                    hasSubBoxes ? secSubBoxes : null,
                     hasBlockIds ? secBlockIds : null
             );
         }
@@ -191,23 +194,23 @@ public final class LodGreedyMesher {
         }
 
         // Pass 1: Standard full cubes (solid opaque >= 0xF0 except water)
-        meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, 0, 0,
+        meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, 0, 0,
                 sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
                 sectionSkyLight, neighborSkyLightPlanes,
-                sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, out);
+                sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, maskSubBox, out);
 
         // Pass 2: Thin layers (0.125), half slabs (0.5), and 1/16th partial / exact BakedQuad models in lod0
         if (hasThin) {
-            meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_THIN, 1,
+            meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, LodSection.TAG_THIN, 1,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
                     sectionSkyLight, neighborSkyLightPlanes,
-                    sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, out);
+                    sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, maskSubBox, out);
         }
         if (hasSlab) {
-            meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_SLAB, 2,
+            meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, LodSection.TAG_SLAB, 2,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
                     sectionSkyLight, neighborSkyLightPlanes,
-                    sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, out);
+                    sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, maskSubBox, out);
         }
         if (hasPartial && lodLevel == 0) {
             emitPartialBoxQuads(secColors, secUvs, secSubBoxes, secBlockIds, hasBlockIds, neighborPlanes,
@@ -226,10 +229,10 @@ public final class LodGreedyMesher {
 
         // Pass 4: Translucent water surface LAST so riverbed below renders first inside each section
         if (hasWater) {
-            meshBoxPass(lodLevel, secColors, secUvs, neighborPlanes, LodSection.TAG_WATER, 0,
+            meshBoxPass(lodLevel, secColors, secUvs, hasSubBoxes ? secSubBoxes : null, neighborPlanes, LodSection.TAG_WATER, 0,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
                     sectionSkyLight, neighborSkyLightPlanes,
-                    null, null, maskColor, maskUv, maskAtten, out);
+                    null, null, maskColor, maskUv, maskAtten, maskSubBox, out);
         }
 
         return new SectionMeshData(
@@ -313,6 +316,7 @@ public final class LodGreedyMesher {
             int lodLevel,
             int[] secColors,
             long[] secUvs,
+            @Nullable int[] secSubBoxes,
             int[][] neighborPlanes,
             int targetTag,
             int shapeId,
@@ -326,9 +330,11 @@ public final class LodGreedyMesher {
             int[] maskColor,
             long[] maskUv,
             byte[] maskAtten,
+            int[] maskSubBox,
             QuadOut out
     ) {
         int shapeBits = (shapeId & 0x3) << 26;
+        boolean trackWaterSubBoxes = (targetTag == LodSection.TAG_WATER && secSubBoxes != null);
         for (int face = 0; face < 6; face++) {
             boolean capVerticalMerge = shapeId != 0 && face != FACE_POS_Y && face != FACE_NEG_Y;
             int[] adjPlane = neighborPlanes != null ? neighborPlanes[face] : null;
@@ -341,6 +347,9 @@ public final class LodGreedyMesher {
                 Arrays.fill(maskColor, 0);
                 Arrays.fill(maskUv, 0L);
                 Arrays.fill(maskAtten, (byte) 0);
+                if (trackWaterSubBoxes) {
+                    Arrays.fill(maskSubBox, 0);
+                }
 
                 for (int v = 0; v < SIZE; v++) {
                     for (int u = 0; u < SIZE; u++) {
@@ -425,6 +434,10 @@ public final class LodGreedyMesher {
                             maskUv[mIdx] = secUvs[idx];
                             int waterAtten = (targetTag == 0) ? computeWaterAttenuationAbove(secColors, neighborPlanes, x, y, z) : 0;
                             maskAtten[mIdx] = (byte) Math.max(caveAtten, waterAtten);
+                            if (trackWaterSubBoxes) {
+                                int sb = secSubBoxes[idx];
+                                maskSubBox[mIdx] = LodSection.isWaterTopSubBox(sb) ? sb : 0;
+                            }
                         }
                     }
                 }
@@ -439,12 +452,14 @@ public final class LodGreedyMesher {
                         }
                         long uv = maskUv[mIdx];
                         byte atten = maskAtten[mIdx];
+                        int subBox = trackWaterSubBoxes ? maskSubBox[mIdx] : 0;
 
                         int w = 1;
                         while (u + w < SIZE
                                 && maskColor[v * SIZE + (u + w)] == color
                                 && maskUv[v * SIZE + (u + w)] == uv
-                                && maskAtten[v * SIZE + (u + w)] == atten) {
+                                && maskAtten[v * SIZE + (u + w)] == atten
+                                && (!trackWaterSubBoxes || maskSubBox[v * SIZE + (u + w)] == subBox)) {
                             w++;
                         }
 
@@ -456,7 +471,8 @@ public final class LodGreedyMesher {
                                     int checkIdx = (v + h) * SIZE + (u + k);
                                     if (maskColor[checkIdx] != color
                                             || maskUv[checkIdx] != uv
-                                            || maskAtten[checkIdx] != atten) {
+                                            || maskAtten[checkIdx] != atten
+                                            || (trackWaterSubBoxes && maskSubBox[checkIdx] != subBox)) {
                                         break outer;
                                     }
                                 }
@@ -470,6 +486,9 @@ public final class LodGreedyMesher {
                                 maskColor[clearIdx] = 0;
                                 maskUv[clearIdx] = 0L;
                                 maskAtten[clearIdx] = 0;
+                                if (trackWaterSubBoxes) {
+                                    maskSubBox[clearIdx] = 0;
+                                }
                             }
                         }
 
@@ -487,7 +506,7 @@ public final class LodGreedyMesher {
                                 | shapeBits
                                 | ((atten & 0xF) << 28);
 
-                        out.emit(word0, color, uv, 0);
+                        out.emit(word0, color, uv, subBox);
                         u += w;
                     }
                 }

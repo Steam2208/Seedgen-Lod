@@ -22,6 +22,7 @@ final class LodPyramidPropagator {
         LodPyramidScratch ws = LodPyramidScratch.get();
         int[] childColors = ws.childColors;
         long[] childUvs = ws.childUvs;
+        int[] childSubBoxes = ws.childSubBoxes;
         int[] pColors = ws.parentColors;
         long[] pUvs = ws.parentUvs;
         int[] pSubs = ws.parentSubBoxes;
@@ -33,9 +34,11 @@ final class LodPyramidPropagator {
 
         while (currentLevel < LodWorldPyramid.MAX_LOD_LEVEL) {
             int parentLevel = currentLevel + 1;
+            int childScaleY = LodWorldPyramid.scaleY(currentLevel);
+            int parentScaleY = LodWorldPyramid.scaleY(parentLevel);
             int psx = Math.floorDiv(sx, 2);
             int psz = Math.floorDiv(sz, 2);
-            boolean compressY = LodWorldPyramid.scaleY(parentLevel) > LodWorldPyramid.scaleY(currentLevel);
+            boolean compressY = parentScaleY > childScaleY;
             int psy = compressY ? Math.floorDiv(sy, 2) : sy;
 
             int octX = Math.floorMod(sx, 2) * 8;
@@ -44,11 +47,14 @@ final class LodPyramidPropagator {
             int yCount = compressY ? 8 : 16;
             int dyStep = compressY ? 2 : 1;
 
+            boolean childHasSub;
             boolean childHasLights;
             boolean childHasSky;
             synchronized (current) {
                 Arrays.fill(childUvs, 0L);
-                current.extractToScratch(childColors, childUvs, null, null);
+                childHasSub = current.hasSubBoxes();
+                if (childHasSub) Arrays.fill(childSubBoxes, 0);
+                current.extractToScratch(childColors, childUvs, childHasSub ? childSubBoxes : null, null);
                 childHasLights = current.hasBlockLights();
                 if (childHasLights) {
                     current.extractBlockLightsToScratch(childLights);
@@ -69,13 +75,14 @@ final class LodPyramidPropagator {
             boolean refinedAdded = false;
             synchronized (parent) {
                 boolean hasSub = parent.hasSubBoxes();
+                boolean parentAnySub = hasSub;
                 boolean hasBid = parent.hasBlockIds();
                 boolean parentHasLights = parent.hasBlockLights();
                 boolean processLights = childHasLights || parentHasLights;
                 boolean parentHasSky = parent.hasSkyLights();
                 boolean processSky = childHasSky || parentHasSky;
                 Arrays.fill(pUvs, 0L);
-                if (hasSub) Arrays.fill(pSubs, 0);
+                Arrays.fill(pSubs, 0);
                 if (hasBid) Arrays.fill(pBids, 0);
                 parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
                 if (processLights) {
@@ -121,13 +128,21 @@ final class LodPyramidPropagator {
                                     childColors, childUvs, cx, cy, cz, dyStep);
                             int downsampled = LodVoxelDownsampler.downsampleBoxArray(
                                     childColors, cx, cy, cz, dyStep);
+                            int downsampledSub = (((downsampled >>> 24) & 0xFF) == LodSection.TAG_WATER)
+                                    ? LodVoxelDownsampler.downsampleWaterTopSubBox(
+                                            childColors, childHasSub ? childSubBoxes : null,
+                                            cx, cy, cz, dyStep, childScaleY, parentScaleY)
+                                    : 0;
+                            if (downsampledSub != 0) {
+                                parentAnySub = true;
+                            }
                             int py = octY + y;
                             int pIdx = LodSection.index(px, py, pz);
                             if (pColors[pIdx] != downsampled || pUvs[pIdx] != downsampledUv
-                                    || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
+                                    || pSubs[pIdx] != downsampledSub || (hasBid && pBids[pIdx] != 0)) {
                                 pColors[pIdx] = downsampled;
                                 pUvs[pIdx] = downsampledUv;
-                                if (hasSub) pSubs[pIdx] = 0;
+                                pSubs[pIdx] = downsampledSub;
                                 if (hasBid) pBids[pIdx] = 0;
                                 anyChanged = true;
                                 if (xzBorder || py == 0 || py == 15) {
@@ -160,7 +175,7 @@ final class LodPyramidPropagator {
                     }
                 }
                 if (anyChanged) {
-                    parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                    parent.fillFromArray(pColors, pUvs, parentAnySub ? pSubs : null, hasBid ? pBids : null);
                 }
                 if (lightsChanged) {
                     parent.setBlockLightGrid(pLights);
@@ -311,8 +326,10 @@ final class LodPyramidPropagator {
         LodPyramidScratch ws = LodPyramidScratch.get();
         int[] childColors = ws.childColors;
         long[] childUvs = ws.childUvs;
+        int[] childSubBoxes = ws.childSubBoxes;
         int[] sampledColors = ws.sampledColors;
         long[] sampledUvs = ws.sampledUvs;
+        int[] sampledSubBoxes = ws.sampledSubBoxes;
         int[] pColors = ws.parentColors;
         long[] pUvs = ws.parentUvs;
         int[] pSubs = ws.parentSubBoxes;
@@ -323,9 +340,11 @@ final class LodPyramidPropagator {
 
         while (currentLevel < LodWorldPyramid.MAX_LOD_LEVEL) {
             int parentLevel = currentLevel + 1;
+            int childScaleY = LodWorldPyramid.scaleY(currentLevel);
+            int parentScaleY = LodWorldPyramid.scaleY(parentLevel);
             int psx = Math.floorDiv(sx, 2);
             int psz = Math.floorDiv(sz, 2);
-            boolean compressY = LodWorldPyramid.scaleY(parentLevel) > LodWorldPyramid.scaleY(currentLevel);
+            boolean compressY = parentScaleY > childScaleY;
             int psy = compressY ? Math.floorDiv(sy, 2) : sy;
 
             int octX = Math.floorMod(sx, 2) * 8;
@@ -337,10 +356,13 @@ final class LodPyramidPropagator {
             int cX0 = boxX0 >> 1;
             int cZ0 = boxZ0 >> 1;
             int cW = Math.max(1, boxW >> 1);
+            boolean childHasSub;
             boolean childHasSky;
             synchronized (current) {
                 Arrays.fill(childUvs, 0L);
-                current.extractToScratch(childColors, childUvs, null, null);
+                childHasSub = current.hasSubBoxes();
+                if (childHasSub) Arrays.fill(childSubBoxes, 0);
+                current.extractToScratch(childColors, childUvs, childHasSub ? childSubBoxes : null, null);
                 childHasSky = current.hasSkyLights();
                 if (childHasSky) {
                     current.extractSkyLightsToScratch(childSkyLights);
@@ -360,6 +382,11 @@ final class LodPyramidPropagator {
                         int downsampled = LodVoxelDownsampler.downsampleBoxArray(
                                 childColors, cx, cy, cz, dyStep);
                         sampledColors[ptr] = downsampled;
+                        sampledSubBoxes[ptr] = (((downsampled >>> 24) & 0xFF) == LodSection.TAG_WATER)
+                                ? LodVoxelDownsampler.downsampleWaterTopSubBox(
+                                        childColors, childHasSub ? childSubBoxes : null,
+                                        cx, cy, cz, dyStep, childScaleY, parentScaleY)
+                                : 0;
                         if (childHasSky) {
                             sampledSky[ptr] = LodVoxelDownsampler.downsampleSkyLightBoxArray(
                                     childColors, childSkyLights, downsampled, cx, cy, cz, dyStep);
@@ -376,11 +403,12 @@ final class LodPyramidPropagator {
             boolean borderChanged = false;
             synchronized (parent) {
                 boolean hasSub = parent.hasSubBoxes();
+                boolean parentAnySub = hasSub;
                 boolean hasBid = parent.hasBlockIds();
                 boolean parentHasSky = parent.hasSkyLights();
                 boolean processSky = childHasSky || parentHasSky;
                 Arrays.fill(pUvs, 0L);
-                if (hasSub) Arrays.fill(pSubs, 0);
+                Arrays.fill(pSubs, 0);
                 if (hasBid) Arrays.fill(pBids, 0);
                 parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
                 if (processSky) {
@@ -404,16 +432,20 @@ final class LodPyramidPropagator {
                         for (int y = 0; y < yCount; y++) {
                             int colVal = sampledColors[ptr];
                             long uvVal = sampledUvs[ptr];
+                            int subVal = sampledSubBoxes[ptr];
                             byte slVal = childHasSky ? sampledSky[ptr] : (byte) 15;
                             ptr++;
                             int py = octY + y;
                             int pIdx = LodSection.index(px, py, pz);
                             if (colVal != 0 || pColors[pIdx] != 0) {
+                                if (subVal != 0) {
+                                    parentAnySub = true;
+                                }
                                 if (pColors[pIdx] != colVal || pUvs[pIdx] != uvVal
-                                        || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
+                                        || pSubs[pIdx] != subVal || (hasBid && pBids[pIdx] != 0)) {
                                     pColors[pIdx] = colVal;
                                     pUvs[pIdx] = uvVal;
-                                    if (hasSub) pSubs[pIdx] = 0;
+                                    pSubs[pIdx] = subVal;
                                     if (hasBid) pBids[pIdx] = 0;
                                     anyChanged = true;
                                     if (xzBorder || py == 0 || py == 15) {
@@ -432,7 +464,7 @@ final class LodPyramidPropagator {
                     }
                 }
                 if (anyChanged) {
-                    parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                    parent.fillFromArray(pColors, pUvs, parentAnySub ? pSubs : null, hasBid ? pBids : null);
                 }
                 if (skyChanged) {
                     parent.setSkyLightGrid(pSkyLights);

@@ -45,8 +45,14 @@ float faceShade(uint face) {
     return 0.60; // +/-X
 }
 
-float waterTopLocalY(vec3 secOrigin, float qy, float scaleY, float seaLevel) {
+float waterTopLocalY(vec3 secOrigin, float qy, float scaleY, float seaLevel, uint subBox) {
     const float WATER_DROP = 1.0 / 9.0;
+    if (scaleY > 1.0 && (subBox & 0x80000000u) != 0u) {
+        float localBlocks = float(subBox & 0xFFu);
+        if (localBlocks >= 1.0 && localBlocks <= scaleY) {
+            return qy + (localBlocks - WATER_DROP) / scaleY;
+        }
+    }
     float voxelBot = secOrigin.y + qy * scaleY;
     float voxelTop = secOrigin.y + (qy + 1.0) * scaleY;
     if (scaleY > 1.0 && seaLevel > voxelBot && seaLevel <= voxelTop) {
@@ -173,14 +179,15 @@ void main() {
         float u = (c == 2 || c == 3) ? w : 0.0;
         float v = (c == 1 || c == 2) ? h : 0.0;
         float boxHeight = (shape == 1u) ? 0.125 : ((shape == 2u) ? 0.5 : (isWater ? (8.0 / 9.0) : 1.0));
+        uint waterSubBox = isWater ? subBoxes[quadIdx] : 0u;
         float sideTopY;
         if (isWater && face != 2u && face != 3u) {
-            float topY = waterTopLocalY(secOrigin, qy + max(0.0, h - 1.0), scaleY, u_SeaLevel);
+            float topY = waterTopLocalY(secOrigin, qy + max(0.0, h - 1.0), scaleY, u_SeaLevel, waterSubBox);
             sideTopY = mix(qy, topY, v / max(1.0, h));
         } else {
             sideTopY = qy + v * boxHeight;
         }
-        float waterSurfaceY = isWater ? waterTopLocalY(secOrigin, qy, scaleY, u_SeaLevel) : (qy + boxHeight);
+        float waterSurfaceY = isWater ? waterTopLocalY(secOrigin, qy, scaleY, u_SeaLevel, waterSubBox) : (qy + boxHeight);
 
         shade = faceShade(face);
         if (face == 0u) {        // +X

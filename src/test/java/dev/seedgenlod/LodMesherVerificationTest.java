@@ -530,4 +530,94 @@ final class LodMesherVerificationTest {
         }
     }
 
+    @Test
+    void coarseWaterPreservesExactLakeElevationAcrossLodPropagationAndMeshing() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // LOD0 section at (0, 6, 0) covers Y = 96..111:
+            // sand lakebed at wy = 103 (ly = 7), shallow 1-block lake water at wy = 104 (ly = 8 -> surface 105),
+            // and a neighbor water step at wy = 105 (ly = 9 -> surface 106) so we also verify separate merge heights.
+            LodSection sec0 = pyramid.getOrCreateSection(0, 0, 6, 0);
+            int sand = (LodSection.TAG_OPAQUE << 24) | 0x00D8CB9A;
+            int water = (LodSection.TAG_WATER << 24) | 0x002E64B8;
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            for (int z = 0; z < 4; z++) {
+                for (int x = 0; x < 4; x++) {
+                    int bedIdx = LodSection.index(x, 7, z);
+                    colors[bedIdx] = sand;
+                    uvs[bedIdx] = 10L;
+                    int watIdx = LodSection.index(x, 8, z);
+                    colors[watIdx] = water;
+                    uvs[watIdx] = 20L;
+                }
+            }
+            for (int z = 0; z < 2; z++) {
+                for (int x = 4; x < 6; x++) {
+                    int bedIdx = LodSection.index(x, 7, z);
+                    colors[bedIdx] = sand;
+                    uvs[bedIdx] = 10L;
+                    for (int y = 8; y <= 9; y++) {
+                        int watIdx = LodSection.index(x, y, z);
+                        colors[watIdx] = water;
+                        uvs[watIdx] = 20L;
+                    }
+                }
+            }
+            sec0.fillFromArray(colors, uvs);
+            var propMethod = java.util.Arrays.stream(LodWorldPyramid.class.getDeclaredMethods())
+                    .filter(m -> m.getName().equals("propagateUpward"))
+                    .findFirst().orElseThrow();
+            propMethod.setAccessible(true);
+            try {
+                propMethod.invoke(pyramid, 0, 0, 6, 0, sec0);
+            } catch (Exception e) {
+                fail(e);
+            }
+
+            // Check LOD1 (scaleY=2, sy=3 -> Y=96..127, local y=4 covers 104..105)
+            LodSection lod1 = pyramid.getSection(1, 0, 3, 0);
+            assertNotNull(lod1);
+            int l1Lake = lod1.get(0, 4, 0);
+            assertEquals(LodSection.TAG_WATER, (l1Lake >>> 24) & 0xFF,
+                    "1-block-deep lake at y=104 over sand at y=103 must stay TAG_WATER in LOD1");
+            int l1LakeSub = lod1.getSubBox(0, 4, 0);
+            assertEquals(true, LodSection.isWaterTopSubBox(l1LakeSub));
+            assertEquals(1, LodSection.decodeWaterTopBlocks(l1LakeSub, 2),
+                    "LOD1 lake voxel [104..106) must record exact surface at +1 -> 105");
+            assertEquals(0, lod1.getSubBox(2, 4, 0),
+                    "LOD1 water reaching wy=105 (top=106) fills full coarse voxel -> subBox=0");
+
+            // Check LOD2 (scaleY=4, sy=1 -> Y=64..127, local y=10 covers 104..107)
+            LodSection lod2 = pyramid.getSection(2, 0, 1, 0);
+            assertNotNull(lod2);
+            int l2Lake = lod2.get(0, 10, 0);
+            assertEquals(LodSection.TAG_WATER, (l2Lake >>> 24) & 0xFF,
+                    "Shallow elevated lake must remain TAG_WATER after propagation to LOD2");
+            assertEquals(1, LodSection.decodeWaterTopBlocks(lod2.getSubBox(0, 10, 0), 4),
+                    "LOD2 lake voxel [104..108) must preserve exact surface +1 -> 105");
+
+            // Check greedy meshing splits distinct water heights and forwards packedSubBoxes
+            LodGreedyMesher.SectionMeshData lod1Mesh = LodGreedyMesher.mesh(lod1);
+            int flatLakeTopQuads = 0;
+            int stepWaterTopQuads = 0;
+            int[] q = lod1Mesh.packedQuads();
+            int[] sb = lod1Mesh.packedSubBoxes();
+            assertNotNull(sb);
+            for (int i = 0; i < lod1Mesh.quadCount(); i++) {
+                int w0 = q[i * 4];
+                int face = (w0 >>> 20) & 0x7;
+                int tag = (q[i * 4 + 1] >>> 24) & 0xFF;
+                if (tag == LodSection.TAG_WATER && face == LodGreedyMesher.FACE_POS_Y) {
+                    if (sb[i] == LodSection.encodeWaterTopSubBox(1, 2)) {
+                        flatLakeTopQuads++;
+                    } else if (sb[i] == 0) {
+                        stepWaterTopQuads++;
+                    }
+                }
+            }
+            assertEquals(1, flatLakeTopQuads, "2x2 lake sheet at y=105 must greedy-merge into 1 quad with WATER subBox");
+            assertEquals(1, stepWaterTopQuads, "Adjacent y=106 water must stay in a separate quad");
+        }
+    }
+
 }

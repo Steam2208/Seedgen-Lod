@@ -198,6 +198,17 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, dhTerrain.contains("smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y)"));
             assertEquals(true, dhTerrain.contains("skip cross-quad foliage"));
             assertEquals(true, dhTerrain.contains("waterTopLocalY"));
+            assertEquals(true, dhTerrain.contains("0x80000000u"));
+            assertEquals(true, dhTerrain.contains("waterSubBox"));
+            try (var irisTerrainIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp");
+                 var vanillaVertIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.vert")) {
+                assertNotNull(irisTerrainIn);
+                assertNotNull(vanillaVertIn);
+                String irisTerrain = new String(irisTerrainIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                String vanillaVert = new String(vanillaVertIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                assertEquals(true, irisTerrain.contains("0x80000000u") && irisTerrain.contains("waterSubBox"));
+                assertEquals(true, vanillaVert.contains("0x80000000u") && vanillaVert.contains("waterSubBox"));
+            }
             assertEquals(true, dhModel.contains("u_DhRenderOrigin"));
             assertEquals(true, dhModel.contains("dominantAxisNormIdx"));
             assertEquals(true, dhModel.contains("sampleSunVisibility"));

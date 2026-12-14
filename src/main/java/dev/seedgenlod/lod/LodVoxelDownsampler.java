@@ -68,11 +68,14 @@ final class LodVoxelDownsampler {
         int transCount = 0;
         int transA = 0;
         double transR = 0.0, transG = 0.0, transB = 0.0;
+        int waterTopCols = 0;
+        int dryTopCols = 0;
 
         for (int dz = 0; dz < 2; dz++) {
             int zOff = (bz + dz) << 4;
             for (int dx = 0; dx < 2; dx++) {
                 int xzOff = zOff | (bx + dx);
+                boolean seenColumnTop = false;
                 for (int dy = dyCount - 1; dy >= 0; dy--) {
                     int sliceWeight = (dyCount > 1 && dy == dyCount - 1) ? 3 : 1;
                     int c = childColors[((by + dy) << 8) | xzOff];
@@ -80,6 +83,10 @@ final class LodVoxelDownsampler {
                         continue;
                     }
                     if (c == LodSection.SOLID_INTERIOR_SENTINEL) {
+                        if (!seenColumnTop) {
+                            dryTopCols++;
+                            seenColumnTop = true;
+                        }
                         interiorCount++;
                         continue;
                     }
@@ -87,6 +94,15 @@ final class LodVoxelDownsampler {
                     int baseA = LodSection.baseShapeTag(a);
                     if (baseA == LodSection.TAG_CROSS) {
                         continue;
+                    }
+                    if (!seenColumnTop) {
+                        if (a == LodSection.TAG_WATER) {
+                            waterTopCols++;
+                        } else if (a >= 0xF0 || baseA == LodSection.TAG_SLAB
+                                || baseA == LodSection.TAG_THIN || baseA == LodSection.TAG_PARTIAL) {
+                            dryTopCols++;
+                        }
+                        seenColumnTop = true;
                     }
                     double lr = SRGB_TO_LINEAR[(c >>> 16) & 0xFF];
                     double lg = SRGB_TO_LINEAR[(c >>> 8) & 0xFF];
@@ -224,6 +240,9 @@ final class LodVoxelDownsampler {
                 }
             }
         }
+        if (waterTopCols > 0 && dryTopCols == 0 && lavaWeightSum == 0 && waterCount > 0) {
+            return packLinearAverage(LodSection.TAG_WATER, waterCount, waterR, waterG, waterB);
+        }
         if (opaqueWeightSum > 0) {
             int outTag;
             if (lavaWeightSum * 2 >= opaqueWeightSum) {
@@ -261,6 +280,54 @@ final class LodVoxelDownsampler {
             return packLinearAverage(transA / transCount, transCount, transR, transG, transB);
         }
         return interiorCount >= 2 ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
+    }
+
+    /**
+     * Propagates the exact sub-voxel water surface height from child voxels into parent coarse voxels
+     * so lakes and rivers stay level across LOD0..LOD7 transitions.
+     */
+    static int downsampleWaterTopSubBox(
+            int[] childColors,
+            @javax.annotation.Nullable int[] childSubBoxes,
+            int bx,
+            int by,
+            int bz,
+            int dyCount,
+            int childScaleY,
+            int parentScaleY
+    ) {
+        if (parentScaleY <= 1) {
+            return 0;
+        }
+        int maxTopBlocks = 0;
+        for (int dz = 0; dz < 2; dz++) {
+            int zOff = (bz + dz) << 4;
+            for (int dx = 0; dx < 2; dx++) {
+                int xzOff = zOff | (bx + dx);
+                for (int dy = dyCount - 1; dy >= 0; dy--) {
+                    int idx = ((by + dy) << 8) | xzOff;
+                    int c = childColors[idx];
+                    if (c == 0 || c == LodSection.SOLID_INTERIOR_SENTINEL) {
+                        continue;
+                    }
+                    int a = (c >>> 24) & 0xFF;
+                    if (LodSection.baseShapeTag(a) == LodSection.TAG_CROSS) {
+                        continue;
+                    }
+                    if (a == LodSection.TAG_WATER) {
+                        int childTop = (childSubBoxes != null && childScaleY > 1)
+                                ? LodSection.decodeWaterTopBlocks(childSubBoxes[idx], childScaleY)
+                                : childScaleY;
+                        int topInParent = dy * childScaleY + childTop;
+                        if (topInParent > maxTopBlocks) {
+                            maxTopBlocks = topInParent;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        return LodSection.encodeWaterTopSubBox(maxTopBlocks, parentScaleY);
     }
 
     static byte downsampleBlockLightBoxArray(

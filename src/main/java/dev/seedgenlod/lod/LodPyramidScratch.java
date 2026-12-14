@@ -25,6 +25,7 @@ final class LodPyramidScratch {
 
     final int[] childColors = new int[LodSection.VOLUME];
     final long[] childUvs = new long[LodSection.VOLUME];
+    final int[] childSubBoxes = new int[LodSection.VOLUME];
     final byte[] childBlockLights = new byte[LodSection.VOLUME];
     final byte[] childSkyLights = new byte[LodSection.VOLUME];
     final int[] parentColors = new int[LodSection.VOLUME];
@@ -35,6 +36,7 @@ final class LodPyramidScratch {
     final byte[] parentSkyLights = new byte[LodSection.VOLUME];
     final int[] sampledColors = new int[LodSection.VOLUME];
     final long[] sampledUvs = new long[LodSection.VOLUME];
+    final int[] sampledSubBoxes = new int[LodSection.VOLUME];
 
     final LongArrayList[] dirtyBuckets = {
             new LongArrayList(128),

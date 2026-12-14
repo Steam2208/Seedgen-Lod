@@ -182,7 +182,9 @@ final class CoarseLodColumnGenerator {
                     }
                     if (session != null) {
                         session.beginColumn(wx, wz);
-                        int waterH = h < seaLevel ? seaLevel : Integer.MIN_VALUE;
+                        int waterH = colWaterTopBlockY[idx] > h
+                                ? (colWaterTopBlockY[idx] + 1)
+                                : (h < seaLevel ? seaLevel : Integer.MIN_VALUE);
                         int ruleTop = session.sampleBlockId(wx, h, wz, 1, 64, waterH);
                         int ruleSub = session.sampleBlockId(wx, h - 1, wz, 2, 64, waterH);
                         int cliffY = Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, Math.min(h - 4, (h + minNeighborH) >> 1));
@@ -347,6 +349,7 @@ final class CoarseLodColumnGenerator {
         for (int secY = minSecY; secY <= maxSecY; secY++) {
             int[] colors = new int[LodSection.VOLUME];
             long[] uvs = new long[LodSection.VOLUME];
+            int[] subBoxes = null;
             boolean any = false;
             int secBaseVY = secY * 16;
 
@@ -405,6 +408,15 @@ final class CoarseLodColumnGenerator {
                         if (color != 0) {
                             colors[vIdx] = color;
                             uvs[vIdx] = visualMapper.resolveAtlasUv(blockId);
+                            if (scaleY > 1 && vy == effWaterVY && blockId == engine.waterId) {
+                                int waterSub = LodSection.encodeWaterTopSubBox((effWaterBlockY + 1) - vy * scaleY, scaleY);
+                                if (waterSub != 0) {
+                                    if (subBoxes == null) {
+                                        subBoxes = new int[LodSection.VOLUME];
+                                    }
+                                    subBoxes[vIdx] = waterSub;
+                                }
+                            }
                             any = true;
                         }
                     }
@@ -594,7 +606,8 @@ final class CoarseLodColumnGenerator {
                 colorSections.put(secY, colors);
                 if (secY < minVisibleSecY) minVisibleSecY = secY;
                 if (secY > maxVisibleSecY) maxVisibleSecY = secY;
-                sections.add(new AutonomousWorldGenEngine.GeneratedSectionData(secY, colors, uvs));
+                sections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
+                        secY, colors, uvs, subBoxes, null, null, null));
             }
         }
         if (!sections.isEmpty()) {

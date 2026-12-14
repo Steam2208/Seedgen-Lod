@@ -40,6 +40,30 @@ public final class LodSection implements AutoCloseable {
     public static final int TAG_PARTIAL         = 0xD4;
     public static final int EMISSIVE_PARTIAL_BIT = 0x08;
     public static final int SKY_LIGHT_PACKED_BYTES = VOLUME / 2;
+    public static final int WATER_SUBBOX_MAGIC = 0x80000000;
+
+    /**
+     * Encodes an exact coarse-voxel water top height ({@code 1..scaleY-1} world blocks above the voxel floor)
+     * into {@code subBoxes} so lakes and rivers at any elevation match exact block height across LOD levels.
+     */
+    public static int encodeWaterTopSubBox(int localTopBlocks, int scaleY) {
+        if (scaleY <= 1 || localTopBlocks <= 0 || localTopBlocks >= scaleY) {
+            return 0;
+        }
+        return WATER_SUBBOX_MAGIC | (localTopBlocks & 0xFF);
+    }
+
+    public static boolean isWaterTopSubBox(int subBox) {
+        return (subBox & WATER_SUBBOX_MAGIC) != 0;
+    }
+
+    public static int decodeWaterTopBlocks(int subBox, int scaleY) {
+        if (scaleY <= 1 || !isWaterTopSubBox(subBox)) {
+            return scaleY;
+        }
+        int v = subBox & 0xFF;
+        return (v >= 1 && v <= scaleY) ? v : scaleY;
+    }
 
     public static final byte ORIGIN_SEEDGEN = 0;
     public static final byte ORIGIN_GENERATED = 1;
