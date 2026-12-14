@@ -29,7 +29,7 @@ public final class ZeroLockPrng {
 
     public static int nextInt(long state, int bound) {
         long mixed = splitMix64(state);
-        return (int) Math.floorMod(mixed, bound);
+        return Math.floorMod(mixed, bound);
     }
 
     public static float nextFloat(long state) {

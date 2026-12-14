@@ -104,8 +104,25 @@ public final class ExactSeedStructurePlacer {
     private final ProbeStructureManager probeStructureManager;
     private final List<Holder<StructureSet>> surfaceStructureSets;
 
-    @SuppressWarnings("unchecked")
-    private final Map<Long, CompletableFuture<List<StructureStart>>>[] startShards = new Map[START_CACHE_SHARDS];
+    private static final class StartShardMap extends LinkedHashMap<Long, CompletableFuture<List<StructureStart>>> {
+        private static final long serialVersionUID = 1L;
+
+        StartShardMap() {
+            super(SHARD_CAPACITY + 1, 0.75f, true);
+        }
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Long, CompletableFuture<List<StructureStart>>> eldest) {
+            return size() > SHARD_CAPACITY;
+        }
+    }
+
+    private static final class Ref<T> {
+        @Nullable
+        T value;
+    }
+
+    private final StartShardMap[] startShards = new StartShardMap[START_CACHE_SHARDS];
     private final ConcurrentHashMap<Long, Long> tileMaskCache = new ConcurrentHashMap<>(1024);
 
     public ExactSeedStructurePlacer(
@@ -141,12 +158,7 @@ public final class ExactSeedStructurePlacer {
         }
         this.surfaceStructureSets = filtered;
         for (int s = 0; s < START_CACHE_SHARDS; s++) {
-            this.startShards[s] = new LinkedHashMap<>(SHARD_CAPACITY + 1, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<Long, CompletableFuture<List<StructureStart>>> eldest) {
-                    return size() > SHARD_CAPACITY;
-                }
-            };
+            this.startShards[s] = new StartShardMap();
         }
         SeedgenLodMod.LOGGER.info(
                 "ExactSeedStructurePlacer indexed {}/{} surface StructureSets",
@@ -175,9 +187,9 @@ public final class ExactSeedStructurePlacer {
                 chunkBB.minX() - 16, chunkBB.minY(), chunkBB.minZ() - 16,
                 chunkBB.maxX() + 16, chunkBB.maxY(), chunkBB.maxZ() + 16
         );
-        List<StructureStart>[] overlappingHolder = new List[1];
-        Map<Structure, StructureStart>[] ownHolder = new Map[1];
-        Map<Structure, LongSet>[] refHolder = new Map[1];
+        Ref<List<StructureStart>> overlappingHolder = new Ref<>();
+        Ref<Map<Structure, StructureStart>> ownHolder = new Ref<>();
+        Ref<Map<Structure, LongSet>> refHolder = new Ref<>();
 
         int cx = targetChunk.x;
         int cz = targetChunk.z;
@@ -196,35 +208,34 @@ public final class ExactSeedStructurePlacer {
                             continue;
                         }
                         if (isCenter) {
-                            if (ownHolder[0] == null) ownHolder[0] = new HashMap<>(4);
-                            ownHolder[0].put(start.getStructure(), start);
+                            if (ownHolder.value == null) ownHolder.value = new HashMap<>(4);
+                            ownHolder.value.put(start.getStructure(), start);
                         }
                         if (start.getBoundingBox().intersects(nearBB)) {
-                            if (overlappingHolder[0] == null) overlappingHolder[0] = new ArrayList<>(4);
-                            overlappingHolder[0].add(start);
+                            if (overlappingHolder.value == null) overlappingHolder.value = new ArrayList<>(4);
+                            overlappingHolder.value.add(start);
                         }
                         if (start.getBoundingBox().intersects(chunkBB)) {
-                            if (refHolder[0] == null) refHolder[0] = new HashMap<>(4);
-                            refHolder[0].computeIfAbsent(start.getStructure(), k -> new LongOpenHashSet()).add(packedOrigin);
+                            if (refHolder.value == null) refHolder.value = new HashMap<>(4);
+                            refHolder.value.computeIfAbsent(start.getStructure(), k -> new LongOpenHashSet()).add(packedOrigin);
                         }
                     }
                 }
         );
-        if (ownHolder[0] != null) {
-            centerChunk.setAllStarts(ownHolder[0]);
+        if (ownHolder.value != null) {
+            centerChunk.setAllStarts(ownHolder.value);
         }
-        if (refHolder[0] != null) {
-            centerChunk.setAllReferences(refHolder[0]);
+        if (refHolder.value != null) {
+            centerChunk.setAllReferences(refHolder.value);
         }
         return new ChunkStructureManager(serverLevel, registries, seed,
-                overlappingHolder[0] != null ? overlappingHolder[0] : Collections.emptyList());
+                overlappingHolder.value != null ? overlappingHolder.value : Collections.emptyList());
     }
 
     /**
      * Collects coarse structural bounding footprints intersecting [minWx..maxWx] x [minWz..maxWz]
      * for lightweight LOD1..LOD3 roof/wall/road projection without executing per-block piece decoration.
      */
-    @SuppressWarnings("unchecked")
     public List<MacroStructureBox> collectMacroFootprints(int minWx, int minWz, int maxWx, int maxWz) {
         if (surfaceStructureSets.isEmpty()) {
             return Collections.emptyList();
@@ -233,7 +244,7 @@ public final class ExactSeedStructurePlacer {
         int maxCx = (maxWx >> 4) + STRUCTURE_SCAN_RADIUS;
         int minCz = (minWz >> 4) - STRUCTURE_SCAN_RADIUS;
         int maxCz = (maxWz >> 4) + STRUCTURE_SCAN_RADIUS;
-        List<MacroStructureBox>[] boxesHolder = new List[1];
+        Ref<List<MacroStructureBox>> boxesHolder = new Ref<>();
 
         forEachPlacementChunkInRange(minCx, minCz, maxCx, maxCz, (scx, scz) -> {
             List<StructureStart> starts = getOrGenerateStarts(scx, scz);
@@ -255,10 +266,10 @@ public final class ExactSeedStructurePlacer {
                     int my = centerBB.minY();
                     int mz = (centerBB.minZ() + centerBB.maxZ()) >> 1;
                     if (mx + 4 >= minWx && mx - 4 <= maxWx && mz + 4 >= minWz && mz - 4 <= maxWz) {
-                        if (boxesHolder[0] == null) {
-                            boxesHolder[0] = new ArrayList<>(16);
+                        if (boxesHolder.value == null) {
+                            boxesHolder.value = new ArrayList<>(16);
                         }
-                        boxesHolder[0].add(new MacroStructureBox(
+                        boxesHolder.value.add(new MacroStructureBox(
                                 mx - 4, my - 1, mz - 4,
                                 mx + 4, my + 3, mz + 4,
                                 MacroKind.METEORITE
@@ -300,10 +311,10 @@ public final class ExactSeedStructurePlacer {
                         minZ++;
                         maxZ--;
                     }
-                    if (boxesHolder[0] == null) {
-                        boxesHolder[0] = new ArrayList<>(16);
+                    if (boxesHolder.value == null) {
+                        boxesHolder.value = new ArrayList<>(16);
                     }
-                    boxesHolder[0].add(new MacroStructureBox(
+                    boxesHolder.value.add(new MacroStructureBox(
                             minX, pbb.minY(), minZ,
                             maxX, pbb.maxY(), maxZ,
                             baseKind
@@ -311,7 +322,7 @@ public final class ExactSeedStructurePlacer {
                 }
             }
         });
-        return boxesHolder[0] != null ? boxesHolder[0] : Collections.emptyList();
+        return boxesHolder.value != null ? boxesHolder.value : Collections.emptyList();
     }
 
     private MacroKind classifyMacroKind(Structure structure) {
@@ -359,7 +370,6 @@ public final class ExactSeedStructurePlacer {
     /**
      * Returns all valid surface StructureStarts intersecting chunk (cx, cz), or an empty list if none.
      */
-    @SuppressWarnings("unchecked")
     public List<StructureStart> collectOverlappingStarts(int cx, int cz) {
         if (surfaceStructureSets.isEmpty()) {
             return Collections.emptyList();
@@ -373,7 +383,7 @@ public final class ExactSeedStructurePlacer {
                 heightAccessor.getMaxBuildHeight() - 1,
                 targetChunk.getMaxBlockZ()
         );
-        List<StructureStart>[] overlappingHolder = new List[1];
+        Ref<List<StructureStart>> overlappingHolder = new Ref<>();
         forEachPlacementChunkInRange(
                 cx - STRUCTURE_SCAN_RADIUS,
                 cz - STRUCTURE_SCAN_RADIUS,
@@ -384,15 +394,15 @@ public final class ExactSeedStructurePlacer {
                     for (int i = 0, n = starts.size(); i < n; i++) {
                         StructureStart start = starts.get(i);
                         if (start.isValid() && start.getBoundingBox().intersects(chunkBB)) {
-                            if (overlappingHolder[0] == null) {
-                                overlappingHolder[0] = new ArrayList<>(4);
+                            if (overlappingHolder.value == null) {
+                                overlappingHolder.value = new ArrayList<>(4);
                             }
-                            overlappingHolder[0].add(start);
+                            overlappingHolder.value.add(start);
                         }
                     }
                 }
         );
-        return overlappingHolder[0] != null ? overlappingHolder[0] : Collections.emptyList();
+        return overlappingHolder.value != null ? overlappingHolder.value : Collections.emptyList();
     }
 
     public void placeSurfaceStructures(RegionWorldGenLevel genLevel, int cx, int cz) {

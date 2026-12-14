@@ -98,8 +98,11 @@ public final class LodQuadTree {
     private record DemandItem(long taskKey, int level, boolean isFocusHotspot, boolean inFrustum, float distSq) {
     }
 
-    @SuppressWarnings("unchecked")
-    private final Long2ObjectOpenHashMap<ColumnNode>[] levels = new Long2ObjectOpenHashMap[MAX_LEVEL + 1];
+    private static final class LevelColumnMap extends Long2ObjectOpenHashMap<ColumnNode> {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private final LevelColumnMap[] levels = new LevelColumnMap[MAX_LEVEL + 1];
     private final Set<Long> gpuReadyColumns = ConcurrentHashMap.newKeySet();
     private final List<DemandItem> demandScratch = new ArrayList<>(256);
     private volatile long[] latestDemandKeys = new long[0];
@@ -111,7 +114,7 @@ public final class LodQuadTree {
 
     public LodQuadTree() {
         for (int i = 0; i <= MAX_LEVEL; i++) {
-            levels[i] = new Long2ObjectOpenHashMap<>();
+            levels[i] = new LevelColumnMap();
         }
     }
 

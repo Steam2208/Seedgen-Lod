@@ -136,7 +136,7 @@ public final class TemplatePoolDeduplicator {
             s += 0x9E3779B97F4A7C15L;
             long z = (s ^ (s >>> 30)) * 0xBF58476D1CE4E5B9L;
             z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
-            int j = (int) Math.floorMod(z ^ (z >>> 31), i + 1);
+            int j = Math.floorMod(z ^ (z >>> 31), i + 1);
             PoolPiece tmp = list.get(i);
             list.set(i, list.get(j));
             list.set(j, tmp);
