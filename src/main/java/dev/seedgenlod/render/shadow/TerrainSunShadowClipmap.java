@@ -350,50 +350,85 @@ public final class TerrainSunShadowClipmap {
     }
 
     private void sweepCascadeColumns(LodWorldPyramid pyramid, boolean near, int colBudget) {
-        int ox = near ? nearOriginX : farOriginX;
-        int oz = near ? nearOriginZ : farOriginZ;
-        if (ox == Integer.MIN_VALUE) {
+        int sxBase = near ? nearOriginX : farOriginX;
+        int szBase = near ? nearOriginZ : farOriginZ;
+        if (sxBase == Integer.MIN_VALUE) {
             return;
         }
         int baseColLevel = near ? 2 : 4; // LOD2 = 64m (16x16 @ 4m), LOD4 = 256m (16x16 @ 16m)
         int span = 16 * LodWorldPyramid.scaleXZ(baseColLevel);
-        int baseSx = Math.floorDiv(ox, span);
-        int baseSz = Math.floorDiv(oz, span);
+        int baseSx = Math.floorDiv(sxBase, span);
+        int baseSz = Math.floorDiv(szBase, span);
         int cursor = near ? sweepColNear : sweepColFar;
+        int extractRemaining = Math.max(1, colBudget);
+        int inspectLimit = Math.min(TOTAL_COLS_PER_CASCADE, Math.max(colBudget, colBudget * 4));
+        int visited = 0;
 
-        for (int i = 0; i < colBudget; i++) {
-            int colIdx = (cursor + i) % TOTAL_COLS_PER_CASCADE;
+        for (; visited < inspectLimit && extractRemaining > 0; visited++) {
+            int colIdx = (cursor + visited) % TOTAL_COLS_PER_CASCADE;
             int cz = colIdx / COLS_PER_AXIS;
             int cx = colIdx - cz * COLS_PER_AXIS;
+            if (isTileHydratedAtLevel(near, cx, cz, baseColLevel)) {
+                continue;
+            }
             int sx = baseSx + cx;
             int sz = baseSz + cz;
+            if (pyramid.extractColumnHeightmap256(baseColLevel, sx, sz, tmpColHeights256)) {
+                splatColumnToCascade(near, baseColLevel, sx, sz, tmpColHeights256);
+                extractRemaining--;
+                continue;
+            }
             if (near) {
-                if (pyramid.extractColumnHeightmap256(3, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256)) {
+                if (!isTileHydratedAtLevel(true, cx, cz, 3)
+                        && pyramid.extractColumnHeightmap256(3, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256)) {
                     splatColumnToCascade(true, 3, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256);
-                } else if (pyramid.extractColumnHeightmap256(4, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256)) {
+                    extractRemaining--;
+                } else if (!isTileHydratedAtLevel(true, cx, cz, 4)
+                        && pyramid.extractColumnHeightmap256(4, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256)) {
                     splatColumnToCascade(true, 4, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256);
-                } else if (pyramid.extractColumnHeightmap256(5, Math.floorDiv(sx, 8), Math.floorDiv(sz, 8), tmpColHeights256)) {
+                    extractRemaining--;
+                } else if (!isTileHydratedAtLevel(true, cx, cz, 5)
+                        && pyramid.extractColumnHeightmap256(5, Math.floorDiv(sx, 8), Math.floorDiv(sz, 8), tmpColHeights256)) {
                     splatColumnToCascade(true, 5, Math.floorDiv(sx, 8), Math.floorDiv(sz, 8), tmpColHeights256);
+                    extractRemaining--;
                 }
             } else {
                 // Hydrate coarse LOD5/LOD6 first so distant ranges fill evenly without leaving partial LOD4 holes
-                if (pyramid.extractColumnHeightmap256(5, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256)) {
+                if (!isTileHydratedAtLevel(false, cx, cz, 5)
+                        && pyramid.extractColumnHeightmap256(5, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256)) {
                     splatColumnToCascade(false, 5, Math.floorDiv(sx, 2), Math.floorDiv(sz, 2), tmpColHeights256);
-                } else if (pyramid.extractColumnHeightmap256(6, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256)) {
+                    extractRemaining--;
+                } else if (!isTileHydratedAtLevel(false, cx, cz, 6)
+                        && pyramid.extractColumnHeightmap256(6, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256)) {
                     splatColumnToCascade(false, 6, Math.floorDiv(sx, 4), Math.floorDiv(sz, 4), tmpColHeights256);
+                    extractRemaining--;
                 }
-            }
-            if (pyramid.extractColumnHeightmap256(baseColLevel, sx, sz, tmpColHeights256)) {
-                splatColumnToCascade(near, baseColLevel, sx, sz, tmpColHeights256);
             }
         }
 
-        int nextCursor = (cursor + colBudget) % TOTAL_COLS_PER_CASCADE;
+        int nextCursor = (cursor + Math.max(1, visited)) % TOTAL_COLS_PER_CASCADE;
         if (near) {
             sweepColNear = nextCursor;
         } else {
             sweepColFar = nextCursor;
         }
+    }
+
+    private boolean isTileHydratedAtLevel(boolean near, int cx, int cz, int maxLevel) {
+        byte[] lvlArr = near ? nearSourceLevel : farSourceLevel;
+        float[] hArr = near ? nearHeights : farHeights;
+        int baseGx = cx << 4;
+        int baseGz = cz << 4;
+        for (int lz = 0; lz < 16; lz++) {
+            int row = (baseGz + lz) * GRID_SIZE + baseGx;
+            for (int lx = 0; lx < 16; lx++) {
+                int idx = row + lx;
+                if ((lvlArr[idx] & 0xFF) > maxLevel || hArr[idx] <= EMPTY_HEIGHT) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private void splatColumnToCascade(boolean near, int level, int sx, int sz, float[] heights256) {

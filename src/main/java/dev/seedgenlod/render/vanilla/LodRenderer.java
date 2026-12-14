@@ -136,8 +136,10 @@ public final class LodRenderer {
         }
         float maxShadowDist = computeShadowPassMaxDistance(shadowProj, Config.LOD_DISTANCE_CHUNKS.get() * 16.0f);
         if (maxShadowDist <= vanillaCutoffBlocks && vanillaCutoffBlocks > 0.0f) {
+            gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.DH_SHADOW, 0L);
             return;
         }
+        long dhShStart = System.nanoTime();
         shadowViewProjScratch.set(shadowProj).mul(shadowModelView);
         extractFrustumPlanes(shadowViewProjScratch, shadowFrustumPlanes);
         frustumHiZStage.runFrustumCullForPlanes(
@@ -146,6 +148,7 @@ public final class LodRenderer {
         dhCompatPipeline.renderShadowPass(
                 arena, expandedQuadArena, shadowProj, shadowModelView, camPos,
                 maxShadowDist, shadowPipeline.getClipmap(), vanillaCoverage);
+        gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.DH_SHADOW, System.nanoTime() - dhShStart);
     }
 
     /**

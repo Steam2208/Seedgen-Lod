@@ -19,7 +19,7 @@ public final class LodGpuProfiler {
     }
 
     public enum CpuPhase {
-        UPLOAD, CUT, CULL, SHADOW, DRAW, TRANSLUCENT, TOTAL
+        UPLOAD, CUT, CULL, SHADOW, DH_SHADOW, DRAW, TRANSLUCENT, TOTAL
     }
 
     private static final int RING_SLOTS = 3;

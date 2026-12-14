@@ -66,6 +66,7 @@ public final class SeedlodPerfLogger {
         double frameMs = prof.getSmoothedFrameMs();
         double seedCpuMs = prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.TOTAL)
                 + prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.SHADOW)
+                + prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.DH_SHADOW)
                 + prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.TRANSLUCENT);
         double otherCpuMs = frameMs > 0.0 ? Math.max(0.0, frameMs - seedCpuMs) : 0.0;
 
@@ -77,7 +78,7 @@ public final class SeedlodPerfLogger {
 
         return String.format(
                 Locale.ROOT,
-                "FPS=%d Frame=%.1fms (SeedCPU=%.2fms [Up=%.2f Cut=%.2f Cull=%.2f Sh=%.2f Draw=%.2f H2O=%.2f] OtherCPU=%.1fms) | "
+                "FPS=%d Frame=%.1fms (SeedCPU=%.2fms [Up=%.2f Cut=%.2f Cull=%.2f Sh=%.2f DhSh=%.2f Draw=%.2f H2O=%.2f] OtherCPU=%.1fms) | "
                         + "GPU=%.2fms [Cull=%.2f HiZ=%.2f Exp=%.2f Opaq=%.2f H2O=%.2f] Pipe=%s Vis=%dk | "
                         + "Gen=%.1fch/s inFlight=%d/%dth q=%d upgQ=%d (L0=%.1fms Up2=%.1fms Coarse=%.1fms) | "
                         + "Mesh=%.1f/s inFlight=%d/%dth ready=%d %.2fms | %s Heap=%d/%dMB GC=+%d(+%dms) Sec=%d",
@@ -88,6 +89,7 @@ public final class SeedlodPerfLogger {
                 prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.CUT),
                 prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.CULL),
                 prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.SHADOW),
+                prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.DH_SHADOW),
                 prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.DRAW),
                 prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.TRANSLUCENT),
                 otherCpuMs,
@@ -151,3 +153,4 @@ public final class SeedlodPerfLogger {
         return new long[]{dc, dt};
     }
 }
+

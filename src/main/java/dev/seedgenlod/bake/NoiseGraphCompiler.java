@@ -312,6 +312,39 @@ public final class NoiseGraphCompiler {
         @Nullable
         private final Queue<Long> providerChunkOrder;
         private final ThreadLocal<BlockPos.MutableBlockPos> snowPos = ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
+        private final ThreadLocal<QuartBiomeCache> quartBiomeCache = ThreadLocal.withInitial(QuartBiomeCache::new);
+
+        private static final class QuartBiomeCache {
+            private static final int SIZE = 4096;
+            private static final int MASK = SIZE - 1;
+            private final long[] keys = new long[SIZE];
+            private final boolean[] valid = new boolean[SIZE];
+            private final Object[] values = new Object[SIZE];
+
+            @SuppressWarnings("unchecked")
+            @Nullable
+            Holder<Biome> get(long packed) {
+                int slot = slotOf(packed);
+                if (valid[slot] && keys[slot] == packed) {
+                    return (Holder<Biome>) values[slot];
+                }
+                return null;
+            }
+
+            void put(long packed, Holder<Biome> value) {
+                int slot = slotOf(packed);
+                keys[slot] = packed;
+                values[slot] = value;
+                valid[slot] = true;
+            }
+
+            private static int slotOf(long k) {
+                k ^= (k >>> 33);
+                k *= 0xff51afd7ed558ccdL;
+                k ^= (k >>> 33);
+                return (int) (k & MASK);
+            }
+        }
 
         private record ChunkSurfaceSample(
                 int[] heights256,
@@ -680,11 +713,10 @@ public final class NoiseGraphCompiler {
             if (biomeSource == null || climateSampler == null) {
                 return 0;
             }
-            Holder<Biome> holder = biomeSource.getNoiseBiome(
+            Holder<Biome> holder = sampleBiomeHolderQuart(
                     QuartPos.fromBlock(wx),
                     QuartPos.fromBlock(wy),
-                    QuartPos.fromBlock(wz),
-                    climateSampler
+                    QuartPos.fromBlock(wz)
             );
             String key = holder.unwrapKey().map(k -> k.location().toString()).orElse("minecraft:plains");
             int id = biomeColorMap.getBiomeId(key);
@@ -692,6 +724,21 @@ public final class NoiseGraphCompiler {
         }
 
         public Holder<Biome> sampleBiomeHolderQuart(int qx, int qy, int qz) {
+            if (qy >= -2048 && qy <= 2047
+                    && qx >= -33554432 && qx <= 33554431
+                    && qz >= -33554432 && qz <= 33554431) {
+                long packed = BlockPos.asLong(qx, qy, qz);
+                QuartBiomeCache cache = quartBiomeCache.get();
+                Holder<Biome> cached = cache.get(packed);
+                if (cached != null) {
+                    return cached;
+                }
+                Holder<Biome> computed = biomeSource.getNoiseBiome(qx, qy, qz, climateSampler);
+                if (computed != null) {
+                    cache.put(packed, computed);
+                }
+                return computed;
+            }
             return biomeSource.getNoiseBiome(qx, qy, qz, climateSampler);
         }
 
@@ -699,11 +746,10 @@ public final class NoiseGraphCompiler {
             if (biomeSource == null || climateSampler == null) {
                 return false;
             }
-            Holder<Biome> holder = biomeSource.getNoiseBiome(
+            Holder<Biome> holder = sampleBiomeHolderQuart(
                     QuartPos.fromBlock(wx),
                     QuartPos.fromBlock(wy),
-                    QuartPos.fromBlock(wz),
-                    climateSampler
+                    QuartPos.fromBlock(wz)
             );
             BlockPos.MutableBlockPos pos = snowPos.get();
             pos.set(wx, wy, wz);
