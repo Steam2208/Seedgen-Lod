@@ -26,6 +26,8 @@ public final class DiagnosticOverlayRenderer {
 
     private long lastTargetSampleMs = 0L;
     private String cachedTargetText = "Sky";
+    private long lastLinesSampleMs = 0L;
+    private String[] cachedDiagnosticLines;
 
     public DiagnosticOverlayRenderer(
             SeedgenManager seedgenManager,
@@ -85,6 +87,10 @@ public final class DiagnosticOverlayRenderer {
 
     private String[] buildDiagnosticLines(Minecraft mc) {
         long now = System.currentTimeMillis();
+        if (cachedDiagnosticLines != null && (now - lastLinesSampleMs) < 100L) {
+            return cachedDiagnosticLines;
+        }
+        lastLinesSampleMs = now;
         if (now - lastTargetSampleMs >= 100L) {
             lastTargetSampleMs = now;
             cachedTargetText = sampleTargetText(mc);
@@ -107,7 +113,7 @@ public final class DiagnosticOverlayRenderer {
         int inFrustum = visSec + hizOcc;
         double hizPct = inFrustum > 0 ? (100.0 * hizOcc / inFrustum) : 0.0;
 
-        return new String[]{
+        cachedDiagnosticLines = new String[]{
                 String.format(
                         "SeedgenLOD | FPS: %d | Gen: %s | Cache hits: %d | InFlight: %d",
                         mc.getFps(),
@@ -150,6 +156,7 @@ public final class DiagnosticOverlayRenderer {
                         shareState
                 )
         };
+        return cachedDiagnosticLines;
     }
 
     private String sampleTargetText(Minecraft mc) {

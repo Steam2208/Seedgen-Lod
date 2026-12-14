@@ -481,7 +481,9 @@ public final class LodRenderer {
             }
             quadTree.setColumnGpuReady(level, sx, sz, readyNow);
             if (readyNow && activeOnGpu) {
-                shadowPipeline.enqueueDirtyColumn(colKey);
+                if (level >= 2) {
+                    shadowPipeline.enqueueDirtyColumn(colKey);
+                }
                 int[] yRange = pyramid.sampleColumnSurfaceYRange(level, sx, sz);
                 if (yRange != null) {
                     quadTree.setColumnYBounds(level, sx, sz, yRange[0], yRange[1]);
