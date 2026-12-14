@@ -1,5 +1,6 @@
 package dev.seedgenlod.visual;
 
+import it.unimi.dsi.fastutil.objects.Reference2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -335,13 +336,30 @@ public final class BlockPalette {
         return BlockShapeKind.PARTIAL_BOX;
     }
 
+    private static final ThreadLocal<Reference2ByteOpenHashMap<BlockState>> FULL_BLOCK_CACHE =
+            ThreadLocal.withInitial(() -> {
+                Reference2ByteOpenHashMap<BlockState> m = new Reference2ByteOpenHashMap<>(256);
+                m.defaultReturnValue((byte) -1);
+                return m;
+            });
+
     public static boolean isFullBlockGeometry(BlockState state) {
+        Reference2ByteOpenHashMap<BlockState> cache = FULL_BLOCK_CACHE.get();
+        byte cached = cache.getByte(state);
+        if (cached >= 0) {
+            return cached != 0;
+        }
+        boolean full;
         try {
             VoxelShape shape = state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-            return Block.isShapeFullBlock(shape);
+            full = Block.isShapeFullBlock(shape);
         } catch (Throwable ignored) {
-            return state.canOcclude() && state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+            full = state.canOcclude() && state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
         }
+        if (cache.size() < 4096) {
+            cache.put(state, full ? (byte) 1 : (byte) 0);
+        }
+        return full;
     }
 
     private static void extractBoxBounds(BlockState state, BlockShapeKind kind, float[] out, int offset) {

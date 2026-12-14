@@ -75,6 +75,7 @@ public final class ClientLifecycleHandler {
         this.chunkIngestExecutor = Executors.newFixedThreadPool(2, r -> {
             Thread t = new Thread(r, "SeedgenLOD-Ingest-" + ingestThreadId.getAndIncrement());
             t.setDaemon(true);
+            t.setPriority(Thread.NORM_PRIORITY - 1);
             return t;
         });
     }

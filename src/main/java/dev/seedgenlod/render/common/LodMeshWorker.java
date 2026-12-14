@@ -45,6 +45,7 @@ public final class LodMeshWorker {
         this.executor = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "SeedgenLOD-Mesher-" + id.getAndIncrement());
             t.setDaemon(true);
+            t.setPriority(Thread.NORM_PRIORITY - 1);
             return t;
         });
     }

@@ -1486,6 +1486,8 @@ final class WorldgenVerificationTest {
             }
         };
 
+        final int[] step1CallsAfterLod0 = {0};
+        final int[] coarseStepCalls = {0};
         // Simulates a custom ChunkGenerator (like TerraAlpina) with an upland lake at y=67..71 above seaLevel=63
         dev.seedgenlod.worldgen.terrain.LodTerrainProvider uplandProvider = new dev.seedgenlod.worldgen.terrain.LodTerrainProvider() {
             @Override public String id() { return "test:upland_lake"; }
@@ -1502,6 +1504,8 @@ final class WorldgenVerificationTest {
             public void sampleGridWithWater(int startWx, int startWz, int size, int step,
                                             int[] outHeights, int[] outWaterTopYs,
                                             int[] outTopBlockIds, int[] outSubBlockIds, int[] outBiomeIds) {
+                if (step == 1) step1CallsAfterLod0[0]++;
+                if (step == 4 && size == 18) coarseStepCalls[0]++;
                 for (int gz = 0; gz < size; gz++) {
                     int wz = startWz + gz * step;
                     for (int gx = 0; gx < size; gx++) {
@@ -1542,7 +1546,11 @@ final class WorldgenVerificationTest {
         }
 
         // LOD2 coarse check: scaleY=4 -> y=67 maps to vy=16 (sy=1, ly=0), waterTop=71 maps to vy=17 (sy=1, ly=1)
+        step1CallsAfterLod0[0] = 0;
+        coarseStepCalls[0] = 0;
         var lod2 = engine.generateCoarseColumn(2, 0, 0);
+        assertEquals(0, step1CallsAfterLod0[0], "Coarse column must NOT trigger per-chunk 16x16 step=1 builds");
+        assertEquals(1, coarseStepCalls[0], "Coarse column must sample once with an 18x18 step=scaleXZ grid");
         AutonomousWorldGenEngine.GeneratedSectionData coarseSec1 = null;
         for (var s : lod2.sections()) {
             if (s.sy() == 1) {

@@ -8,6 +8,7 @@ import dev.seedgenlod.lod.LodSkyLightSolver;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.worldgen.context.ZeroLockPrng;
 import dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer;
+import dev.seedgenlod.worldgen.terrain.LodTerrainProvider;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
@@ -21,6 +22,19 @@ import java.util.List;
  * SurfaceRules on LOD1..2, macro rivers/structures/caves, and multi-ring forest canopies.
  */
 final class CoarseLodColumnGenerator {
+    private static final int GRID_PAD_SIZE = 18;
+    private static final int GRID_PAD_VOL = GRID_PAD_SIZE * GRID_PAD_SIZE;
+
+    private static final class CoarseGridScratch {
+        final int[] heights = new int[GRID_PAD_VOL];
+        final int[] waterTops = new int[GRID_PAD_VOL];
+        final int[] topIds = new int[GRID_PAD_VOL];
+        final int[] subIds = new int[GRID_PAD_VOL];
+        final int[] biomeIds = new int[GRID_PAD_VOL];
+    }
+
+    private static final ThreadLocal<CoarseGridScratch> GRID_SCRATCH = ThreadLocal.withInitial(CoarseGridScratch::new);
+
     private final AutonomousWorldGenEngine engine;
     private final MacroSurfaceClassifier surfaceClassifier;
     private final CoarseCaveCarver caveCarver;
@@ -79,37 +93,87 @@ final class CoarseLodColumnGenerator {
 
         boolean useExactChunkCache = (lodLevel <= 1);
         boolean[] snowColumn = new boolean[256];
+        LodTerrainProvider terrainProvider = terrain.getTerrainProvider();
+        int[] providerGridH = null;
+        int[] providerTopIds = null;
+        int[] providerSubIds = null;
 
-        for (int lz = 0; lz < 16; lz++) {
-            int wz = originWz + lz * scaleXZ + sampleOffset;
-            for (int lx = 0; lx < 16; lx++) {
-                int wx = originWx + lx * scaleXZ + sampleOffset;
-                int idx = (lz << 4) | lx;
-                int sy = useExactChunkCache
-                        ? terrain.sampleSurfaceY(wx, wz)
-                        : terrain.sampleFastCoarseSurfaceY(wx, wz);
-                int bId = terrain.sampleBiomeId(wx, sy, wz);
-                surfaceYs[idx] = sy;
-                biomeIds[idx] = bId;
+        if (terrainProvider != null) {
+            CoarseGridScratch gs = GRID_SCRATCH.get();
+            Arrays.fill(gs.waterTops, Integer.MIN_VALUE);
+            terrainProvider.sampleGridWithWater(
+                    originWx + sampleOffset - scaleXZ,
+                    originWz + sampleOffset - scaleXZ,
+                    GRID_PAD_SIZE,
+                    scaleXZ,
+                    gs.heights,
+                    gs.waterTops,
+                    gs.topIds,
+                    gs.subIds,
+                    gs.biomeIds
+            );
+            providerGridH = gs.heights;
+            providerTopIds = new int[256];
+            providerSubIds = new int[256];
+            for (int lz = 0; lz < 16; lz++) {
+                int gRow = (lz + 1) * GRID_PAD_SIZE;
+                for (int lx = 0; lx < 16; lx++) {
+                    int gIdx = gRow + (lx + 1);
+                    int idx = (lz << 4) | lx;
+                    int sy = gs.heights[gIdx];
+                    surfaceYs[idx] = sy;
+                    biomeIds[idx] = gs.biomeIds[gIdx];
+                    providerTopIds[idx] = gs.topIds[gIdx];
+                    providerSubIds[idx] = gs.subIds[gIdx];
 
-                int waterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
-                if (waterTopY > sy) {
-                    int waterVY = (scaleY == 1) ? waterTopY : Math.floorDiv(waterTopY, scaleY);
-                    hasWaterColumn[idx] = true;
-                    colWaterTopBlockY[idx] = waterTopY;
-                    colWaterTopVY[idx] = waterVY;
-                    if (waterVY > maxWaterVY) {
-                        maxWaterVY = waterVY;
+                    int waterTopY = gs.waterTops[gIdx];
+                    if (waterTopY > sy) {
+                        int waterVY = (scaleY == 1) ? waterTopY : Math.floorDiv(waterTopY, scaleY);
+                        hasWaterColumn[idx] = true;
+                        colWaterTopBlockY[idx] = waterTopY;
+                        colWaterTopVY[idx] = waterVY;
+                        if (waterVY > maxWaterVY) {
+                            maxWaterVY = waterVY;
+                        }
                     }
-                }
 
-                int topY = quantizeSurfaceVoxelY(sy, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], false);
-                if (topY < minVoxelY) minVoxelY = topY;
-                if (topY > maxVoxelY) maxVoxelY = topY;
+                    int topY = quantizeSurfaceVoxelY(sy, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], false);
+                    if (topY < minVoxelY) minVoxelY = topY;
+                    if (topY > maxVoxelY) maxVoxelY = topY;
+                }
+            }
+        } else {
+            for (int lz = 0; lz < 16; lz++) {
+                int wz = originWz + lz * scaleXZ + sampleOffset;
+                for (int lx = 0; lx < 16; lx++) {
+                    int wx = originWx + lx * scaleXZ + sampleOffset;
+                    int idx = (lz << 4) | lx;
+                    int sy = useExactChunkCache
+                            ? terrain.sampleSurfaceY(wx, wz)
+                            : terrain.sampleFastCoarseSurfaceY(wx, wz);
+                    int bId = terrain.sampleBiomeId(wx, sy, wz);
+                    surfaceYs[idx] = sy;
+                    biomeIds[idx] = bId;
+
+                    int waterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+                    if (waterTopY > sy) {
+                        int waterVY = (scaleY == 1) ? waterTopY : Math.floorDiv(waterTopY, scaleY);
+                        hasWaterColumn[idx] = true;
+                        colWaterTopBlockY[idx] = waterTopY;
+                        colWaterTopVY[idx] = waterVY;
+                        if (waterVY > maxWaterVY) {
+                            maxWaterVY = waterVY;
+                        }
+                    }
+
+                    int topY = quantizeSurfaceVoxelY(sy, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], false);
+                    if (topY < minVoxelY) minVoxelY = topY;
+                    if (topY > maxVoxelY) maxVoxelY = topY;
+                }
             }
         }
 
-        boolean evalSurfaceRules = (lodLevel <= 1 || terrain.getTerrainProvider() != null) && terrain.hasSurfaceRules();
+        boolean evalSurfaceRules = (providerGridH == null) && (lodLevel <= 1) && terrain.hasSurfaceRules();
         Long2ObjectOpenHashMap<NoiseGraphCompiler.SurfaceRuleSession> chunkSurfaceSessions =
                 evalSurfaceRules ? new Long2ObjectOpenHashMap<>(16) : null;
 
@@ -121,22 +185,39 @@ final class CoarseLodColumnGenerator {
                 int wx = originWx + lx * scaleXZ + sampleOffset;
                 int idx = (lz << 4) | lx;
                 int h = surfaceYs[idx];
-                int hL = lx > 0 ? surfaceYs[idx - 1]
-                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz));
-                int hR = lx < 15 ? surfaceYs[idx + 1]
-                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz));
-                int hU = lz > 0 ? surfaceYs[idx - 16]
-                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx, wz - scaleXZ));
-                int hD = lz < 15 ? surfaceYs[idx + 16]
-                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx, wz + scaleXZ));
-                int hLU = (lx > 0 && lz > 0) ? surfaceYs[idx - 17]
-                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz - scaleXZ));
-                int hRU = (lx < 15 && lz > 0) ? surfaceYs[idx - 15]
-                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz - scaleXZ));
-                int hLD = (lx > 0 && lz < 15) ? surfaceYs[idx + 15]
-                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz + scaleXZ));
-                int hRD = (lx < 15 && lz < 15) ? surfaceYs[idx + 17]
-                        : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz + scaleXZ));
+                int hL, hR, hU, hD, hLU, hRU, hLD, hRD;
+                if (providerGridH != null) {
+                    int gx = lx + 1;
+                    int gz = lz + 1;
+                    int r0 = gz * GRID_PAD_SIZE;
+                    int rU = (gz - 1) * GRID_PAD_SIZE;
+                    int rD = (gz + 1) * GRID_PAD_SIZE;
+                    hL = providerGridH[r0 + (gx - 1)];
+                    hR = providerGridH[r0 + (gx + 1)];
+                    hU = providerGridH[rU + gx];
+                    hD = providerGridH[rD + gx];
+                    hLU = providerGridH[rU + (gx - 1)];
+                    hRU = providerGridH[rU + (gx + 1)];
+                    hLD = providerGridH[rD + (gx - 1)];
+                    hRD = providerGridH[rD + (gx + 1)];
+                } else {
+                    hL = lx > 0 ? surfaceYs[idx - 1]
+                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz));
+                    hR = lx < 15 ? surfaceYs[idx + 1]
+                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz));
+                    hU = lz > 0 ? surfaceYs[idx - 16]
+                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx, wz - scaleXZ));
+                    hD = lz < 15 ? surfaceYs[idx + 16]
+                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx, wz + scaleXZ));
+                    hLU = (lx > 0 && lz > 0) ? surfaceYs[idx - 17]
+                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz - scaleXZ));
+                    hRU = (lx < 15 && lz > 0) ? surfaceYs[idx - 15]
+                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz - scaleXZ));
+                    hLD = (lx > 0 && lz < 15) ? surfaceYs[idx + 15]
+                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz + scaleXZ));
+                    hRD = (lx < 15 && lz < 15) ? surfaceYs[idx + 17]
+                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz + scaleXZ));
+                }
                 int rawSlope = Math.max(Math.max(Math.abs(h - hL), Math.abs(h - hR)),
                         Math.max(Math.abs(h - hU), Math.abs(h - hD)));
                 float slopePerBlock = rawSlope / (float) scaleXZ;
@@ -171,7 +252,19 @@ final class CoarseLodColumnGenerator {
                     }
                 }
 
-                if (chunkSurfaceSessions != null) {
+                if (providerTopIds != null) {
+                    int ruleTop = providerTopIds[idx];
+                    int ruleSub = providerSubIds[idx];
+                    int chosenCliff = terrain.getDefaultBlockId();
+                    if (slopePerBlock >= 1.25f && h >= seaLevel && !terrain.shouldSnowAt(wx, h + 1, wz)) {
+                        topBlockIds[idx] = chosenCliff;
+                        subBlockIds[idx] = chosenCliff;
+                    } else {
+                        topBlockIds[idx] = ruleTop >= 0 ? ruleTop : fallbackTop;
+                        subBlockIds[idx] = ruleSub >= 0 ? ruleSub : fallbackSub;
+                    }
+                    cliffBlockIds[idx] = chosenCliff;
+                } else if (chunkSurfaceSessions != null) {
                     int cx = wx >> 4;
                     int cz = wz >> 4;
                     long ck = ChunkPos.asLong(cx, cz);

@@ -251,7 +251,7 @@ public final class SeedgenManager {
         int vanillaRenderDist = mc.options != null ? Math.max(2, mc.options.getEffectiveRenderDistance()) : 12;
         boolean pausedForRailways = RailwayCompat.isPlanningBusy();
         this.waitingForExternalWorldgen = pausedForRailways;
-        int maxInFlight = desiredThreads * 3;
+        int maxInFlight = desiredThreads * 2;
         int availableSlots = pausedForRailways ? 0 : (maxInFlight - inFlight.get());
         if (availableSlots > 0) {
             boolean allowBackgroundUpgrades = !undergroundMode
