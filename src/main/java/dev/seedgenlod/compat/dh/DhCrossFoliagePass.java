@@ -1,0 +1,427 @@
+package dev.seedgenlod.compat.dh;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexSorting;
+import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.lod.VanillaChunkCoverage;
+import dev.seedgenlod.render.common.FrustumHiZStage;
+import dev.seedgenlod.render.common.GlTextureUtils;
+import dev.seedgenlod.render.common.LodGpuArena;
+import dev.seedgenlod.render.common.LodShaderProgram;
+import dev.seedgenlod.render.shadow.ShadowResources;
+import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.ShaderInstance;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL13C;
+import org.lwjgl.opengl.GL15C;
+import org.lwjgl.opengl.GL20C;
+import org.lwjgl.opengl.GL30C;
+import org.lwjgl.opengl.GL31C;
+import org.lwjgl.opengl.GL32C;
+import org.lwjgl.opengl.GL40C;
+import org.lwjgl.opengl.GL42C;
+import org.lwjgl.opengl.GL43C;
+import org.lwjgl.system.MemoryUtil;
+
+import javax.annotation.Nullable;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+/**
+ * Renders LOD0 cross-quad foliage (grass, tall grass, ferns, flowers) via Iris's active
+ * {@code TERRAIN_CUTOUT} shader during DH-compat mode, occluding cleanly against both vanilla
+ * and DH terrain depth while preserving clean vanilla depth in {@code depthtex0}.
+ */
+final class DhCrossFoliagePass {
+    private static final int TERRAIN_STRIDE_BYTES = IrisCompat.EXPECTED_TERRAIN_VERTEX_STRIDE; // 52 bytes
+    private static final int INITIAL_CROSS_QUADS = 131_072;
+    private static final int MAX_CROSS_QUADS_LIMIT = 524_288;
+    private static final int DRAW_BUFFER_BYTES = 36; // uint count, 3*uint pad, 5*uint DrawElementsIndirectCommand
+    private static final long DRAW_CMD_OFFSET = 16L;
+
+    private LodShaderProgram expandCrossShader;
+    private LodShaderProgram depthMergeShader;
+
+    private int crossVbo = 0;
+    private int crossDrawSsbo = 0;
+    private int crossVao = 0;
+    private int crossQuadCapacity = INITIAL_CROSS_QUADS;
+    private int sharedEboId = 0;
+    private VertexFormat builtTerrainFormat = null;
+
+    private final int[] readbackBuffers = new int[2];
+    private final long[] readbackFences = new long[2];
+    private int readbackSlot = 0;
+    private ByteBuffer readbackScratch;
+    private ByteBuffer zeroDrawBuffer;
+
+    private int emptyFsVao = 0;
+    private int depthUpdateFbo = 0;
+    private int attachedDepthTex = 0;
+    private int savedVanillaDepthTex = 0;
+    private int combinedMaskDepthTex = 0;
+    private int postCrossDepthTex = 0;
+    private int depthWidth = 0;
+    private int depthHeight = 0;
+    private int depthFormat = 0;
+
+    void init(int sharedEbo) {
+        expandCrossShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_cross.comp");
+        depthMergeShader = LodShaderProgram.createGraphics(
+                "/assets/seedgenlod/shaders/common/fullscreen.vert",
+                "/assets/seedgenlod/shaders/dh/dh_cross_depth_merge.frag");
+
+        zeroDrawBuffer = MemoryUtil.memCalloc(DRAW_BUFFER_BYTES);
+        readbackScratch = MemoryUtil.memAlloc(4).order(ByteOrder.nativeOrder());
+        crossQuadCapacity = INITIAL_CROSS_QUADS;
+        sharedEboId = sharedEbo;
+
+        crossVbo = GL15C.glGenBuffers();
+        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, crossVbo);
+        GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, (long) crossQuadCapacity * 4L * TERRAIN_STRIDE_BYTES, GL15C.GL_DYNAMIC_DRAW);
+        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+
+        crossDrawSsbo = GL15C.glGenBuffers();
+        GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, crossDrawSsbo);
+        GL15C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, DRAW_BUFFER_BYTES, GL15C.GL_DYNAMIC_DRAW);
+        GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, 0);
+
+        for (int i = 0; i < 2; i++) {
+            readbackBuffers[i] = GL15C.glGenBuffers();
+            GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, readbackBuffers[i]);
+            GL15C.glBufferData(GL31C.GL_COPY_WRITE_BUFFER, 4L, GL15C.GL_STREAM_READ);
+        }
+        GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0);
+        emptyFsVao = GL30C.glGenVertexArrays();
+    }
+
+    void expand(
+            LodGpuArena arena,
+            int sharedEbo,
+            Vec3 camPos,
+            float maxCrossDist,
+            @Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @Nullable VanillaChunkCoverage vanillaCoverage
+    ) {
+        if (expandCrossShader == null || crossDrawSsbo == 0) {
+            return;
+        }
+        pollCapacityFeedback(sharedEbo);
+        if (!syncVao(sharedEbo)) {
+            return;
+        }
+
+        zeroDrawBuffer.clear();
+        GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, crossDrawSsbo);
+        GL15C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, zeroDrawBuffer);
+
+        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 0, arena.getSectionMetaSsbo());
+        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, arena.getIndirectCmdSsbo());
+        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, arena.getDrawCounterSsbo());
+        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, arena.getQuadSsbo());
+        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 4, arena.getSubBoxSsbo());
+        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 5, crossVbo);
+        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 6, crossDrawSsbo);
+
+        expandCrossShader.bind();
+        GL20C.glUniform3f(expandCrossShader.getUniformLocation("u_CameraPos"),
+                (float) camPos.x, (float) camPos.y, (float) camPos.z);
+        GL30C.glUniform1ui(expandCrossShader.getUniformLocation("u_MaxCrossQuads"), crossQuadCapacity);
+        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MaxCrossDist"), maxCrossDist);
+        GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_Finalize"), 0);
+        GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_FoliageEntityId"), IrisCompat.getFoliageBlockEntityId());
+        GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_EmissiveEntityId"), IrisCompat.getEmissiveBlockEntityId());
+        FrustumHiZStage.uploadVanillaChunkMask(expandCrossShader, vanillaCoverage);
+
+        int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandCrossShader, sunShadowClipmap, 1, 2);
+
+        GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getDrawCounterSsbo());
+        GL43C.glDispatchComputeIndirect(4L);
+        GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+
+        ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
+
+        GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_Finalize"), 1);
+        GL43C.glDispatchCompute(1, 1, 1);
+
+        GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, 0);
+        GL42C.glMemoryBarrier(GL43C.GL_COMMAND_BARRIER_BIT
+                | GL43C.GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
+                | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+        LodShaderProgram.unbind();
+        recordAsyncCapacityReadback();
+        arena.bindStorageBuffers();
+    }
+
+    void render(
+            int irisDrawFbo,
+            int irisDepthTex,
+            int dhDepthTex,
+            Matrix4f vanillaProj,
+            Matrix4f modelView,
+            float dhNear,
+            float dhFar,
+            float vanFar,
+            int width,
+            int height
+    ) {
+        ShaderInstance cutoutShader = IrisCompat.getTerrainCutoutShader();
+        if (cutoutShader == null || crossVao == 0 || irisDrawFbo <= 0 || irisDepthTex <= 0 || dhDepthTex <= 0) {
+            return;
+        }
+        int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
+        if (dims[0] != width || dims[1] != height || dims[2] <= 0 || !ensureDepthTargets(width, height, dims[2])) {
+            return;
+        }
+
+        GL43C.glCopyImageSubData(
+                irisDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
+                savedVanillaDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
+                width, height, 1
+        );
+
+        runDepthMergePass(0, irisDepthTex, savedVanillaDepthTex, dhDepthTex, 0, 0, dhNear, dhFar, 0.05f, vanFar, width, height);
+
+        GL43C.glCopyImageSubData(
+                irisDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
+                combinedMaskDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
+                width, height, 1
+        );
+
+        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, irisDrawFbo);
+        GL11C.glViewport(0, 0, width, height);
+
+        Minecraft mc = Minecraft.getInstance();
+        int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+        RenderSystem.bindTexture(atlasTexId);
+        RenderSystem.setShaderTexture(0, atlasTexId);
+        mc.gameRenderer.lightTexture().turnOnLightLayer();
+
+        RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
+        cutoutShader.setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, vanillaProj, mc.getWindow());
+        cutoutShader.apply();
+        if (cutoutShader.CHUNK_OFFSET != null) {
+            cutoutShader.CHUNK_OFFSET.set(0.0f, 0.0f, 0.0f);
+            cutoutShader.CHUNK_OFFSET.upload();
+        }
+
+        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
+        GL11C.glEnable(GL11C.GL_DEPTH_TEST);
+        GL11C.glDepthFunc(GL11C.GL_LEQUAL);
+        GL11C.glDepthMask(true);
+        GL11C.glEnable(GL11C.GL_CULL_FACE);
+        GL11C.glCullFace(GL11C.GL_BACK);
+
+        GL30C.glBindVertexArray(crossVao);
+        GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, crossDrawSsbo);
+        GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, DRAW_CMD_OFFSET);
+        GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
+        GL30C.glBindVertexArray(0);
+        cutoutShader.clear();
+        RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
+
+        GL43C.glCopyImageSubData(
+                irisDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
+                postCrossDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
+                width, height, 1
+        );
+
+        runDepthMergePass(1, irisDepthTex, savedVanillaDepthTex, 0, combinedMaskDepthTex, postCrossDepthTex,
+                dhNear, dhFar, 0.05f, vanFar, width, height);
+    }
+
+    private void runDepthMergePass(
+            int mode,
+            int targetIrisDepthTex,
+            int vanillaTex,
+            int dhDepthTex,
+            int combinedTex,
+            int postCrossTex,
+            float dhNear,
+            float dhFar,
+            float vanNear,
+            float vanFar,
+            int width,
+            int height
+    ) {
+        if (depthUpdateFbo == 0) {
+            depthUpdateFbo = GL30C.glGenFramebuffers();
+            attachedDepthTex = 0;
+        }
+        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, depthUpdateFbo);
+        if (attachedDepthTex != targetIrisDepthTex) {
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, targetIrisDepthTex, 0);
+            GL11C.glDrawBuffer(GL11C.GL_NONE);
+            GL11C.glReadBuffer(GL11C.GL_NONE);
+            attachedDepthTex = targetIrisDepthTex;
+        }
+        if (GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) != GL30C.GL_FRAMEBUFFER_COMPLETE) {
+            return;
+        }
+
+        GL11C.glViewport(0, 0, width, height);
+        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
+        GL11C.glColorMask(false, false, false, false);
+        GL11C.glDisable(GL11C.GL_BLEND);
+        GL11C.glDisable(GL11C.GL_CULL_FACE);
+        GL11C.glEnable(GL11C.GL_DEPTH_TEST);
+        GL11C.glDepthFunc(GL11C.GL_ALWAYS);
+        GL11C.glDepthMask(true);
+
+        depthMergeShader.bind();
+        GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_Mode"), mode);
+        GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_DhNear"), dhNear);
+        GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_DhFar"), dhFar);
+        GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_VanNear"), vanNear);
+        GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_VanFar"), vanFar);
+
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, vanillaTex);
+        GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_VanillaDepth"), 0);
+
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, dhDepthTex);
+        GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_DhDepth"), 1);
+
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, combinedTex);
+        GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_CombinedMaskDepth"), 2);
+
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, postCrossTex);
+        GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_PostCrossDepth"), 3);
+
+        GL30C.glBindVertexArray(emptyFsVao);
+        GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
+        GL30C.glBindVertexArray(0);
+        LodShaderProgram.unbind();
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+        GL11C.glColorMask(true, true, true, true);
+    }
+
+    private boolean syncVao(int sharedEbo) {
+        VertexFormat terrainFormat = IrisCompat.getTerrainVertexFormat();
+        if (terrainFormat == null || terrainFormat.getVertexSize() != TERRAIN_STRIDE_BYTES) {
+            return false;
+        }
+        if (crossVao != 0 && terrainFormat == builtTerrainFormat && sharedEbo == sharedEboId) {
+            return true;
+        }
+        if (crossVao != 0) {
+            GL30C.glDeleteVertexArrays(crossVao);
+        }
+        int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
+        int vao = GL30C.glGenVertexArrays();
+        GL30C.glBindVertexArray(vao);
+        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, crossVbo);
+        terrainFormat.setupBufferState();
+        GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, sharedEbo);
+        GL30C.glBindVertexArray(prevVao);
+        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+        crossVao = vao;
+        builtTerrainFormat = terrainFormat;
+        sharedEboId = sharedEbo;
+        return true;
+    }
+
+    private void pollCapacityFeedback(int sharedEbo) {
+        long maxNeeded = 0L;
+        for (int i = 0; i < 2; i++) {
+            long fence = readbackFences[i];
+            if (fence == 0L) {
+                continue;
+            }
+            int status = GL32C.glClientWaitSync(fence, 0, 0L);
+            if (status == GL32C.GL_ALREADY_SIGNALED || status == GL32C.GL_CONDITION_SATISFIED) {
+                GL32C.glDeleteSync(fence);
+                readbackFences[i] = 0L;
+                if (readbackScratch != null && readbackBuffers[i] != 0) {
+                    GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, readbackBuffers[i]);
+                    readbackScratch.clear();
+                    GL15C.glGetBufferSubData(GL31C.GL_COPY_READ_BUFFER, 0L, readbackScratch);
+                    GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
+                    maxNeeded = Math.max(maxNeeded, Integer.toUnsignedLong(readbackScratch.getInt(0)));
+                }
+            }
+        }
+        if (maxNeeded > crossQuadCapacity && crossQuadCapacity < MAX_CROSS_QUADS_LIMIT) {
+            int nextCap = Math.min(MAX_CROSS_QUADS_LIMIT, Math.max(crossQuadCapacity * 2, (int) (maxNeeded + 8192L)));
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, crossVbo);
+            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, (long) nextCap * 4L * TERRAIN_STRIDE_BYTES, GL15C.GL_DYNAMIC_DRAW);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+            crossQuadCapacity = nextCap;
+            if (crossVao != 0) {
+                GL30C.glDeleteVertexArrays(crossVao);
+                crossVao = 0;
+            }
+            SeedgenLodMod.LOGGER.info("Expanded DH cross-foliage buffer to {} quads", crossQuadCapacity);
+        }
+        sharedEboId = sharedEbo;
+    }
+
+    private void recordAsyncCapacityReadback() {
+        int slot = readbackSlot;
+        readbackSlot = 1 - slot;
+        if (readbackFences[slot] != 0L) {
+            return;
+        }
+        GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, crossDrawSsbo);
+        GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, readbackBuffers[slot]);
+        GL31C.glCopyBufferSubData(GL31C.GL_COPY_READ_BUFFER, GL31C.GL_COPY_WRITE_BUFFER, 0L, 0L, 4L);
+        GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
+        GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0);
+        readbackFences[slot] = GL32C.glFenceSync(GL32C.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    }
+
+    private boolean ensureDepthTargets(int w, int h, int fmt) {
+        if (savedVanillaDepthTex != 0 && w == depthWidth && h == depthHeight && fmt == depthFormat) {
+            return true;
+        }
+        releaseDepthTargets();
+        savedVanillaDepthTex = GlTextureUtils.createMatchingDepthTexture(w, h, fmt);
+        combinedMaskDepthTex = GlTextureUtils.createMatchingDepthTexture(w, h, fmt);
+        postCrossDepthTex = GlTextureUtils.createMatchingDepthTexture(w, h, fmt);
+        depthWidth = w;
+        depthHeight = h;
+        depthFormat = fmt;
+        return savedVanillaDepthTex != 0 && combinedMaskDepthTex != 0 && postCrossDepthTex != 0;
+    }
+
+    private void releaseDepthTargets() {
+        if (savedVanillaDepthTex != 0) { GL11C.glDeleteTextures(savedVanillaDepthTex); savedVanillaDepthTex = 0; }
+        if (combinedMaskDepthTex != 0) { GL11C.glDeleteTextures(combinedMaskDepthTex); combinedMaskDepthTex = 0; }
+        if (postCrossDepthTex != 0) { GL11C.glDeleteTextures(postCrossDepthTex); postCrossDepthTex = 0; }
+        if (depthUpdateFbo != 0) { GL30C.glDeleteFramebuffers(depthUpdateFbo); depthUpdateFbo = 0; }
+        attachedDepthTex = 0;
+        depthWidth = 0;
+        depthHeight = 0;
+        depthFormat = 0;
+    }
+
+    void destroy() {
+        releaseDepthTargets();
+        for (int i = 0; i < 2; i++) {
+            if (readbackFences[i] != 0L) { GL32C.glDeleteSync(readbackFences[i]); readbackFences[i] = 0L; }
+            if (readbackBuffers[i] != 0) { GL15C.glDeleteBuffers(readbackBuffers[i]); readbackBuffers[i] = 0; }
+        }
+        if (zeroDrawBuffer != null) { MemoryUtil.memFree(zeroDrawBuffer); zeroDrawBuffer = null; }
+        if (readbackScratch != null) { MemoryUtil.memFree(readbackScratch); readbackScratch = null; }
+        if (expandCrossShader != null) { expandCrossShader.destroy(); expandCrossShader = null; }
+        if (depthMergeShader != null) { depthMergeShader.destroy(); depthMergeShader = null; }
+        if (crossVao != 0) { GL30C.glDeleteVertexArrays(crossVao); crossVao = 0; }
+        if (crossVbo != 0) { GL15C.glDeleteBuffers(crossVbo); crossVbo = 0; }
+        if (crossDrawSsbo != 0) { GL15C.glDeleteBuffers(crossDrawSsbo); crossDrawSsbo = 0; }
+        if (emptyFsVao != 0) { GL30C.glDeleteVertexArrays(emptyFsVao); emptyFsVao = 0; }
+        builtTerrainFormat = null;
+        sharedEboId = 0;
+    }
+}

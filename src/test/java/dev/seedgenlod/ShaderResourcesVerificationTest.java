@@ -204,6 +204,20 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, dhModel.contains("(sh.r - 0.24) / 0.76"));
         }
 
+        try (var dhCrossIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_cross.comp");
+             var dhCrossDepthIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/dh_cross_depth_merge.frag")) {
+            assertNotNull(dhCrossIn);
+            assertNotNull(dhCrossDepthIn);
+            String dhCross = new String(dhCrossIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dhCrossDepth = new String(dhCrossDepthIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, dhCross.contains("0x0101"));
+            assertEquals(true, dhCross.contains("face < 6u"));
+            assertEquals(true, dhCross.contains("u_FoliageEntityId"));
+            assertEquals(true, dhCross.contains("sampleSunVisibility"));
+            assertEquals(true, dhCrossDepth.contains("u_CombinedMaskDepth"));
+            assertEquals(true, dhCrossDepth.contains("u_PostCrossDepth"));
+        }
+
         assertEquals(false, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.isDhModLoaded());
         assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getRenderDistanceChunks() >= 8);
         assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getFarPlane() > dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getNearPlane());

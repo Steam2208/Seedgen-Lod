@@ -399,7 +399,7 @@ final class DetailLodChunkGenerator {
                         customStructureMgr = structurePlacer.bindAndCreateStructureManager(ctx.getGenLevel().getCenterChunk());
                     }
                 }
-                treePlacer.placeVisualFeaturesOn(ctx, cx, cz, allowDeepCaves, customStructureMgr);
+                treePlacer.placeVisualFeaturesOn(ctx, cx, cz, true, allowDeepCaves, customStructureMgr);
                 if (streamsRunner != null) {
                     streamsRunner.runPostDecorationSteps(
                             ctx.getGenLevel(), cx, cz, surfaceYs, ctx.getRandom(), ctx.getDecorationSeed()
@@ -421,7 +421,7 @@ final class DetailLodChunkGenerator {
         }
         if (maxSecY != Integer.MIN_VALUE) {
             ExactSeedTreePlacer groundTreePlacer = engine.getExactTreePlacer();
-            boolean skipSyntheticGroundFlora = (groundTreePlacer != null && groundTreePlacer.hasCustomBiomeDecorator());
+            boolean skipSyntheticGroundFlora = (groundTreePlacer != null);
             for (int lz = 0; lz < 16; lz++) {
                 int wz = baseWz + lz;
                 for (int lx = 0; lx < 16; lx++) {

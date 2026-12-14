@@ -57,6 +57,10 @@ final class IrisTextureAccess {
         return IrisBridge.getBlockEntityId(() -> Blocks.GLOWSTONE);
     }
 
+    static int getFoliageBlockEntityId() {
+        return IrisBridge.getBlockEntityId(() -> Blocks.SHORT_GRASS);
+    }
+
     static int getIrisDepthTextureId() {
         return IrisBridge.getDepthTextureId();
     }

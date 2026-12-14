@@ -776,9 +776,10 @@ public final class SeedgenManager {
                 AutonomousWorldGenEngine.DetailPassMode passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
                 AutonomousWorldGenEngine.GeneratedLodColumn col;
                 if (lodLevel == 0) {
+                    int nearDetailRadius = Math.max(vanillaRenderDist + 10, 24);
                     if (undergroundMode) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES;
-                    } else if (isDetailUpgradePass || Config.FAST_SURFACE_MODE.get()) {
+                    } else if (isDetailUpgradePass || Config.FAST_SURFACE_MODE.get() || distChunks <= nearDetailRadius) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_FEATURES;
                     } else {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;

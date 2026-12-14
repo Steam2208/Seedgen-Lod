@@ -1,5 +1,6 @@
 package dev.seedgenlod.compat.dh;
 
+import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.lod.VanillaChunkCoverage;
@@ -41,6 +42,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
 
     private LodShaderProgram expandDhTerrainShader;
     private LodShaderProgram expandDhModelShader;
+    private DhCrossFoliagePass crossFoliagePass;
 
     private int dhVaoOpaque = 0;
     private int dhVaoWater = 0;
@@ -138,9 +140,16 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         dhHeight = h;
 
         GlStateSnapshot saved = GlStateSnapshot.capture();
+        boolean renderCross = crossFoliagePass != null
+                && (!Config.SPEC.isLoaded() || Config.RENDER_SMALL_PLANTS.get());
+        float maxCrossDist = Math.min(vanillaFar * 0.95f, Math.max(360.0f, lodHorizon));
         try {
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
             expandDhQuads(arena, expandedArena, sunShadowClipmap, vanillaCoverage);
+            if (renderCross) {
+                crossFoliagePass.expand(
+                        arena, expandedArena.getSharedEbo(), camPos, maxCrossDist, sunShadowClipmap, vanillaCoverage);
+            }
             if (profiler != null) profiler.endPass();
 
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.OPAQUE);
@@ -148,6 +157,15 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                     modelView, camPos, dhOriginX, dhOriginY, dhOriginZ,
                     dhVaoOpaque, expandedArena.getDrawSsbo(), ExpandedQuadArena.OPAQUE_CMD_OFFSET, w, h, irisDepthTex
             );
+            if (rendered && renderCross && irisDepthTex > 0 && saved.drawFbo() > 0) {
+                int dhDepthTex = SeedgenDhCompatBridge.getDepthTexId();
+                if (dhDepthTex > 0) {
+                    crossFoliagePass.render(
+                            saved.drawFbo(), irisDepthTex, dhDepthTex, vanillaProj, modelView,
+                            SeedgenDhCompatBridge.getNearPlane(), SeedgenDhCompatBridge.getFarPlane(),
+                            vanillaFar, w, h);
+                }
+            }
             if (profiler != null) profiler.endPass();
             // Do NOT feed vanilla-projected irisDepthTex (0.05..vanillaFar) into Hi-Z when
             // rendering via DH: cull.comp tests bounds projected with dhProjection (near..far).
@@ -342,6 +360,14 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         try {
             expandDhTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
             expandDhModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_model.comp");
+            try {
+                DhCrossFoliagePass crossPass = new DhCrossFoliagePass();
+                crossPass.init(expandedArena.getSharedEbo());
+                crossFoliagePass = crossPass;
+            } catch (Throwable crossErr) {
+                SeedgenLodMod.LOGGER.warn("Disabling DH LOD0 cross-foliage pass cleanly", crossErr);
+                crossFoliagePass = null;
+            }
             syncVaos(expandedArena);
             return true;
         } catch (Throwable t) {
@@ -391,6 +417,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     }
 
     public void destroy() {
+        if (crossFoliagePass != null) { crossFoliagePass.destroy(); crossFoliagePass = null; }
         if (expandDhTerrainShader != null) { expandDhTerrainShader.destroy(); expandDhTerrainShader = null; }
         if (expandDhModelShader != null) { expandDhModelShader.destroy(); expandDhModelShader = null; }
         if (dhVaoOpaque != 0) { GL30C.glDeleteVertexArrays(dhVaoOpaque); dhVaoOpaque = 0; }

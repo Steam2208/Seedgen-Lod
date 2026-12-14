@@ -85,6 +85,10 @@ public final class IrisCompat implements ModCompat {
         return IrisTextureAccess.getEmissiveBlockEntityId();
     }
 
+    public static int getFoliageBlockEntityId() {
+        return IrisTextureAccess.getFoliageBlockEntityId();
+    }
+
     public static int getIrisDepthTextureId() {
         return IrisTextureAccess.getIrisDepthTextureId();
     }

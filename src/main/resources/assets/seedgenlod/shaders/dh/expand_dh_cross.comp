@@ -1,0 +1,277 @@
+#version 430 core
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct SectionMeta {
+    ivec4 originAndScale;
+    uvec4 drawInfo;
+    uvec4 modelDrawInfo;
+};
+
+struct DrawArraysIndirectCommand {
+    uint count;
+    uint instanceCount;
+    uint first;
+    uint baseInstance;
+};
+
+struct DrawElementsIndirectCommand {
+    uint count;
+    uint instanceCount;
+    uint firstIndex;
+    int  baseVertex;
+    uint baseInstance;
+};
+
+layout(std430, binding = 0) readonly buffer SectionMetaBuffer {
+    SectionMeta sections[];
+};
+
+layout(std430, binding = 1) readonly buffer IndirectCommandBuffer {
+    DrawArraysIndirectCommand commands[];
+};
+
+layout(std430, binding = 2) readonly buffer DrawCounterBuffer {
+    uint drawCount;
+    uint dispatchX;
+    uint dispatchY;
+    uint dispatchZ;
+};
+
+layout(std430, binding = 3) readonly buffer QuadBuffer {
+    uvec4 quads[];
+};
+
+layout(std430, binding = 4) readonly buffer SubBoxBuffer {
+    uint subBoxes[];
+};
+
+layout(std430, binding = 5) writeonly buffer CrossVertexBuffer {
+    uint crossVerts[];
+};
+
+layout(std430, binding = 6) buffer CrossDrawBuffer {
+    uint crossQuads;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    DrawElementsIndirectCommand crossCmd;
+};
+
+uniform vec3 u_CameraPos;
+uniform uint u_MaxCrossQuads;
+uniform float u_MaxCrossDist;
+uniform int u_Finalize;
+uniform int u_FoliageEntityId;
+uniform int u_EmissiveEntityId;
+uniform int u_SunShadowEnabled;
+uniform sampler2D u_SunShadowNear;
+uniform sampler2D u_SunShadowFar;
+uniform vec2 u_ShadowNearOrigin;
+uniform vec2 u_ShadowFarOrigin;
+uniform float u_ShadowNearSpan;
+uniform float u_ShadowFarSpan;
+uniform int u_VanillaMaskEnabled;
+uniform ivec2 u_VanillaMaskOrigin;
+uniform uint u_VanillaChunkMask[128];
+
+const int NEG_MAP[4] = int[4](0, 3, 2, 1);
+
+bool isVanillaChunkCovered(int cx, int cz) {
+    int dx = cx - u_VanillaMaskOrigin.x;
+    int dz = cz - u_VanillaMaskOrigin.y;
+    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
+        return false;
+    }
+    uint bitIdx = uint((dz << 6) | dx);
+    return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
+}
+
+float sampleSunVisibility(vec3 worldPos) {
+    if (u_SunShadowEnabled == 0) {
+        return 1.0;
+    }
+    vec2 sh = vec2(1.0, -2048.0);
+    vec2 nearUv = (worldPos.xz - u_ShadowNearOrigin) / u_ShadowNearSpan;
+    if (nearUv.x >= 0.02 && nearUv.x <= 0.98 && nearUv.y >= 0.02 && nearUv.y <= 0.98) {
+        vec2 sNear = textureLod(u_SunShadowNear, nearUv, 0.0).rg;
+        vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
+        if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
+            float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
+            float blend = smoothstep(0.02, 0.22, edge);
+            vec2 sFar = textureLod(u_SunShadowFar, farUv, 0.0).rg;
+            sh = mix(sFar, sNear, blend);
+        } else {
+            sh = sNear;
+        }
+    } else {
+        vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
+        if (farUv.x >= 0.005 && farUv.x <= 0.995 && farUv.y >= 0.005 && farUv.y <= 0.995) {
+            sh = textureLod(u_SunShadowFar, farUv, 0.0).rg;
+        }
+    }
+    if (sh.g <= -1500.0) {
+        return 1.0;
+    }
+    float inShadowCone = 1.0 - smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y);
+    float rawVis = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
+    return mix(1.0, rawVis, inShadowCone);
+}
+
+uint packSigned4(vec4 v) {
+    ivec4 q = ivec4(round(clamp(v, -1.0, 1.0) * 127.0));
+    uvec4 b = uvec4(q) & 0xFFu;
+    return b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u);
+}
+
+void writeTerrainVertex(
+    uint vertIdx,
+    vec3 relPos,
+    uint packedColor,
+    vec2 uv,
+    uint packedLight,
+    uint packedNormal,
+    uint mcEntity,
+    vec2 midTex,
+    uint packedTangent
+) {
+    uint base = vertIdx * 13u;
+    crossVerts[base + 0u]  = floatBitsToUint(relPos.x);
+    crossVerts[base + 1u]  = floatBitsToUint(relPos.y);
+    crossVerts[base + 2u]  = floatBitsToUint(relPos.z);
+    crossVerts[base + 3u]  = packedColor;
+    crossVerts[base + 4u]  = floatBitsToUint(uv.x);
+    crossVerts[base + 5u]  = floatBitsToUint(uv.y);
+    crossVerts[base + 6u]  = packedLight;
+    crossVerts[base + 7u]  = packedNormal;
+    crossVerts[base + 8u]  = mcEntity;
+    crossVerts[base + 9u]  = floatBitsToUint(midTex.x);
+    crossVerts[base + 10u] = floatBitsToUint(midTex.y);
+    crossVerts[base + 11u] = packedTangent;
+    crossVerts[base + 12u] = 0u;
+}
+
+void main() {
+    if (u_Finalize != 0) {
+        if (gl_GlobalInvocationID.x == 0u) {
+            uint cq = min(crossQuads, u_MaxCrossQuads);
+            crossCmd.count = cq * 6u;
+            crossCmd.instanceCount = 1u;
+            crossCmd.firstIndex = 0u;
+            crossCmd.baseVertex = 0;
+            crossCmd.baseInstance = 0u;
+        }
+        return;
+    }
+
+    uint cmdIdx = gl_WorkGroupID.x;
+    if (cmdIdx >= drawCount) {
+        return;
+    }
+
+    DrawArraysIndirectCommand cmd = commands[cmdIdx];
+    SectionMeta sec = sections[cmd.baseInstance];
+    if ((sec.originAndScale.w & 0xFFFF) != 0x0101) {
+        return;
+    }
+    if (u_VanillaMaskEnabled != 0
+            && isVanillaChunkCovered(sec.originAndScale.x >> 4, sec.originAndScale.z >> 4)) {
+        return;
+    }
+    vec3 secOrigin = vec3(sec.originAndScale.xyz);
+    vec3 nearest = clamp(u_CameraPos, secOrigin, secOrigin + vec3(16.0));
+    if (length(nearest - u_CameraPos) > u_MaxCrossDist + 2.0) {
+        return;
+    }
+
+    uint quadCount = cmd.count / 6u;
+    uint firstQuad = cmd.first / 6u;
+
+    for (uint q = gl_LocalInvocationID.x; q < quadCount; q += 64u) {
+        uint quadIdx = firstQuad + q;
+        uvec4 quad = quads[quadIdx];
+        uint word0 = quad.x;
+        uint face = (word0 >> 20u) & 0x7u;
+        if (face < 6u) {
+            continue;
+        }
+
+        vec2 atlasMin = vec2(float(quad.z & 0xFFFFu), float(quad.z >> 16u)) / 65535.0;
+        vec2 atlasSize = vec2(float(quad.w & 0xFFFFu), float(quad.w >> 16u)) / 65535.0;
+        if (atlasSize.x <= 0.0 || atlasSize.y <= 0.0) {
+            continue;
+        }
+
+        float qx = float(word0 & 0xFu);
+        float qy = float((word0 >> 4u) & 0xFu);
+        float qz = float((word0 >> 8u) & 0xFu);
+        vec3 worldPos = secOrigin + vec3(qx + 0.5, qy + 0.5, qz + 0.5);
+        if (length(worldPos - u_CameraPos) > u_MaxCrossDist) {
+            continue;
+        }
+
+        uint outQuad = atomicAdd(crossQuads, 1u);
+        if (outQuad >= u_MaxCrossQuads) {
+            continue;
+        }
+
+        uint color = quad.y;
+        uint alphaByte = (color >> 24u) & 0xFFu;
+        bool isLava = (alphaByte == 0xFCu);
+        bool isEmissive = isLava || (alphaByte == 0xFDu) || ((alphaByte >= 0xD9u) && (alphaByte <= 0xDCu));
+        bool isLitNeighbor = (alphaByte >= 0xE1u && alphaByte <= 0xEFu);
+        uint blockLight = isEmissive ? 15u : (isLitNeighbor ? (alphaByte & 0xFu) : 0u);
+        uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
+
+        float sunVis = (!isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
+        uint effSkyAtten = (sunVis < 0.995)
+                ? min(14u, skyAtten + uint(round((1.0 - sunVis) * 3.8)))
+                : skyAtten;
+        uint packedLight = ((max(1u, effSkyAtten >= 14u ? 1u : (15u - effSkyAtten)) * 16u) << 16u)
+                         | (blockLight * 16u);
+
+        float shade = isEmissive ? 0.98 : 0.95;
+        if (!isEmissive && blockLight == 0u && skyAtten >= 10u) {
+            shade *= mix(1.0, 0.90, smoothstep(9.0, 14.0, float(skyAtten)));
+        }
+        float r = clamp((float((color >> 16u) & 0xFFu) / 255.0) * shade, 0.0, 1.0);
+        float g = clamp((float((color >> 8u)  & 0xFFu) / 255.0) * shade, 0.0, 1.0);
+        float b = clamp((float(color          & 0xFFu) / 255.0) * shade, 0.0, 1.0);
+        uint packedColor = uint(round(r * 255.0))
+                         | (uint(round(g * 255.0)) << 8u)
+                         | (uint(round(b * 255.0)) << 16u)
+                         | (255u << 24u);
+
+        uint mcEntity = 0xFFFFFFFFu;
+        if (isEmissive && u_EmissiveEntityId >= 0) {
+            mcEntity = (uint(u_EmissiveEntityId) & 0xFFFFu) | 0xFFFF0000u;
+        } else if (u_FoliageEntityId >= 0) {
+            mcEntity = (uint(u_FoliageEntityId) & 0xFFFFu) | 0xFFFF0000u;
+        }
+
+        uint back = (word0 >> 12u) & 1u;
+        vec2 p0;
+        vec2 p1;
+        if (face == 6u) {
+            p0 = (back == 0u) ? vec2(0.1464, 0.1464) : vec2(0.8536, 0.8536);
+            p1 = (back == 0u) ? vec2(0.8536, 0.8536) : vec2(0.1464, 0.1464);
+        } else {
+            p0 = (back == 0u) ? vec2(0.1464, 0.8536) : vec2(0.8536, 0.1464);
+            p1 = (back == 0u) ? vec2(0.8536, 0.1464) : vec2(0.1464, 0.8536);
+        }
+        vec2 midTex = atlasMin + 0.5 * atlasSize;
+        vec3 tanVec = normalize(vec3(p1.x - p0.x, 0.0, p1.y - p0.y));
+        uint packedN = packSigned4(vec4(0.0, 1.0, 0.0, 0.0));
+        uint packedT = packSigned4(vec4(tanVec, 1.0));
+        for (int vtx = 0; vtx < 4; vtx++) {
+            int c = NEG_MAP[vtx];
+            float u = (c == 2 || c == 3) ? 1.0 : 0.0;
+            float v = (c == 1 || c == 2) ? 1.0 : 0.0;
+            vec2 xz = mix(p0, p1, u);
+            vec3 relPos = secOrigin + vec3(qx + xz.x, qy + v, qz + xz.y) - u_CameraPos;
+            vec2 tileUV = clamp(vec2(u, 1.0 - v), vec2(0.002), vec2(0.998));
+            writeTerrainVertex(outQuad * 4u + uint(vtx), relPos, packedColor,
+                    atlasMin + tileUV * atlasSize, packedLight, packedN, mcEntity, midTex, packedT);
+        }
+    }
+}

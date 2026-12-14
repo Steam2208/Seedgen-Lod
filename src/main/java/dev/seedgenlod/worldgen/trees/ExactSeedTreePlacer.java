@@ -265,7 +265,23 @@ public final class ExactSeedTreePlacer {
     ) {
         placeVisualFeaturesOn(
                 ctx.getGenLevel(), cx, cz, ctx.getCenterSurfaceYs(),
-                ctx.getRandom(), ctx.getDecorationSeed(), includeDetailsAndCaves, customStructureManager
+                ctx.getRandom(), ctx.getDecorationSeed(), includeDetailsAndCaves, includeDetailsAndCaves,
+                customStructureManager
+        );
+    }
+
+    public void placeVisualFeaturesOn(
+            VoxelRegionContext ctx,
+            int cx,
+            int cz,
+            boolean includeSurfaceFlora,
+            boolean includeUndergroundCaves,
+            @Nullable StructureManager customStructureManager
+    ) {
+        placeVisualFeaturesOn(
+                ctx.getGenLevel(), cx, cz, ctx.getCenterSurfaceYs(),
+                ctx.getRandom(), ctx.getDecorationSeed(), includeSurfaceFlora, includeUndergroundCaves,
+                customStructureManager
         );
     }
 
@@ -278,7 +294,9 @@ public final class ExactSeedTreePlacer {
             long decorationSeed,
             boolean includeDetailsAndCaves
     ) {
-        placeVisualFeaturesOn(genLevel, cx, cz, centerSurfaceYs, random, decorationSeed, includeDetailsAndCaves, null);
+        placeVisualFeaturesOn(
+                genLevel, cx, cz, centerSurfaceYs, random, decorationSeed,
+                includeDetailsAndCaves, includeDetailsAndCaves, null);
     }
 
     public void placeVisualFeaturesOn(
@@ -288,7 +306,8 @@ public final class ExactSeedTreePlacer {
             int[] centerSurfaceYs,
             WorldgenRandom random,
             long decorationSeed,
-            boolean includeDetailsAndCaves,
+            boolean includeSurfaceFlora,
+            boolean includeUndergroundCaves,
             @Nullable StructureManager customStructureManager
     ) {
         if (hasCustomApplyBiomeDecoration && !customDecoratorFailed) {
@@ -301,13 +320,13 @@ public final class ExactSeedTreePlacer {
                     random, decorationSeed, LOGGED_ERRORS, "LocalMod"
             );
         }
-        if (includeDetailsAndCaves && isUndergroundVisualIndex.length > 0) {
+        if (includeUndergroundCaves && isUndergroundVisualIndex.length > 0) {
             featureSequence.runSelectedFeaturesInStep(
                     UNDERGROUND_DECO_STEP, isUndergroundVisualIndex, genLevel, terrain, cx, cz,
                     random, decorationSeed, LOGGED_ERRORS, "UndergroundDeco"
             );
         }
-        boolean[] vegMask = includeDetailsAndCaves ? isVegVisualIndex : isTreeIndex;
+        boolean[] vegMask = includeSurfaceFlora ? isVegVisualIndex : isTreeIndex;
         if (vegMask.length > 0) {
             featureSequence.runSelectedFeaturesInStep(
                     VEG_STEP, vegMask, genLevel, terrain, cx, cz,
