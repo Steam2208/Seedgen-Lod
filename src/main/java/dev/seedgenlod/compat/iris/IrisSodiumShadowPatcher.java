@@ -37,6 +37,12 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern MIN_SHADOW_FAR_PATTERN = Pattern.compile(
             "\\bmin\\s*\\(\\s*shadowDistance\\s*,\\s*far\\s*\\)"
     );
+    private static final Pattern DRAW_DISTANT_WATER_DEF_PATTERN = Pattern.compile(
+            "(?m)^\\s*vec4\\s+draw_distant_water\\s*\\("
+    );
+    private static final Pattern WATER_FOG_SIMPLE_CALL_PATTERN = Pattern.compile(
+            "(?m)^(\\s*)mat2x3\\s+water_fog\\s*=\\s*water_fog_simple\\s*\\("
+    );
 
     private static final String VERT_INIT_CALL = "_vert_init();";
     private static final String SENTINEL = "seedgen_applySunShadow";
@@ -115,6 +121,7 @@ public final class IrisSodiumShadowPatcher {
 
     private static final String SODIUM_FRAGMENT_HELPERS = """
             uniform int u_SeedgenShadowEnabled;
+            uniform int u_SeedgenNearLodShadows;
             uniform float u_SeedgenCaveFactor;
             in float v_SeedgenSunVis;
 
@@ -135,6 +142,49 @@ public final class IrisSodiumShadowPatcher {
 
             vec4 seedgen_applyShadowFetch(vec4 s, float gate) {
                 return mix(vec4(0.01), s, gate);
+            }
+            """;
+
+    private static final String DISTANT_WATER_SHADOW_HELPER = """
+            float seedgen_sampleDistantWaterSunVis(vec3 worldPos) {
+                float vis = seedgen_sampleSunVisibility(worldPos);
+            #if defined SHADOW && (defined WORLD_OVERWORLD || defined WORLD_END)
+                if (u_SeedgenNearLodShadows != 0) {
+                    vec3 shScenePos = worldPos - cameraPosition + vec3(0.0, 0.25, 0.0);
+                    vec4 shView = shadowModelView * vec4(shScenePos, 1.0);
+                    vec4 shClip4 = shadowProjection * shView;
+                    vec3 shClip = shClip4.xyz / max(1e-5, shClip4.w);
+                    float maxAbs = max(abs(shClip.x), abs(shClip.y));
+                    if (maxAbs < 0.99) {
+            #ifdef SHADOW_DISTORTION
+                        float seedgen_distort = SHADOW_DISTORTION;
+            #else
+                        float seedgen_distort = 0.85;
+            #endif
+            #ifdef SHADOW_DEPTH_SCALE
+                        float seedgen_depthScale = SHADOW_DEPTH_SCALE;
+            #else
+                        float seedgen_depthScale = 0.2;
+            #endif
+                        float x2 = shClip.x * shClip.x;
+                        float y2 = shClip.y * shClip.y;
+                        float ql = sqrt(sqrt(x2 * x2 + y2 * y2));
+                        float df = ql * seedgen_distort + (1.0 - seedgen_distort);
+                        vec2 shUv = (shClip.xy / max(1e-4, df)) * 0.5 + 0.5;
+                        float shZ = (shClip.z * seedgen_depthScale) * 0.5 + 0.5;
+                        float px = 1.0 / max(1024.0, float(textureSize(shadowtex1, 0).x));
+                        float lit = 0.0;
+                        lit += (shZ - 0.0008 <= textureLod(shadowtex1, shUv + vec2(-px, -px), 0.0).x) ? 1.0 : 0.0;
+                        lit += (shZ - 0.0008 <= textureLod(shadowtex1, shUv + vec2( px, -px), 0.0).x) ? 1.0 : 0.0;
+                        lit += (shZ - 0.0008 <= textureLod(shadowtex1, shUv + vec2(-px,  px), 0.0).x) ? 1.0 : 0.0;
+                        lit += (shZ - 0.0008 <= textureLod(shadowtex1, shUv + vec2( px,  px), 0.0).x) ? 1.0 : 0.0;
+                        lit *= 0.25;
+                        float edgeFade = smoothstep(0.84, 0.98, maxAbs);
+                        vis = min(vis, mix(lit, 1.0, edgeFade));
+                    }
+                }
+            #endif
+                return vis;
             }
             """;
 
@@ -203,7 +253,9 @@ public final class IrisSodiumShadowPatcher {
     }
 
     public static boolean shouldPatchPassName(String passName) {
-        return "terrain".equals(passName) || "terrain_cutout".equals(passName);
+        return "terrain".equals(passName)
+                || "terrain_cutout".equals(passName)
+                || "translucent".equals(passName);
     }
 
     public static String patchVertexShader(String src) {
@@ -237,6 +289,10 @@ public final class IrisSodiumShadowPatcher {
     }
 
     public static String patchSodiumFragmentShader(String fragSrc) {
+        return patchSodiumFragmentShader("terrain", fragSrc);
+    }
+
+    public static String patchSodiumFragmentShader(String passName, String fragSrc) {
         if (fragSrc == null || fragSrc.isEmpty() || fragSrc.contains(FRAG_SENTINEL)) {
             return fragSrc;
         }
@@ -248,6 +304,10 @@ public final class IrisSodiumShadowPatcher {
         if (rewritten.equals(fragSrc)) {
             return fragSrc;
         }
+        Matcher mainAfterRewrite = MAIN_PATTERN.matcher(rewritten);
+        if (mainAfterRewrite.find()) {
+            rewritten = rewriteMinShadowDistanceFar(rewritten, mainAfterRewrite.start());
+        }
         int insertPos = findTopPreambleEnd(rewritten);
         if (insertPos < 0) {
             return fragSrc;
@@ -255,15 +315,26 @@ public final class IrisSodiumShadowPatcher {
         String injected = rewritten.substring(0, insertPos)
                 + "\n" + SODIUM_FRAGMENT_HELPERS + "\n"
                 + rewritten.substring(insertPos);
-        sodiumShadowFragActive = true;
-        SeedgenLodMod.LOGGER.info("Patched Iris Sodium fragment shader shadowmap lookups");
+        if (!"translucent".equals(passName)) {
+            sodiumShadowFragActive = true;
+        }
+        SeedgenLodMod.LOGGER.info("Patched Iris Sodium '{}' fragment shader shadowmap lookups", passName);
         return injected;
     }
 
     public static String patchCompositeFragmentShader(String passName, String fragSrc) {
-        if (passName == null || fragSrc == null || fragSrc.isEmpty() || fragSrc.contains(FRAG_SENTINEL)) {
+        if (passName == null || fragSrc == null || fragSrc.isEmpty()) {
             return fragSrc;
         }
+        String result = fragSrc;
+        if (!result.contains(FRAG_SENTINEL)) {
+            result = patchCompositeShadowPasses(passName, result);
+        }
+        result = patchDistantWaterComposite(passName, result);
+        return result;
+    }
+
+    private static String patchCompositeShadowPasses(String passName, String fragSrc) {
         boolean surfacePass = isSurfaceCompositePass(passName, fragSrc);
         boolean volumetricCavePass = !surfacePass && isVolumetricCavePass(passName, fragSrc);
         if (!surfacePass && !volumetricCavePass) {
@@ -332,6 +403,70 @@ public final class IrisSodiumShadowPatcher {
         return sb.toString();
     }
 
+    private static String patchDistantWaterComposite(String passName, String fragSrc) {
+        if (!passName.startsWith("composite")
+                || fragSrc.contains("seedgen_sampleDistantWaterSunVis")
+                || !fragSrc.contains("draw_distant_water")
+                || !fragSrc.contains("water_fog_simple")
+                || !fragSrc.contains("get_specular_highlight(water_material")) {
+            return fragSrc;
+        }
+        Matcher defMatcher = DRAW_DISTANT_WATER_DEF_PATTERN.matcher(fragSrc);
+        if (!defMatcher.find()) {
+            return fragSrc;
+        }
+        int defPos = defMatcher.start();
+        Matcher fogCallMatcher = WATER_FOG_SIMPLE_CALL_PATTERN.matcher(fragSrc);
+        fogCallMatcher.region(defPos, fragSrc.length());
+        if (!fogCallMatcher.find()) {
+            return fragSrc;
+        }
+        String specTarget = "* light_color * cloud_shadows * fog_visibility;";
+        int specIdx = fragSrc.indexOf(specTarget, fogCallMatcher.end());
+        if (specIdx < 0) {
+            return fragSrc;
+        }
+        String fogLightTarget = "light_color * cloud_shadows";
+        int fogLightIdx = fragSrc.indexOf(fogLightTarget, fogCallMatcher.end());
+        if (fogLightIdx < 0 || fogLightIdx > specIdx) {
+            return fragSrc;
+        }
+
+        StringBuilder body = new StringBuilder(fragSrc.length() + 256);
+        body.append(fragSrc, 0, fogCallMatcher.start());
+        body.append(fogCallMatcher.group(1)).append("float seedgen_dhWaterSunVis = seedgen_sampleDistantWaterSunVis(position_world);\n");
+        body.append(fragSrc, fogCallMatcher.start(), fogLightIdx);
+        body.append("(light_color * cloud_shadows * seedgen_dhWaterSunVis)");
+        body.append(fragSrc, fogLightIdx + fogLightTarget.length(), specIdx);
+        body.append("* light_color * cloud_shadows * seedgen_dhWaterSunVis * fog_visibility;");
+        body.append(fragSrc, specIdx + specTarget.length(), fragSrc.length());
+
+        String rewritten = body.toString();
+        defMatcher = DRAW_DISTANT_WATER_DEF_PATTERN.matcher(rewritten);
+        if (!defMatcher.find()) {
+            return fragSrc;
+        }
+        defPos = defMatcher.start();
+
+        String helperBlock = (rewritten.contains("u_SeedgenNearLodShadows") ? "" : "uniform int u_SeedgenNearLodShadows;\n")
+                + DISTANT_WATER_SHADOW_HELPER;
+        String withHelper = rewritten.substring(0, defPos)
+                + "\n" + helperBlock + "\n"
+                + rewritten.substring(defPos);
+
+        if (!withHelper.contains("seedgen_sampleSunVisibility")) {
+            int topInsert = findTopPreambleEnd(withHelper);
+            if (topInsert < 0) {
+                return fragSrc;
+            }
+            withHelper = withHelper.substring(0, topInsert)
+                    + "\n" + CLIPMAP_SAMPLING_HELPERS + "\n"
+                    + withHelper.substring(topInsert);
+        }
+        SeedgenLodMod.LOGGER.info("Patched Iris composite pass '{}' distant LOD water shadows", passName);
+        return withHelper;
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static Map<?, String> patchShaderSourceMap(String passName, Map<?, String> sources) {
         if (sources == null || !shouldPatchPassName(passName)) {
@@ -367,7 +502,7 @@ public final class IrisSodiumShadowPatcher {
         Map copy = new HashMap<>(sources);
         copy.put(vertexKey, patchedVertex);
         if (fragmentKey != null && fragmentSrc != null) {
-            String patchedFrag = patchSodiumFragmentShader(fragmentSrc);
+            String patchedFrag = patchSodiumFragmentShader(passName, fragmentSrc);
             if (!patchedFrag.equals(fragmentSrc)) {
                 copy.put(fragmentKey, patchedFrag);
             }

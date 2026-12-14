@@ -134,7 +134,7 @@ final class GlslPatchVerificationTest {
         assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("terrain"));
         assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("terrain_cutout"));
         assertEquals(false, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("shadow"));
-        assertEquals(false, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("translucent"));
+        assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("translucent"));
 
         // Verify Sodium fragment shadowmap gating (Complementary & Sildur's patterns)
         dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
@@ -610,6 +610,74 @@ final class GlslPatchVerificationTest {
                 dev.seedgenlod.compat.dh.SeedgenDhShadowSourceAdapter.adaptShadowVertexSource(coreVert));
         assertEquals(true, coreFrag.startsWith("#version 330"));
         assertEquals(true, coreFrag.contains("layout(location = 0) out vec4"));
+    }
+
+    @Test
+    void waterShadersReceiveNearLodAndMountainClipmapShadows() {
+        String sodiumVert = """
+                #version 330 core
+                uniform vec3 u_RegionOffset;
+                vec3 _vert_position;
+                vec2 _vert_tex_light_coord;
+                vec4 _vert_color;
+                void _vert_init() {}
+                void main() {
+                    _vert_init();
+                }
+                """;
+        String sodiumWaterFrag = """
+                #version 330 core
+                #define SHADOW
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                uniform float shadowDistance;
+                uniform float far;
+                float get_shadow_distance_fade(vec3 scene_pos) {
+                    float effective_shadow_distance = min(shadowDistance, far);
+                    return length(scene_pos) / effective_shadow_distance;
+                }
+                void main() {
+                    float s = texture(shadowtex1, vec3(0.5)).r;
+                    float d = texelFetch(shadowtex0, ivec2(0), 0).r;
+                }
+                """;
+        Map<?, String> patchedMap = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchShaderSourceMap(
+                "translucent",
+                Map.of("VERTEX", sodiumVert, "FRAGMENT", sodiumWaterFrag)
+        );
+        String outVert = patchedMap.get("VERTEX");
+        String outFrag = patchedMap.get("FRAGMENT");
+        assertEquals(true, outVert.contains("seedgen_applySunShadow();"));
+        assertEquals(true, outFrag.contains("seedgen_applyShadowSample(texture(shadowtex1, vec3(0.5)), seedgen_fragSunVis())"));
+        assertEquals(true, outFrag.contains("seedgen_applyShadowFetch(texelFetch(shadowtex0, ivec2(0), 0), seedgen_fragSunVis())"));
+        assertEquals(true, outFrag.contains("(u_SeedgenNearLodShadows != 0 ? shadowDistance : min(shadowDistance, far))"));
+
+        String photonComposite1 = """
+                #version 400 compatibility
+                #define SHADOW
+                #define WORLD_OVERWORLD
+                uniform sampler2D shadowtex1;
+                uniform mat4 shadowModelView;
+                uniform mat4 shadowProjection;
+                uniform vec3 cameraPosition;
+                vec4 draw_distant_water(vec3 position_screen, vec3 position_view, vec3 position_world, vec3 direction_world) {
+                    vec4 water_color = vec4(0.0);
+                    float cloud_shadows = 1.0;
+                    mat2x3 water_fog = water_fog_simple(
+                        light_color * cloud_shadows,
+                        ambient_color
+                    );
+                    water_color.rgb += get_specular_highlight(water_material, 1.0, 1.0, 1.0, 1.0, 1.0)
+                        * light_color * cloud_shadows * fog_visibility;
+                    return water_color;
+                }
+                void main() {}
+                """;
+        String outC1 = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite1", photonComposite1);
+        assertEquals(true, outC1.contains("seedgen_sampleDistantWaterSunVis(position_world)"));
+        assertEquals(true, outC1.contains("(light_color * cloud_shadows * seedgen_dhWaterSunVis)"));
+        assertEquals(true, outC1.contains("* light_color * cloud_shadows * seedgen_dhWaterSunVis * fog_visibility;"));
     }
 
 }
