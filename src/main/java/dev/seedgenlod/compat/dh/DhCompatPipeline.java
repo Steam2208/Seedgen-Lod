@@ -142,7 +142,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         GlStateSnapshot saved = GlStateSnapshot.capture();
         boolean renderCross = crossFoliagePass != null
                 && (!Config.SPEC.isLoaded() || Config.RENDER_SMALL_PLANTS.get());
-        float maxCrossDist = Math.min(vanillaFar * 0.95f, Math.max(360.0f, lodHorizon));
+        float maxCrossDist = Math.min(vanillaFar * 0.98f, Math.max(384.0f, lodHorizon));
         try {
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
             expandDhQuads(arena, expandedArena, sunShadowClipmap, vanillaCoverage);

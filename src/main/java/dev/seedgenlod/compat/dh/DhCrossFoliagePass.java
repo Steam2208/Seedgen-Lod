@@ -40,8 +40,8 @@ import java.nio.ByteOrder;
  */
 final class DhCrossFoliagePass {
     private static final int TERRAIN_STRIDE_BYTES = IrisCompat.EXPECTED_TERRAIN_VERTEX_STRIDE; // 52 bytes
-    private static final int INITIAL_CROSS_QUADS = 131_072;
-    private static final int MAX_CROSS_QUADS_LIMIT = 524_288;
+    private static final int INITIAL_CROSS_QUADS = 262_144;
+    private static final int MAX_CROSS_QUADS_LIMIT = 1_048_576;
     private static final int DRAW_BUFFER_BYTES = 36; // uint count, 3*uint pad, 5*uint DrawElementsIndirectCommand
     private static final long DRAW_CMD_OFFSET = 16L;
 
@@ -207,6 +207,13 @@ final class DhCrossFoliagePass {
         RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
         cutoutShader.setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, vanillaProj, mc.getWindow());
         cutoutShader.apply();
+        // Override Iris's vanilla 'far' uniform for LOD0 cross-foliage so shaderpack DH-blending
+        // fadeouts (e.g. Complementary #ifdef DH_BLENDING discard near vanilla far) do not clip
+        // LOD0 grass in a tight vanilla-radius ring around the player.
+        int farLoc = GL20C.glGetUniformLocation(cutoutShader.getId(), "far");
+        if (farLoc >= 0) {
+            GL20C.glUniform1f(farLoc, Math.max(4096.0f, vanFar * 4.0f));
+        }
         if (cutoutShader.CHUNK_OFFSET != null) {
             cutoutShader.CHUNK_OFFSET.set(0.0f, 0.0f, 0.0f);
             cutoutShader.CHUNK_OFFSET.upload();
@@ -425,3 +432,4 @@ final class DhCrossFoliagePass {
         sharedEboId = 0;
     }
 }
+
