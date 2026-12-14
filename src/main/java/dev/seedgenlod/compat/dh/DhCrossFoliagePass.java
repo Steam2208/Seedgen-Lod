@@ -232,15 +232,15 @@ final class DhCrossFoliagePass {
             cutoutShader.CHUNK_OFFSET.upload();
         }
 
-        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        RenderSystem.disableScissor();
         GL11C.glDisable(GL11C.GL_STENCIL_TEST);
-        GL11C.glEnable(GL11C.GL_DEPTH_TEST);
-        GL11C.glDepthFunc(GL11C.GL_LEQUAL);
-        GL11C.glDepthMask(true);
-        GL11C.glEnable(GL11C.GL_CULL_FACE);
+        RenderSystem.enableDepthTest();
+        RenderSystem.depthFunc(GL11C.GL_LEQUAL);
+        RenderSystem.depthMask(true);
+        RenderSystem.enableCull();
         GL11C.glCullFace(GL11C.GL_BACK);
 
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
         int prevSampler0 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
         if (crossAtlasSampler != 0) {
             GL33C.glBindSampler(0, crossAtlasSampler);
@@ -252,7 +252,7 @@ final class DhCrossFoliagePass {
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             GL30C.glBindVertexArray(0);
         } finally {
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
             GL33C.glBindSampler(0, prevSampler0);
         }
         cutoutShader.clear();
@@ -298,14 +298,14 @@ final class DhCrossFoliagePass {
         }
 
         GL11C.glViewport(0, 0, width, height);
-        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        RenderSystem.disableScissor();
         GL11C.glDisable(GL11C.GL_STENCIL_TEST);
-        GL11C.glColorMask(false, false, false, false);
-        GL11C.glDisable(GL11C.GL_BLEND);
-        GL11C.glDisable(GL11C.GL_CULL_FACE);
-        GL11C.glEnable(GL11C.GL_DEPTH_TEST);
-        GL11C.glDepthFunc(GL11C.GL_ALWAYS);
-        GL11C.glDepthMask(true);
+        RenderSystem.colorMask(false, false, false, false);
+        RenderSystem.disableBlend();
+        RenderSystem.disableCull();
+        RenderSystem.enableDepthTest();
+        RenderSystem.depthFunc(GL11C.GL_ALWAYS);
+        RenderSystem.depthMask(true);
 
         depthMergeShader.bind();
         GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_Mode"), mode);
@@ -314,28 +314,28 @@ final class DhCrossFoliagePass {
         GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_VanNear"), vanNear);
         GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_VanFar"), vanFar);
 
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, vanillaTex);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+        RenderSystem.bindTexture(vanillaTex);
         GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_VanillaDepth"), 0);
 
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, dhDepthTex);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
+        RenderSystem.bindTexture(dhDepthTex);
         GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_DhDepth"), 1);
 
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, combinedTex);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
+        RenderSystem.bindTexture(combinedTex);
         GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_CombinedMaskDepth"), 2);
 
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, postCrossTex);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE3);
+        RenderSystem.bindTexture(postCrossTex);
         GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_PostCrossDepth"), 3);
 
         GL30C.glBindVertexArray(emptyFsVao);
         GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
         GL30C.glBindVertexArray(0);
         LodShaderProgram.unbind();
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        GL11C.glColorMask(true, true, true, true);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+        RenderSystem.colorMask(true, true, true, true);
     }
 
     private boolean syncVao(int sharedEbo) {
