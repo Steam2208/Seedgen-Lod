@@ -1226,7 +1226,7 @@ final class LodPyramidAndQueueTest {
             assertEquals(1 << level, LodWorldPyramid.scaleY(level),
                     "LOD" + level + " must use isotropic 1:1:1 cubes");
         }
-        assertEquals(43, LodRegionStorage.FORMAT_VERSION);
+        assertEquals(44, LodRegionStorage.FORMAT_VERSION);
 
         try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
             int[] colors = new int[LodSection.VOLUME];

@@ -24,7 +24,7 @@ import java.util.Map;
  * - Background/automatic compaction reclaims dead space once fragmentation exceeds 25% (>256 KB).
  */
 public final class LodRegionStorage implements AutoCloseable {
-    public static final int FORMAT_VERSION = 43;
+    public static final int FORMAT_VERSION = 44;
     private static final int REGION_CHUNKS_SHIFT = 5; // 32 chunks = 512 blocks
     private static final int MAX_OPEN_REGIONS = 48;
     private static final long COMPACTION_MIN_DEAD_BYTES = 256L * 1024L;

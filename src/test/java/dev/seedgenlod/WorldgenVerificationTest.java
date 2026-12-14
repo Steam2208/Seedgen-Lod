@@ -1025,7 +1025,7 @@ final class WorldgenVerificationTest {
 
     @Test
     void structureCoarseFilterAndDeepFillFloorAreConsistent() throws Exception {
-        assertEquals(43, LodRegionStorage.FORMAT_VERSION);
+        assertEquals(44, LodRegionStorage.FORMAT_VERSION);
         var skipMethod = dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.class
                 .getDeclaredMethod("shouldSkipCoarsePoolPiece", String.class);
         skipMethod.setAccessible(true);

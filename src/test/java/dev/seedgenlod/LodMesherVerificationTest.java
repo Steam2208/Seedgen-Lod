@@ -607,6 +607,10 @@ final class LodMesherVerificationTest {
                 int w0 = q[i * 4];
                 int face = (w0 >>> 20) & 0x7;
                 int tag = (q[i * 4 + 1] >>> 24) & 0xFF;
+                if (tag == LodSection.TAG_WATER) {
+                    assertEquals(LodGreedyMesher.FACE_POS_Y, face,
+                            "Water must emit only flat top surface quads (+Y), never vertical side walls or undersides");
+                }
                 if (tag == LodSection.TAG_WATER && face == LodGreedyMesher.FACE_POS_Y) {
                     if (sb[i] == LodSection.encodeWaterTopSubBox(1, 2)) {
                         flatLakeTopQuads++;

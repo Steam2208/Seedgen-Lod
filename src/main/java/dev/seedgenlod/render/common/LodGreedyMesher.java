@@ -336,14 +336,14 @@ public final class LodGreedyMesher {
         int shapeBits = (shapeId & 0x3) << 26;
         boolean trackWaterSubBoxes = (targetTag == LodSection.TAG_WATER && secSubBoxes != null);
         for (int face = 0; face < 6; face++) {
+            if (targetTag == LodSection.TAG_WATER && face != FACE_POS_Y) {
+                // Water renders strictly as a flat top surface across all LODs (no side curtains or undersides)
+                continue;
+            }
             boolean capVerticalMerge = shapeId != 0 && face != FACE_POS_Y && face != FACE_NEG_Y;
             int[] adjPlane = neighborPlanes != null ? neighborPlanes[face] : null;
             int boundarySlice = (face == FACE_POS_X || face == FACE_POS_Y || face == FACE_POS_Z) ? (SIZE - 1) : 0;
             for (int slice = 0; slice < SIZE; slice++) {
-                if (targetTag == LodSection.TAG_WATER && face != FACE_POS_Y && slice == boundarySlice && adjPlane == null) {
-                    // Never emit outer vertical/bottom water curtains at missing neighbors or LOD ring seams
-                    continue;
-                }
                 Arrays.fill(maskColor, 0);
                 Arrays.fill(maskUv, 0L);
                 Arrays.fill(maskAtten, (byte) 0);
