@@ -406,7 +406,7 @@ final class GlslPatchVerificationTest {
         String patchedBlissLightmap = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
                 "composite2", blissLightmapComposite2);
         assertEquals(true, patchedBlissLightmap.contains(
-                "if (u_SeedgenShadowEnabled != 0) { lightmap.y = min(lightmap.y, mix(0.689f, 1.0f, seedgen_sampleCompositeSunVisibility())); }"));
+                "if (u_SeedgenShadowEnabled != 0) { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, seedgen_sampleCompositeSunVisibility())); }"));
         assertEquals(true, patchedBlissLightmap.contains(
                 "float LM_shadowMapFallback = ((min(max(lightmap.y - 0.8f, 0.0f) * 25, 1.0f)) * seedgen_sampleCompositeSunVisibility());"));
         assertEquals(true, patchedBlissLightmap.contains(

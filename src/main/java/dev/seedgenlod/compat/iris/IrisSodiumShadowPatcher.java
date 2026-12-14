@@ -610,10 +610,10 @@ public final class IrisSodiumShadowPatcher {
         fbMatcher.region(mainPos, result.length());
         if (fbMatcher.find()) {
             String rhs = fbMatcher.group(1).trim();
-            // Match DH dhLightMeta (skyLight 15 -> 10 => ~0.689 in Bliss) so Bliss's pow(lightmap.y, 15.0)
+            // Match DH dhLightMeta (skyLight 15 -> 11 => ~0.763 in Bliss) so Bliss's pow(lightmap.y, 15.0)
             // open-sky ambient boost does not wash out mountain shadows on vanilla terrain vs adjacent DH LODs.
             String lightmapMatch = rhs.contains("lightmap.y")
-                    ? "if (u_SeedgenShadowEnabled != 0) { lightmap.y = min(lightmap.y, mix(0.689f, 1.0f, " + gateExpr + ")); }\n"
+                    ? "if (u_SeedgenShadowEnabled != 0) { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, " + gateExpr + ")); }\n"
                     : "";
             result = result.substring(0, fbMatcher.start())
                     + lightmapMatch
