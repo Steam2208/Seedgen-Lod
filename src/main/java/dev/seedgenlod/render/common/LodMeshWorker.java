@@ -26,7 +26,12 @@ public final class LodMeshWorker {
     private final Set<Long> inFlightKeys = ConcurrentHashMap.newKeySet();
     private final AtomicInteger inFlight = new AtomicInteger(0);
     private final AtomicInteger loggedMeshErrors = new AtomicInteger(0);
+    private final AtomicInteger windowMeshed = new AtomicInteger(0);
     private final ExecutorService executor;
+    private final int threadCount;
+    private volatile double avgMeshMs = 0.0;
+    private volatile long lastRateSampleMs = System.currentTimeMillis();
+    private volatile double meshesPerSecond = 0.0;
     @Nullable
     private volatile LodGreedyMesher.ModelQuadProvider modelQuadProvider;
     @Nullable
@@ -35,6 +40,7 @@ public final class LodMeshWorker {
     public LodMeshWorker(LodWorldPyramid pyramid) {
         this.pyramid = pyramid;
         int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
+        this.threadCount = threads;
         AtomicInteger id = new AtomicInteger(1);
         this.executor = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "SeedgenLOD-Mesher-" + id.getAndIncrement());
@@ -112,6 +118,7 @@ public final class LodMeshWorker {
             inFlight.incrementAndGet();
             executor.execute(() -> {
                 try {
+                    long t0 = System.nanoTime();
                     section.clearDirtyMesh();
                     long[] caveCoveredMask = pyramid.computeCaveCoveredColumnMask(
                             section.lodLevel, section.sx, section.sy, section.sz);
@@ -125,6 +132,10 @@ public final class LodMeshWorker {
                             section, neighbors, quadProvider, caveCoveredMask, neighborBorderCaveMask, topSkyLightBorder);
                     section.commitDenseToSvdag();
                     readyMeshes.add(mesh);
+                    double meshMs = (System.nanoTime() - t0) / 1_000_000.0;
+                    double prev = avgMeshMs;
+                    avgMeshMs = (prev == 0.0) ? meshMs : (prev * 0.90 + meshMs * 0.10);
+                    windowMeshed.incrementAndGet();
                 } catch (Throwable e) {
                     if (loggedMeshErrors.incrementAndGet() <= 10) {
                         SeedgenLodMod.LOGGER.warn("Greedy meshing failed for section ({}, {}, {}, {})",
@@ -197,6 +208,33 @@ public final class LodMeshWorker {
                         LodWorldPyramid.unpackSz(secKey)));
             }
         });
+    }
+
+    public int getInFlightCount() {
+        return inFlight.get();
+    }
+
+    public int getReadyMeshCount() {
+        return readyMeshes.size();
+    }
+
+    public int getThreadCount() {
+        return threadCount;
+    }
+
+    public double getAvgMeshMs() {
+        return avgMeshMs;
+    }
+
+    public double getMeshesPerSecond() {
+        long now = System.currentTimeMillis();
+        long dt = now - lastRateSampleMs;
+        if (dt >= 1000L) {
+            int count = windowMeshed.getAndSet(0);
+            meshesPerSecond = (count * 1000.0) / dt;
+            lastRateSampleMs = now;
+        }
+        return meshesPerSecond;
     }
 
     public void clearQueue() {

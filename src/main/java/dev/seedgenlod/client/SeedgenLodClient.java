@@ -7,6 +7,7 @@ import dev.seedgenlod.client.commands.SeedlodClientCommands;
 import dev.seedgenlod.client.events.ClientLifecycleHandler;
 import dev.seedgenlod.client.ui.DiagnosticOverlayRenderer;
 import dev.seedgenlod.client.ui.SeedgenConfigScreen;
+import dev.seedgenlod.client.ui.SeedlodPerfLogger;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.render.common.LodMeshWorker;
 import dev.seedgenlod.render.vanilla.LodRenderer;
@@ -69,12 +70,13 @@ public final class SeedgenLodClient {
         this.seedgenManager.setAutonomousConsumer(lodPyramid::ingestAutonomousColumn);
         this.seedgenManager.setBakeDependencies(worldBakeManager, clientVisualBake::toVisualMapper);
 
+        SeedlodPerfLogger perfLogger = new SeedlodPerfLogger();
         ClientLifecycleHandler lifecycle = new ClientLifecycleHandler(
-                seedgenManager, lodPyramid, lodRenderer, worldBakeManager, clientVisualBake);
+                seedgenManager, lodPyramid, meshWorker, lodRenderer, worldBakeManager, clientVisualBake, perfLogger);
         DiagnosticOverlayRenderer overlayRenderer = new DiagnosticOverlayRenderer(
                 seedgenManager, lodPyramid, lodRenderer);
         SeedlodClientCommands commands = new SeedlodClientCommands(
-                seedgenManager, lodPyramid, clientVisualBake);
+                seedgenManager, lodPyramid, meshWorker, lodRenderer, clientVisualBake, perfLogger);
 
         modEventBus.addListener(lifecycle::onRegisterClientReloadListeners);
         NeoForge.EVENT_BUS.addListener(commands::onRegisterClientCommands);

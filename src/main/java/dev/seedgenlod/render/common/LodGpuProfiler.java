@@ -19,7 +19,7 @@ public final class LodGpuProfiler {
     }
 
     public enum CpuPhase {
-        UPLOAD, CUT, CULL, DRAW, TOTAL
+        UPLOAD, CUT, CULL, SHADOW, DRAW, TRANSLUCENT, TOTAL
     }
 
     private static final int RING_SLOTS = 3;
@@ -48,6 +48,8 @@ public final class LodGpuProfiler {
     private volatile int visibleQuads = 0;
     private volatile long lastCpuScheduleUploadNs = 0L;
     private final double[] smoothedCpuPhaseMs = new double[CPU_PHASE_COUNT];
+    private long lastBeginFrameNs = 0L;
+    private volatile double smoothedFrameMs = 0.0;
 
     public void init() {
         if (!queriesInitialized) {
@@ -69,6 +71,16 @@ public final class LodGpuProfiler {
     }
 
     public void beginFrame() {
+        long nowNs = System.nanoTime();
+        if (lastBeginFrameNs != 0L) {
+            long dtNs = nowNs - lastBeginFrameNs;
+            if (dtNs > 0L && dtNs < 1_000_000_000L) {
+                double ms = dtNs / 1_000_000.0;
+                double prev = smoothedFrameMs;
+                smoothedFrameMs = (prev == 0.0) ? ms : (prev * 0.85 + ms * 0.15);
+            }
+        }
+        lastBeginFrameNs = nowNs;
         if (!queriesInitialized) {
             init();
         }
@@ -128,6 +140,10 @@ public final class LodGpuProfiler {
 
     public double getCpuPhaseMs(CpuPhase phase) {
         return smoothedCpuPhaseMs[phase.ordinal()];
+    }
+
+    public double getSmoothedFrameMs() {
+        return smoothedFrameMs;
     }
 
     private void pollCompletedQueries() {
@@ -213,6 +229,8 @@ public final class LodGpuProfiler {
         hizOccludedSections = 0;
         visibleQuads = 0;
         lastCpuScheduleUploadNs = 0L;
+        lastBeginFrameNs = 0L;
+        smoothedFrameMs = 0.0;
         for (int p = 0; p < PASS_COUNT; p++) {
             smoothedPassMs[p] = 0.0;
         }

@@ -7,8 +7,10 @@ import dev.seedgenlod.bake.WorldBakeManager;
 import dev.seedgenlod.compat.common.CompatFlags;
 import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.railways.RailwayCompat;
+import dev.seedgenlod.client.ui.SeedlodPerfLogger;
 import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.render.common.LodMeshWorker;
 import dev.seedgenlod.render.vanilla.LodRenderer;
 import dev.seedgenlod.visual.client.ClientVisualBake;
 import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
@@ -40,9 +42,11 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class ClientLifecycleHandler {
     private final SeedgenManager seedgenManager;
     private final LodWorldPyramid lodPyramid;
+    private final LodMeshWorker meshWorker;
     private final LodRenderer lodRenderer;
     private final WorldBakeManager worldBakeManager;
     private final ClientVisualBake clientVisualBake;
+    private final SeedlodPerfLogger perfLogger;
     private final ExecutorService chunkIngestExecutor;
     private final java.util.Set<Long> pendingChunkIngests = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final AtomicLong worldEpoch = new AtomicLong(0L);
@@ -54,15 +58,19 @@ public final class ClientLifecycleHandler {
     public ClientLifecycleHandler(
             SeedgenManager seedgenManager,
             LodWorldPyramid lodPyramid,
+            LodMeshWorker meshWorker,
             LodRenderer lodRenderer,
             WorldBakeManager worldBakeManager,
-            ClientVisualBake clientVisualBake
+            ClientVisualBake clientVisualBake,
+            SeedlodPerfLogger perfLogger
     ) {
         this.seedgenManager = seedgenManager;
         this.lodPyramid = lodPyramid;
+        this.meshWorker = meshWorker;
         this.lodRenderer = lodRenderer;
         this.worldBakeManager = worldBakeManager;
         this.clientVisualBake = clientVisualBake;
+        this.perfLogger = perfLogger;
         AtomicInteger ingestThreadId = new AtomicInteger(1);
         this.chunkIngestExecutor = Executors.newFixedThreadPool(2, r -> {
             Thread t = new Thread(r, "SeedgenLOD-Ingest-" + ingestThreadId.getAndIncrement());
@@ -139,6 +147,7 @@ public final class ClientLifecycleHandler {
             });
         }
         seedgenManager.tick(mc);
+        perfLogger.tickPeriodicLog(mc, seedgenManager, meshWorker, lodRenderer, lodPyramid);
     }
 
     public void onRenderLevelStage(RenderLevelStageEvent event) {

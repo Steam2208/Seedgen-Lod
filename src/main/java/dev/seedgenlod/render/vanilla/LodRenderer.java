@@ -183,7 +183,9 @@ public final class LodRenderer {
             if (shaderActive) {
                 Minecraft mcSky = Minecraft.getInstance();
                 if (mcSky.level != null && event.getCamera() != null) {
+                    long shStart = System.nanoTime();
                     updateSunShadowsForFrame(mcSky.level, event.getCamera().getPosition(), true);
+                    gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.SHADOW, System.nanoTime() - shStart);
                 } else {
                     shadowPipeline.clearFrameState();
                 }
@@ -198,8 +200,10 @@ public final class LodRenderer {
             if (!cutoutRenderedThisFrame || cutoutSelectionThisFrame == null) {
                 return;
             }
+            long trStart = System.nanoTime();
             cutoutSelectionThisFrame.pipeline().renderTranslucent(
                     expandedQuadArena, event.getProjectionMatrix(), event.getModelViewMatrix(), gpuProfiler);
+            gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.TRANSLUCENT, System.nanoTime() - trStart);
             return;
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             if (!shaderActive) {
@@ -371,7 +375,9 @@ public final class LodRenderer {
                 sectionCount, frustumPlanes, allowHiZ, hiZRenderScale, vanillaCoverage);
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CULL, System.nanoTime() - cpuCullStartNs);
         if (!sunShadowsUpdatedThisFrame) {
+            long shStart = System.nanoTime();
             updateSunShadowsForFrame(mc.level, camPos, shaderActive);
+            gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.SHADOW, System.nanoTime() - shStart);
         }
 
         boolean hasSunShadows = shaderActive
@@ -431,6 +437,10 @@ public final class LodRenderer {
             return Math.max(vanillaCutoffBlocks + 160.0f, 384.0f) * Math.min(8.0f, Math.max(1.0f, zoomFactor));
         }
         return Math.max(vanillaCutoffBlocks + 96.0f, 160.0f) * zoomBoost;
+    }
+
+    public PipelineSelector.Mode getActivePipelineMode() {
+        return pipelineSelector.select(IrisCompat.isShaderPackInUse()).mode();
     }
 
     public dev.seedgenlod.lod.LodQuadTree getQuadTree() {

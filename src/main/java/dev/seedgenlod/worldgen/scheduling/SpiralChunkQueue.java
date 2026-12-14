@@ -637,4 +637,9 @@ public final class SpiralChunkQueue {
             }
         }
     }
+
+    public synchronized int getPendingCount() {
+        return demandPending.size() + diskPreloadPending.size()
+                + pending.size() + backPending.size() + coarsePending.size();
+    }
 }

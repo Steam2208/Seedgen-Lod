@@ -335,6 +335,12 @@ final class ShaderResourcesVerificationTest {
         assertEquals(true, normalModelDist >= 256.0f, "Near LOD0 models must stay visible past vanilla cutoff");
         assertEquals(true, spyglassModelDist > normalModelDist * 4.0f,
                 "Spyglass/zoom must dynamically scale model visibility distance");
+
+        assertEquals(true, Files.exists(Path.of("src/main/java/dev/seedgenlod/client/ui/SeedlodPerfLogger.java")));
+        String cmdSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/client/commands/SeedlodClientCommands.java"));
+        assertEquals(true, cmdSrc.contains("Commands.literal(\"perf\")") && cmdSrc.contains("setPeriodicLogging"));
+        assertEquals(true, dev.seedgenlod.render.common.LodGpuProfiler.CpuPhase.SHADOW.ordinal() >= 0);
+        assertEquals(true, dev.seedgenlod.render.common.LodGpuProfiler.CpuPhase.TRANSLUCENT.ordinal() >= 0);
     }
 
 }

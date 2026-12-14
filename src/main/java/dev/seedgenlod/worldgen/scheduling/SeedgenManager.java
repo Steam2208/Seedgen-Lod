@@ -69,6 +69,9 @@ public final class SeedgenManager {
     private final java.util.Queue<Long> detailUpgradeOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private volatile boolean undergroundMode = false;
     private volatile double avgChunkGenMs = 0.0;
+    private volatile double avgLod0Pass1Ms = 0.0;
+    private volatile double avgLod0UpgradeMs = 0.0;
+    private volatile double avgCoarseMs = 0.0;
 
     private volatile ThreadPoolExecutor executor;
     private volatile RegistryAccess cachedVanillaWorldgenRegistries;
@@ -561,6 +564,35 @@ public final class SeedgenManager {
         return waitingForExternalWorldgen;
     }
 
+    public int getActivePoolThreads() {
+        ThreadPoolExecutor exec = this.executor;
+        return exec != null ? exec.getActiveCount() : 0;
+    }
+
+    public int getConfiguredThreads() {
+        return resolveThreadCount();
+    }
+
+    public int getPrimaryQueueSize() {
+        return queue.getPendingCount();
+    }
+
+    public int getDetailUpgradeQueueSize() {
+        return detailUpgradeQueue.size();
+    }
+
+    public double getAvgLod0Pass1Ms() {
+        return avgLod0Pass1Ms;
+    }
+
+    public double getAvgLod0UpgradeMs() {
+        return avgLod0UpgradeMs;
+    }
+
+    public double getAvgCoarseMs() {
+        return avgCoarseMs;
+    }
+
     @Nullable
     public Long getActiveSeed() {
         return activeSeed;
@@ -824,6 +856,18 @@ public final class SeedgenManager {
             double elapsedMs = (System.nanoTime() - startNanos) / 1_000_000.0;
             double prev = avgChunkGenMs;
             avgChunkGenMs = prev == 0.0 ? elapsedMs : (prev * 0.85 + elapsedMs * 0.15);
+            if (lodLevel == 0) {
+                if (isDetailUpgradePass) {
+                    double p2 = avgLod0UpgradeMs;
+                    avgLod0UpgradeMs = p2 == 0.0 ? elapsedMs : (p2 * 0.85 + elapsedMs * 0.15);
+                } else {
+                    double p1 = avgLod0Pass1Ms;
+                    avgLod0Pass1Ms = p1 == 0.0 ? elapsedMs : (p1 * 0.85 + elapsedMs * 0.15);
+                }
+            } else {
+                double pc = avgCoarseMs;
+                avgCoarseMs = pc == 0.0 ? elapsedMs : (pc * 0.85 + elapsedMs * 0.15);
+            }
             totalGenerated.incrementAndGet();
             windowGenerated.incrementAndGet();
         } catch (Throwable e) {

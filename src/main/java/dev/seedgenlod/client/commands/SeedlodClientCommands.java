@@ -5,7 +5,10 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.WorldBakeManager;
+import dev.seedgenlod.client.ui.SeedlodPerfLogger;
 import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.render.common.LodMeshWorker;
+import dev.seedgenlod.render.vanilla.LodRenderer;
 import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.visual.client.ClientVisualBake;
 import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
@@ -22,16 +25,25 @@ import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
 public final class SeedlodClientCommands {
     private final SeedgenManager seedgenManager;
     private final LodWorldPyramid lodPyramid;
+    private final LodMeshWorker meshWorker;
+    private final LodRenderer lodRenderer;
     private final ClientVisualBake clientVisualBake;
+    private final SeedlodPerfLogger perfLogger;
 
     public SeedlodClientCommands(
             SeedgenManager seedgenManager,
             LodWorldPyramid lodPyramid,
-            ClientVisualBake clientVisualBake
+            LodMeshWorker meshWorker,
+            LodRenderer lodRenderer,
+            ClientVisualBake clientVisualBake,
+            SeedlodPerfLogger perfLogger
     ) {
         this.seedgenManager = seedgenManager;
         this.lodPyramid = lodPyramid;
+        this.meshWorker = meshWorker;
+        this.lodRenderer = lodRenderer;
         this.clientVisualBake = clientVisualBake;
+        this.perfLogger = perfLogger;
     }
 
     public void onRegisterClientCommands(RegisterClientCommandsEvent event) {
@@ -157,6 +169,34 @@ public final class SeedlodClientCommands {
                                             );
                                             return 1;
                                         })))
+                        .then(Commands.literal("perf")
+                                .executes(ctx -> {
+                                    Minecraft mc = Minecraft.getInstance();
+                                    String line = perfLogger.formatSnapshot(
+                                            mc, seedgenManager, meshWorker, lodRenderer, lodPyramid);
+                                    SeedgenLodMod.LOGGER.info("[SeedgenLOD-Perf] {}", line);
+                                    ctx.getSource().sendSuccess(() -> Component.literal("[SeedgenLOD-Perf] " + line), false);
+                                    return 1;
+                                })
+                                .then(Commands.literal("log")
+                                        .then(Commands.literal("on")
+                                                .executes(ctx -> {
+                                                    perfLogger.setPeriodicLogging(true);
+                                                    ctx.getSource().sendSuccess(
+                                                            () -> Component.literal("[Seedgen LOD] Periodic CPU/GPU logging to latest.log ON (every 3s)."),
+                                                            false
+                                                    );
+                                                    return 1;
+                                                }))
+                                        .then(Commands.literal("off")
+                                                .executes(ctx -> {
+                                                    perfLogger.setPeriodicLogging(false);
+                                                    ctx.getSource().sendSuccess(
+                                                            () -> Component.literal("[Seedgen LOD] Periodic CPU/GPU logging OFF."),
+                                                            false
+                                                    );
+                                                    return 1;
+                                                }))))
                         .then(Commands.literal("inspect")
                                 .executes(ctx -> {
                                     Minecraft mc = Minecraft.getInstance();
