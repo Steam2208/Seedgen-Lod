@@ -18,12 +18,14 @@ import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL12C;
 import org.lwjgl.opengl.GL13C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
 import org.lwjgl.opengl.GL31C;
 import org.lwjgl.opengl.GL32C;
+import org.lwjgl.opengl.GL33C;
 import org.lwjgl.opengl.GL40C;
 import org.lwjgl.opengl.GL42C;
 import org.lwjgl.opengl.GL43C;
@@ -62,6 +64,7 @@ final class DhCrossFoliagePass {
     private ByteBuffer zeroDrawBuffer;
 
     private int emptyFsVao = 0;
+    private int crossAtlasSampler = 0;
     private int depthUpdateFbo = 0;
     private int attachedDepthTex = 0;
     private int savedVanillaDepthTex = 0;
@@ -99,12 +102,20 @@ final class DhCrossFoliagePass {
         }
         GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0);
         emptyFsVao = GL30C.glGenVertexArrays();
+
+        crossAtlasSampler = GL33C.glGenSamplers();
+        GL33C.glSamplerParameteri(crossAtlasSampler, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST_MIPMAP_NEAREST);
+        GL33C.glSamplerParameteri(crossAtlasSampler, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
+        GL33C.glSamplerParameteri(crossAtlasSampler, GL11C.GL_TEXTURE_WRAP_S, GL12C.GL_CLAMP_TO_EDGE);
+        GL33C.glSamplerParameteri(crossAtlasSampler, GL11C.GL_TEXTURE_WRAP_T, GL12C.GL_CLAMP_TO_EDGE);
     }
 
     void expand(
             LodGpuArena arena,
             int sharedEbo,
             Vec3 camPos,
+            float minCrossDist,
+            float loadedExcludeDist,
             float maxCrossDist,
             @Nullable TerrainSunShadowClipmap sunShadowClipmap,
             @Nullable VanillaChunkCoverage vanillaCoverage
@@ -133,6 +144,8 @@ final class DhCrossFoliagePass {
         GL20C.glUniform3f(expandCrossShader.getUniformLocation("u_CameraPos"),
                 (float) camPos.x, (float) camPos.y, (float) camPos.z);
         GL30C.glUniform1ui(expandCrossShader.getUniformLocation("u_MaxCrossQuads"), crossQuadCapacity);
+        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MinCrossDist"), minCrossDist);
+        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_LoadedExcludeDist"), loadedExcludeDist);
         GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MaxCrossDist"), maxCrossDist);
         GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_Finalize"), 0);
         GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_FoliageEntityId"), IrisCompat.getFoliageBlockEntityId());
@@ -227,11 +240,21 @@ final class DhCrossFoliagePass {
         GL11C.glEnable(GL11C.GL_CULL_FACE);
         GL11C.glCullFace(GL11C.GL_BACK);
 
-        GL30C.glBindVertexArray(crossVao);
-        GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, crossDrawSsbo);
-        GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, DRAW_CMD_OFFSET);
-        GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
-        GL30C.glBindVertexArray(0);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+        int prevSampler0 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+        if (crossAtlasSampler != 0) {
+            GL33C.glBindSampler(0, crossAtlasSampler);
+        }
+        try {
+            GL30C.glBindVertexArray(crossVao);
+            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, crossDrawSsbo);
+            GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, DRAW_CMD_OFFSET);
+            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
+            GL30C.glBindVertexArray(0);
+        } finally {
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            GL33C.glBindSampler(0, prevSampler0);
+        }
         cutoutShader.clear();
         RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
 
@@ -428,6 +451,7 @@ final class DhCrossFoliagePass {
         if (crossVbo != 0) { GL15C.glDeleteBuffers(crossVbo); crossVbo = 0; }
         if (crossDrawSsbo != 0) { GL15C.glDeleteBuffers(crossDrawSsbo); crossDrawSsbo = 0; }
         if (emptyFsVao != 0) { GL30C.glDeleteVertexArrays(emptyFsVao); emptyFsVao = 0; }
+        if (crossAtlasSampler != 0) { GL33C.glDeleteSamplers(crossAtlasSampler); crossAtlasSampler = 0; }
         builtTerrainFormat = null;
         sharedEboId = 0;
     }

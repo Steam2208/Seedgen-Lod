@@ -212,6 +212,8 @@ final class ShaderResourcesVerificationTest {
             String dhCrossDepth = new String(dhCrossDepthIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(true, dhCross.contains("0x0101"));
             assertEquals(true, dhCross.contains("face < 6u"));
+            assertEquals(true, dhCross.contains("u_VanillaLoadedMask"));
+            assertEquals(true, dhCross.contains("u_MinCrossDist"));
             assertEquals(true, dhCross.contains("u_FoliageEntityId"));
             assertEquals(true, dhCross.contains("sampleSunVisibility"));
             assertEquals(true, dhCrossDepth.contains("u_CombinedMaskDepth"));

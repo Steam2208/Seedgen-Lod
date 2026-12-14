@@ -74,6 +74,9 @@ uniform float u_ShadowFarSpan;
 uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
+uniform uint u_VanillaLoadedMask[128];
+uniform float u_MinCrossDist;
+uniform float u_LoadedExcludeDist;
 
 const int NEG_MAP[4] = int[4](0, 3, 2, 1);
 
@@ -85,6 +88,16 @@ bool isVanillaChunkCovered(int cx, int cz) {
     }
     uint bitIdx = uint((dz << 6) | dx);
     return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
+}
+
+bool isVanillaChunkLoaded(int cx, int cz) {
+    int dx = cx - u_VanillaMaskOrigin.x;
+    int dz = cz - u_VanillaMaskOrigin.y;
+    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
+        return false;
+    }
+    uint bitIdx = uint((dz << 6) | dx);
+    return (u_VanillaLoadedMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
 }
 
 float sampleSunVisibility(vec3 worldPos) {
@@ -174,11 +187,16 @@ void main() {
     if ((sec.originAndScale.w & 0xFFFF) != 0x0101) {
         return;
     }
+    int secChunkX = sec.originAndScale.x >> 4;
+    int secChunkZ = sec.originAndScale.z >> 4;
+    vec3 secOrigin = vec3(sec.originAndScale.xyz);
+    vec2 secCenterXZ = secOrigin.xz + vec2(8.0);
+    float secDistXZ = length(secCenterXZ - u_CameraPos.xz);
     if (u_VanillaMaskEnabled != 0
-            && isVanillaChunkCovered(sec.originAndScale.x >> 4, sec.originAndScale.z >> 4)) {
+            && (isVanillaChunkCovered(secChunkX, secChunkZ)
+                || (secDistXZ <= u_LoadedExcludeDist && isVanillaChunkLoaded(secChunkX, secChunkZ)))) {
         return;
     }
-    vec3 secOrigin = vec3(sec.originAndScale.xyz);
     vec3 nearest = clamp(u_CameraPos, secOrigin, secOrigin + vec3(16.0));
     if (length(nearest - u_CameraPos) > u_MaxCrossDist + 2.0) {
         return;
@@ -206,7 +224,8 @@ void main() {
         float qy = float((word0 >> 4u) & 0xFu);
         float qz = float((word0 >> 8u) & 0xFu);
         vec3 worldPos = secOrigin + vec3(qx + 0.5, qy + 0.5, qz + 0.5);
-        if (length(worldPos - u_CameraPos) > u_MaxCrossDist) {
+        float dist3D = length(worldPos - u_CameraPos);
+        if (dist3D > u_MaxCrossDist || length(worldPos.xz - u_CameraPos.xz) < u_MinCrossDist) {
             continue;
         }
 
@@ -269,9 +288,10 @@ void main() {
             float v = (c == 1 || c == 2) ? 1.0 : 0.0;
             vec2 xz = mix(p0, p1, u);
             vec3 relPos = secOrigin + vec3(qx + xz.x, qy + v, qz + xz.y) - u_CameraPos;
-            vec2 tileUV = clamp(vec2(u, 1.0 - v), vec2(0.002), vec2(0.998));
+            vec2 tileUV = clamp(vec2(u, 1.0 - v), vec2(0.015), vec2(0.985));
             writeTerrainVertex(outQuad * 4u + uint(vtx), relPos, packedColor,
                     atlasMin + tileUV * atlasSize, packedLight, packedN, mcEntity, midTex, packedT);
         }
     }
 }
+
