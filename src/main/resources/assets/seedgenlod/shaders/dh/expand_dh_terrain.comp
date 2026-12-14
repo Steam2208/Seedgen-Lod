@@ -255,15 +255,28 @@ uint allocOutputQuads(bool isWater, uint count) {
     return (idx + count <= u_MaxOpaqueQuads) ? idx : 0xFFFFFFFFu;
 }
 
+float waterTopLocalY(vec3 secOrigin, float qy, float scaleY, float seaLevel) {
+    float voxelBot = secOrigin.y + qy * scaleY;
+    float voxelTop = secOrigin.y + (qy + 1.0) * scaleY;
+    if (scaleY > 1.0 && seaLevel > voxelBot && seaLevel <= voxelTop) {
+        return (seaLevel - secOrigin.y) / scaleY;
+    }
+    return qy + 1.0;
+}
+
 vec3 standardCornerLocalPos(
     uint face, float qx, float qy, float qz,
-    float u, float v, float h, float boxHeight
+    float u, float v, float h, float boxHeight,
+    bool isWater, vec3 secOrigin, float scaleY, float seaLevel
 ) {
     float localY;
     if (face == 2u) {
-        localY = qy + boxHeight;
+        localY = isWater ? waterTopLocalY(secOrigin, qy, scaleY, seaLevel) : (qy + boxHeight);
     } else if (face == 3u) {
         localY = qy;
+    } else if (isWater) {
+        float topY = waterTopLocalY(secOrigin, qy + max(0.0, h - 1.0), scaleY, seaLevel);
+        localY = mix(qy, topY, v / max(1.0, h));
     } else {
         localY = qy + v * boxHeight;
     }
@@ -456,7 +469,8 @@ void main() {
                             float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
                             float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
                             vec3 localPos = standardCornerLocalPos(
-                                    face, qx, qy, qz, float(tx) + cu, float(ty) + cv, h, boxHeight);
+                                    face, qx, qy, qz, float(tx) + cu, float(ty) + cv, h, boxHeight,
+                                    isWater, secOrigin, scaleY, u_SeaLevel);
                             vec3 worldPos = secOrigin + localPos;
                             float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
                             uint vColor = tilePackedColor;
@@ -480,7 +494,9 @@ void main() {
                     int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
                     float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
                     float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
-                    vec3 localPos = standardCornerLocalPos(face, qx, qy, qz, cu * w, cv * h, h, boxHeight);
+                    vec3 localPos = standardCornerLocalPos(
+                            face, qx, qy, qz, cu * w, cv * h, h, boxHeight,
+                            isWater, secOrigin, scaleY, u_SeaLevel);
                     vec3 worldPos = secOrigin + localPos;
                     float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
                     uint vColor = quadColorOut;
@@ -521,7 +537,8 @@ void main() {
                             float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
                             float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
                             vec3 localPos = standardCornerLocalPos(
-                                    face, qx, qy, qz, (float(tx) + cu) * stepU, (float(ty) + cv) * stepV, h, boxHeight);
+                                    face, qx, qy, qz, (float(tx) + cu) * stepU, (float(ty) + cv) * stepV, h, boxHeight,
+                                    isWater, secOrigin, scaleY, u_SeaLevel);
                             vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
                             float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
                             uint vColor = qColor;
