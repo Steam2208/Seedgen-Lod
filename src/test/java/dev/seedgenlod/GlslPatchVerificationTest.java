@@ -394,11 +394,13 @@ final class GlslPatchVerificationTest {
                 uniform sampler2D dhDepthTex;
                 uniform mat4 dhProjectionInverse;
                 uniform sampler2DShadow shadow;
+                vec3 SubsurfaceScattering_sun(vec3 a, float s, float d, float lp, float sh, float ds) { return a; }
                 void main() {
                     vec2 lightmap = vec2(0.0f, 1.0f);
                     float LM_shadowMapFallback = min(max(lightmap.y - 0.8f, 0.0f) * 25, 1.0f);
+                    vec3 Direct_SSS = SubsurfaceScattering_sun(vec3(1.0f), 0.0f, 1.0f, 0.5f, 0.0f, 0.0f);
                     float c = vec4(texture(shadow, vec3(0.5f))).x;
-                    iris_FragData0 = vec4(mix(LM_shadowMapFallback, c, 0.5f));
+                    iris_FragData0 = vec4(mix(LM_shadowMapFallback, c, 0.5f) + Direct_SSS.g);
                 }
                 """;
         String patchedBlissLightmap = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
@@ -407,6 +409,8 @@ final class GlslPatchVerificationTest {
                 "if (u_SeedgenShadowEnabled != 0) { lightmap.y = min(lightmap.y, mix(0.689f, 1.0f, seedgen_sampleCompositeSunVisibility())); }"));
         assertEquals(true, patchedBlissLightmap.contains(
                 "float LM_shadowMapFallback = ((min(max(lightmap.y - 0.8f, 0.0f) * 25, 1.0f)) * seedgen_sampleCompositeSunVisibility());"));
+        assertEquals(true, patchedBlissLightmap.contains(
+                "vec3 Direct_SSS = (SubsurfaceScattering_sun(vec3(1.0f), 0.0f, 1.0f, 0.5f, 0.0f, 0.0f) * seedgen_sampleCompositeSunVisibility());"));
 
         // Bliss composite VPS blocker search pass must NOT be treated as a surface pass
         String blissCompositeBlocker = """

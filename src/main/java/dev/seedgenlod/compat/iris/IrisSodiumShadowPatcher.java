@@ -29,7 +29,7 @@ public final class IrisSodiumShadowPatcher {
             "\\b(texture2DLod|textureLod|textureProj|textureOffset|textureGrad|texture2D|texture|shadow2DLod|shadow2D|texelFetchOffset|texelFetch2D|texelFetch)\\s*\\("
     );
     private static final Pattern DISTANT_SHADOW_CALL_PATTERN = Pattern.compile(
-            "\\b(get_screen_space_shadows|get_lightmap_shadows)\\s*\\("
+            "\\b(get_screen_space_shadows|get_lightmap_shadows|SubsurfaceScattering_sun)\\s*\\("
     );
     private static final Pattern BLISS_FALLBACK_DECL_PATTERN = Pattern.compile(
             "\\bfloat\\s+LM_shadowMapFallback\\s*=\\s*([^;]+);"
