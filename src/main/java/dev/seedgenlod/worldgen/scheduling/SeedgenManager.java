@@ -281,9 +281,7 @@ public final class SeedgenManager {
                         detailUpgradeQueuedSet.remove(uKey);
                         int ux = LodWorldPyramid.unpackSx(uKey);
                         int uz = LodWorldPyramid.unpackSz(uKey);
-                        int uDist = Math.max(Math.abs(ux - playerChunk.x), Math.abs(uz - playerChunk.z));
-                        if (uDist < Math.max(0, vanillaRenderDist - 2)
-                                || (activePyramid != null && activePyramid.isChunkAuthored(ux, uz))
+                        if ((activePyramid != null && activePyramid.isChunkAuthored(ux, uz))
                                 || detailUpgradeCompleted.contains(uKey)
                                 || inFlightTasks.contains(uKey)) {
                             continue;
@@ -776,10 +774,9 @@ public final class SeedgenManager {
                 AutonomousWorldGenEngine.DetailPassMode passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
                 AutonomousWorldGenEngine.GeneratedLodColumn col;
                 if (lodLevel == 0) {
-                    int nearDetailRadius = Math.max(vanillaRenderDist + 10, 24);
                     if (undergroundMode) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES;
-                    } else if (isDetailUpgradePass || Config.FAST_SURFACE_MODE.get() || distChunks <= nearDetailRadius) {
+                    } else if (isDetailUpgradePass || Config.FAST_SURFACE_MODE.get()) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_FEATURES;
                     } else {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
@@ -787,7 +784,6 @@ public final class SeedgenManager {
                     col = autoEngine.generateDetailChunk(sx, sz, passMode);
                     if (passMode == AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY) {
                         scheduleDetailUpgrade = !detailUpgradeCompleted.contains(taskKey)
-                                && distChunks >= Math.max(0, vanillaRenderDist - 2)
                                 && (pyramid == null || !pyramid.isChunkAuthored(sx, sz));
                     } else {
                         NoiseGraphCompiler.recordAndTrimSet(detailUpgradeCompleted, detailUpgradeOrder, taskKey, 65536);
