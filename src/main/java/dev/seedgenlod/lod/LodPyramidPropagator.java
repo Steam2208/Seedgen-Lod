@@ -133,10 +133,16 @@ final class LodPyramidPropagator {
                                             childColors, childHasSub ? childSubBoxes : null,
                                             cx, cy, cz, dyStep, childScaleY, parentScaleY)
                                     : 0;
+                            int py = octY + y;
+                            int worldBotY = (psy * 16 + py) * parentScaleY;
+                            if (downsampledSub == 0
+                                    && ((downsampled >>> 24) & 0xFF) == LodSection.TAG_WATER
+                                    && worldBotY < 63 && worldBotY + parentScaleY > 63) {
+                                downsampledSub = LodSection.WATER_SUBBOX_MAGIC | (parentScaleY & 0xFF);
+                            }
                             if (downsampledSub != 0) {
                                 parentAnySub = true;
                             }
-                            int py = octY + y;
                             int pIdx = LodSection.index(px, py, pz);
                             if (pColors[pIdx] != downsampled || pUvs[pIdx] != downsampledUv
                                     || pSubs[pIdx] != downsampledSub || (hasBid && pBids[pIdx] != 0)) {
@@ -382,11 +388,19 @@ final class LodPyramidPropagator {
                         int downsampled = LodVoxelDownsampler.downsampleBoxArray(
                                 childColors, cx, cy, cz, dyStep);
                         sampledColors[ptr] = downsampled;
-                        sampledSubBoxes[ptr] = (((downsampled >>> 24) & 0xFF) == LodSection.TAG_WATER)
+                        int subSampled = (((downsampled >>> 24) & 0xFF) == LodSection.TAG_WATER)
                                 ? LodVoxelDownsampler.downsampleWaterTopSubBox(
                                         childColors, childHasSub ? childSubBoxes : null,
                                         cx, cy, cz, dyStep, childScaleY, parentScaleY)
                                 : 0;
+                        int pyCheck = octY + y;
+                        int worldBotCheck = (psy * 16 + pyCheck) * parentScaleY;
+                        if (subSampled == 0
+                                && ((downsampled >>> 24) & 0xFF) == LodSection.TAG_WATER
+                                && worldBotCheck < 63 && worldBotCheck + parentScaleY > 63) {
+                            subSampled = LodSection.WATER_SUBBOX_MAGIC | (parentScaleY & 0xFF);
+                        }
+                        sampledSubBoxes[ptr] = subSampled;
                         if (childHasSky) {
                             sampledSky[ptr] = LodVoxelDownsampler.downsampleSkyLightBoxArray(
                                     childColors, childSkyLights, downsampled, cx, cy, cz, dyStep);

@@ -502,7 +502,7 @@ final class CoarseLodColumnGenerator {
                             colors[vIdx] = color;
                             uvs[vIdx] = visualMapper.resolveAtlasUv(blockId);
                             if (scaleY > 1 && vy == effWaterVY && blockId == engine.waterId) {
-                                int waterSub = LodSection.encodeWaterTopSubBox((effWaterBlockY + 1) - vy * scaleY, scaleY);
+                                int waterSub = LodSection.encodeSurfaceWaterTopSubBox(effWaterBlockY, vy, scaleY, seaLevel);
                                 if (waterSub != 0) {
                                     if (subBoxes == null) {
                                         subBoxes = new int[LodSection.VOLUME];

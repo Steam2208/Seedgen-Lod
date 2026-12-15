@@ -53,6 +53,27 @@ public final class LodSection implements AutoCloseable {
         return WATER_SUBBOX_MAGIC | (localTopBlocks & 0xFF);
     }
 
+    /**
+     * Encodes the exact sub-voxel top height for a water surface voxel at coarse block range
+     * {@code [vy * scaleY, (vy + 1) * scaleY)}, explicitly tagging full-cell surfaces whose voxel
+     * straddles {@code seaLevel} so coarse shaders never clamp a {@code seaLevel + 1} lake down.
+     */
+    public static int encodeSurfaceWaterTopSubBox(int waterBlockTopY, int vy, int scaleY, int seaLevel) {
+        int localTopBlocks = (waterBlockTopY + 1) - vy * scaleY;
+        if (scaleY <= 1 || localTopBlocks <= 0 || localTopBlocks > scaleY) {
+            return 0;
+        }
+        if (localTopBlocks < scaleY) {
+            return WATER_SUBBOX_MAGIC | (localTopBlocks & 0xFF);
+        }
+        int voxelBot = vy * scaleY;
+        int voxelTop = voxelBot + scaleY;
+        if (seaLevel > voxelBot && seaLevel < voxelTop) {
+            return WATER_SUBBOX_MAGIC | (scaleY & 0xFF);
+        }
+        return 0;
+    }
+
     public static boolean isWaterTopSubBox(int subBox) {
         return (subBox & WATER_SUBBOX_MAGIC) != 0;
     }
@@ -938,16 +959,39 @@ public final class LodSection implements AutoCloseable {
      * preventing partial child propagation from leaving empty 1-chunk sky strips.
      */
     public synchronized boolean fillCoarseColumns(int[] srcColors, long[] srcUvs) {
+        return fillCoarseColumns(srcColors, srcUvs, null);
+    }
+
+    /**
+     * Fills coarse section data ONLY into columns not yet refined from a finer LOD child,
+     * preventing partial child propagation from leaving empty 1-chunk sky strips while
+     * preserving sub-voxel water top heights across all coarse LOD levels.
+     */
+    public synchronized boolean fillCoarseColumns(
+            int[] srcColors,
+            long[] srcUvs,
+            @Nullable int[] srcSubBoxes
+    ) {
         if (refinedColCount >= 256) {
             return false;
         }
         if (refinedColCount == 0) {
-            fillFromArray(srcColors, srcUvs);
+            fillFromArray(srcColors, srcUvs, srcSubBoxes, null);
             return true;
         }
+        boolean srcHasSub = false;
+        if (srcSubBoxes != null) {
+            for (int i = 0; i < VOLUME; i++) {
+                if (srcSubBoxes[i] != 0) {
+                    srcHasSub = true;
+                    break;
+                }
+            }
+        }
+        boolean trackSub = hasSubBoxes || srcHasSub;
         SectionScratch s = SCRATCH.get();
         Arrays.fill(s.secUvs, 0L);
-        if (hasSubBoxes) Arrays.fill(s.secSubBoxes, 0);
+        if (trackSub) Arrays.fill(s.secSubBoxes, 0);
         if (hasBlockIds) Arrays.fill(s.secBlockIds, 0);
         extractToScratchLocked(
                 s.secColors, s.secUvs,
@@ -965,12 +1009,13 @@ public final class LodSection implements AutoCloseable {
                     int idx = index(x, y, z);
                     int argb = srcColors[idx];
                     long uv = argb != 0 ? srcUvs[idx] : 0L;
+                    int sb = (argb != 0 && srcSubBoxes != null) ? srcSubBoxes[idx] : 0;
                     if (s.secColors[idx] != argb || s.secUvs[idx] != uv
-                            || (hasSubBoxes && s.secSubBoxes[idx] != 0)
+                            || (trackSub && s.secSubBoxes[idx] != sb)
                             || (hasBlockIds && s.secBlockIds[idx] != 0)) {
                         s.secColors[idx] = argb;
                         s.secUvs[idx] = uv;
-                        if (hasSubBoxes) s.secSubBoxes[idx] = 0;
+                        if (trackSub) s.secSubBoxes[idx] = sb;
                         if (hasBlockIds) s.secBlockIds[idx] = 0;
                         anyChanged = true;
                     }
@@ -980,7 +1025,7 @@ public final class LodSection implements AutoCloseable {
         if (anyChanged) {
             fillFromArray(
                     s.secColors, s.secUvs,
-                    hasSubBoxes ? s.secSubBoxes : null,
+                    trackSub ? s.secSubBoxes : null,
                     hasBlockIds ? s.secBlockIds : null
             );
         }

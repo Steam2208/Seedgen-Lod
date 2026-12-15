@@ -765,14 +765,16 @@ public final class LodWorldPyramid implements AutoCloseable {
                     if (sec.lodLevel > 0) {
                         int[] diskColors;
                         long[] diskUvs;
+                        int[] diskSubBoxes;
                         synchronized (sec) {
                             diskColors = sec.exportColorsForDisk();
                             diskUvs = sec.exportUvsForDisk();
+                            diskSubBoxes = sec.exportSubBoxesForDisk();
                         }
                         boolean changed;
                         synchronized (existing) {
                             boolean prevDirtyDisk = existing.isDirtyDisk();
-                            changed = existing.fillCoarseColumns(diskColors, diskUvs);
+                            changed = existing.fillCoarseColumns(diskColors, diskUvs, diskSubBoxes);
                             if (!prevDirtyDisk && changed) {
                                 existing.clearDirtyDisk();
                             }

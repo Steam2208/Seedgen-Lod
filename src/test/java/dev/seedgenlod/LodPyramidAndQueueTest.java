@@ -1976,4 +1976,87 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void coarseWaterPreservesSubBoxesAcrossPartialRefinementAndSeaLevelPlusOne(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setStorage(storage);
+
+            int water = (LodSection.TAG_WATER << 24) | 0x002E64B8;
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x007A7A7A;
+
+            // 1. Authoritative LOD0 water at y=63 (surface top=64, seaLevel+1) must NOT collapse to seaLevel=63 in LOD1/LOD2
+            int[] lod0C = new int[LodSection.VOLUME];
+            long[] lod0U = new long[LodSection.VOLUME];
+            for (int z = 0; z < 4; z++) {
+                for (int x = 0; x < 4; x++) {
+                    lod0C[LodSection.index(x, 14, z)] = water; // world y=62
+                    lod0U[LodSection.index(x, 14, z)] = 20L;
+                    lod0C[LodSection.index(x, 15, z)] = water; // world y=63 -> top=64
+                    lod0U[LodSection.index(x, 15, z)] = 20L;
+                }
+            }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(3, lod0C, lod0U))
+            ));
+            LodSection lod1FromChild = pyramid.getSection(1, 0, 1, 0);
+            assertNotNull(lod1FromChild);
+            assertEquals(LodSection.WATER_SUBBOX_MAGIC | 2, lod1FromChild.getSubBox(0, 15, 0),
+                    "LOD1 water reaching y=64 must carry explicit WATER_SUBBOX_MAGIC | scaleY so seaLevel clamp won't drop it");
+            LodSection lod2FromChild = pyramid.getSection(2, 0, 0, 0);
+            assertNotNull(lod2FromChild);
+            assertEquals(LodSection.WATER_SUBBOX_MAGIC | 4, lod2FromChild.getSubBox(0, 15, 0),
+                    "LOD2 water reaching y=64 must keep explicit WATER_SUBBOX_MAGIC | 4");
+
+            // 2. Coarse LOD2 column ingestion into partially-refined section (where column (0,0) came from LOD0)
+            // must preserve subBoxes for all unrefined columns (e.g. elevated lake at y=69 -> top=70, local=2 in [68..71]).
+            int[] coarseC = new int[LodSection.VOLUME];
+            long[] coarseU = new long[LodSection.VOLUME];
+            int[] coarseSb = new int[LodSection.VOLUME];
+            int lakeSub = LodSection.encodeSurfaceWaterTopSubBox(69, 17, 4, 63); // sy=1, ly=1 -> vy=17 -> [68..71], top=70 (+2)
+            assertEquals(LodSection.WATER_SUBBOX_MAGIC | 2, lakeSub);
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    int bedIdx = LodSection.index(x, 0, z);
+                    coarseC[bedIdx] = stone; coarseU[bedIdx] = 10L;
+                    int watIdx = LodSection.index(x, 1, z);
+                    coarseC[watIdx] = water; coarseU[watIdx] = 20L;
+                    coarseSb[watIdx] = lakeSub;
+                }
+            }
+            // Seed refined chunk at (0,0) in LOD2 (sy=1, ly=1) first so refinedColCount > 0 before coarse arrival
+            int[] partC = new int[LodSection.VOLUME];
+            long[] partU = new long[LodSection.VOLUME];
+            for (int z = 0; z < 4; z++) {
+                for (int x = 0; x < 4; x++) {
+                    partC[LodSection.index(x, 5, z)] = stone; partU[LodSection.index(x, 5, z)] = 10L;
+                }
+            }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, partC, partU))
+            ));
+            LodSection targetLod2 = pyramid.getOrCreateSection(2, 0, 1, 0);
+            assertEquals(true, targetLod2.getRefinedColCount() > 0);
+
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    2, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(1, coarseC, coarseU, coarseSb, null))
+            ));
+            assertEquals(lakeSub, targetLod2.getSubBox(8, 1, 8),
+                    "Coarse LOD2 ingest into partially-refined section must preserve subBoxes for unrefined columns");
+
+            // 3. Disk save + merge into an existing section must preserve subBoxes too
+            storage.saveColumn(2, 0, 0, List.of(targetLod2));
+            LodSection freshTarget = new LodSection(pyramid.getBrickPool(), 2, 0, 1, 0);
+            freshTarget.markColumnRefined(0, 0);
+            var diskLoaded = storage.loadColumn(2, 0, 0);
+            assertNotNull(diskLoaded);
+            LodSection sec1 = diskLoaded.stream().filter(s -> s.sy == 1).findFirst().orElseThrow();
+            assertEquals(true, freshTarget.fillCoarseColumns(
+                    sec1.exportColorsForDisk(), sec1.exportUvsForDisk(), sec1.exportSubBoxesForDisk()));
+            assertEquals(lakeSub, freshTarget.getSubBox(8, 1, 8));
+            diskLoaded.forEach(LodSection::close);
+            freshTarget.close();
+        }
+    }
+
 }

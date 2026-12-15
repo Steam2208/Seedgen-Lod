@@ -596,31 +596,95 @@ final class LodMesherVerificationTest {
             assertEquals(1, LodSection.decodeWaterTopBlocks(lod2.getSubBox(0, 10, 0), 4),
                     "LOD2 lake voxel [104..108) must preserve exact surface +1 -> 105");
 
-            // Check greedy meshing splits distinct water heights and forwards packedSubBoxes
+            // Check greedy meshing splits distinct water heights, skips outer-border curtains & undersides,
+            // and seals internal height steps against known air neighbors.
             LodGreedyMesher.SectionMeshData lod1Mesh = LodGreedyMesher.mesh(lod1);
             int flatLakeTopQuads = 0;
             int stepWaterTopQuads = 0;
+            int stepSideQuads = 0;
             int[] q = lod1Mesh.packedQuads();
             int[] sb = lod1Mesh.packedSubBoxes();
             assertNotNull(sb);
             for (int i = 0; i < lod1Mesh.quadCount(); i++) {
                 int w0 = q[i * 4];
+                int qx = w0 & 0xF;
+                int qz = (w0 >>> 8) & 0xF;
                 int face = (w0 >>> 20) & 0x7;
                 int tag = (q[i * 4 + 1] >>> 24) & 0xFF;
                 if (tag == LodSection.TAG_WATER) {
-                    assertEquals(LodGreedyMesher.FACE_POS_Y, face,
-                            "Water must emit only flat top surface quads (+Y), never vertical side walls or undersides");
-                }
-                if (tag == LodSection.TAG_WATER && face == LodGreedyMesher.FACE_POS_Y) {
-                    if (sb[i] == LodSection.encodeWaterTopSubBox(1, 2)) {
-                        flatLakeTopQuads++;
-                    } else if (sb[i] == 0) {
-                        stepWaterTopQuads++;
+                    assertNotEquals(LodGreedyMesher.FACE_NEG_Y, face,
+                            "Water must never emit bottom/underside faces");
+                    if (face == LodGreedyMesher.FACE_NEG_X) {
+                        assertNotEquals(0, qx, "Outer missing-neighbor border must suppress water curtains");
+                    }
+                    if (face == LodGreedyMesher.FACE_NEG_Z) {
+                        assertNotEquals(0, qz, "Outer missing-neighbor border must suppress water curtains");
+                    }
+                    if (face == LodGreedyMesher.FACE_POS_Y) {
+                        if (sb[i] == LodSection.encodeWaterTopSubBox(1, 2)) {
+                            flatLakeTopQuads++;
+                        } else if (sb[i] == 0) {
+                            stepWaterTopQuads++;
+                        }
+                    } else {
+                        stepSideQuads++;
                     }
                 }
             }
             assertEquals(1, flatLakeTopQuads, "2x2 lake sheet at y=105 must greedy-merge into 1 quad with WATER subBox");
             assertEquals(1, stepWaterTopQuads, "Adjacent y=106 water must stay in a separate quad");
+            assertEquals(true, stepSideQuads > 0, "Internal water height steps against known air must seal without black gaps");
+        }
+    }
+
+    @Test
+    void flatWaterSurroundedBySameLevelWaterAndShoreEmitsOnlyTopFacesAcrossLods() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int water = (LodSection.TAG_WATER << 24) | 0x002E64B8;
+            int sand = (LodSection.TAG_OPAQUE << 24) | 0x00D8CB9A;
+            int[] centerC = new int[LodSection.VOLUME];
+            long[] centerU = new long[LodSection.VOLUME];
+            int[] centerSb = new int[LodSection.VOLUME];
+            int[] eastC = new int[LodSection.VOLUME];
+            long[] eastU = new long[LodSection.VOLUME];
+            int[] eastSb = new int[LodSection.VOLUME];
+
+            int seaSub = LodSection.encodeSurfaceWaterTopSubBox(62, 15, 4, 63); // LOD2 y=15 covers [60..63]
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    int bed = LodSection.index(x, 14, z);
+                    centerC[bed] = sand; centerU[bed] = 10L;
+                    eastC[bed] = sand; eastU[bed] = 10L;
+                    int idx = LodSection.index(x, 15, z);
+                    if (x == 0 || z == 0 || z == 15) {
+                        centerC[idx] = sand; centerU[idx] = 10L;
+                    } else {
+                        centerC[idx] = water; centerU[idx] = 20L; centerSb[idx] = seaSub;
+                    }
+                    eastC[idx] = water; eastU[idx] = 20L; eastSb[idx] = seaSub;
+                }
+            }
+            LodSection center = pyramid.getOrCreateSection(2, 0, 0, 0);
+            center.fillFromArray(centerC, centerU, centerSb, null);
+            LodSection east = pyramid.getOrCreateSection(2, 1, 0, 0);
+            east.fillFromArray(eastC, eastU, eastSb, null);
+
+            LodSection[] neighbors = new LodSection[6];
+            neighbors[LodGreedyMesher.FACE_POS_X] = east;
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(center, neighbors);
+            int waterTops = 0;
+            for (int i = 0; i < mesh.quadCount(); i++) {
+                int w0 = mesh.packedQuads()[i * 4];
+                int face = (w0 >>> 20) & 0x7;
+                int tag = (mesh.packedQuads()[i * 4 + 1] >>> 24) & 0xFF;
+                if (tag == LodSection.TAG_WATER) {
+                    assertEquals(LodGreedyMesher.FACE_POS_Y, face,
+                            "Flat water bounded by same-height water and opaque shores must emit only +Y top surfaces");
+                    assertEquals(seaSub, mesh.packedSubBoxes()[i]);
+                    waterTops++;
+                }
+            }
+            assertEquals(true, waterTops >= 1);
         }
     }
 

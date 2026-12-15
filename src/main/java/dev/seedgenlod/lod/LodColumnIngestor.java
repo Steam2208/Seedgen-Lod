@@ -143,6 +143,10 @@ final class LodColumnIngestor {
         LodPyramidScratch ws = LodPyramidScratch.get();
         int[] bufC = ws.secColors;
         long[] bufUv = ws.secUvs;
+        int[] bufSub = ws.secSubBoxes;
+        int directWaterSub = (scaleY > 1 && col.hasWaterSea())
+                ? LodSection.encodeSurfaceWaterTopSubBox(col.seaLevel() - 1, worldSeaVoxelY, scaleY, col.seaLevel())
+                : 0;
 
         for (int sy = minSy; sy <= maxSy; sy++) {
             final int secY = sy;
@@ -152,7 +156,11 @@ final class LodColumnIngestor {
 
             Arrays.fill(bufC, 0);
             Arrays.fill(bufUv, 0L);
+            if (directWaterSub != 0) {
+                Arrays.fill(bufSub, 0);
+            }
             boolean anyVoxel = false;
+            boolean anySub = false;
 
             for (int gz = 0; gz < 8; gz++) {
                 for (int gx = 0; gx < 8; gx++) {
@@ -184,9 +192,14 @@ final class LodColumnIngestor {
                         for (int ly = minVoxelY; ly <= maxVoxelY; ly++) {
                             int c;
                             long uv;
+                            int sb = 0;
                             if (ly > topVoxelY) {
                                 c = waterColor;
                                 uv = waterUv;
+                                if (directWaterSub != 0 && ly == seaVoxelY) {
+                                    sb = directWaterSub;
+                                    anySub = true;
+                                }
                             } else if (ly == topVoxelY) {
                                 c = topColor;
                                 uv = topUv;
@@ -204,6 +217,12 @@ final class LodColumnIngestor {
                             bufC[i10] = c; bufUv[i10] = uv;
                             bufC[i01] = c; bufUv[i01] = uv;
                             bufC[i11] = c; bufUv[i11] = uv;
+                            if (directWaterSub != 0) {
+                                bufSub[i00] = sb;
+                                bufSub[i10] = sb;
+                                bufSub[i01] = sb;
+                                bufSub[i11] = sb;
+                            }
                             anyVoxel = true;
                         }
                     }
@@ -242,7 +261,7 @@ final class LodColumnIngestor {
 
             if (anyVoxel) {
                 synchronized (lodSec) {
-                    lodSec.fillFromArray(bufC, bufUv);
+                    lodSec.fillFromArray(bufC, bufUv, anySub ? bufSub : null, null);
                     lodSec.collapseInterior();
                 }
                 pyramid.addDirtyMeshKeyOnly(key);
@@ -379,7 +398,7 @@ final class LodColumnIngestor {
                     sec.setOriginFlags(LodSection.ORIGIN_SEEDGEN);
                     changed = true;
                 } else {
-                    changed = sec.fillCoarseColumns(secData.colors(), secData.uvs());
+                    changed = sec.fillCoarseColumns(secData.colors(), secData.uvs(), secData.subBoxes());
                     if (secData.skyLights() != null && sec.getRefinedColCount() == 0) {
                         sec.setSkyLightGrid(secData.skyLights());
                     }
