@@ -214,7 +214,7 @@ void main() {
         return;
     }
 
-    if (u_HiZEnabled != 0 && sec.drawInfo.z >= 1u && horizontalDist > u_VanillaCutoffSq + 64.0) {
+    if (u_HiZEnabled != 0 && horizontalDist > u_VanillaCutoffSq + 16.0) {
         if (isOccludedByPrevHiZ(minWorld, maxWorld)) {
             atomicAdd(hizOccluded, 1u);
             return;

@@ -180,7 +180,7 @@ uint dhNormalIndex(uint face) {
     return 1u;                 // +Y for cross plants
 }
 
-uint inferDhMaterialId(bool isWater, bool isLava, bool isEmissive, bool isFoliageCutout, vec3 rgb) {
+uint inferDhMaterialId(bool isLod0, bool isWater, bool isLava, bool isEmissive, bool isFoliageCutout, vec3 rgb) {
     if (isWater) {
         return 12u; // DH_BLOCK_WATER
     }
@@ -191,7 +191,9 @@ uint inferDhMaterialId(bool isWater, bool isLava, bool isEmissive, bool isFoliag
         return 15u; // DH_BLOCK_ILLUMINATED
     }
     if (isFoliageCutout) {
-        return (rgb.g > rgb.r * 1.03 && rgb.g > rgb.b * 1.08) ? 1u : 13u; // LEAVES / GRASS
+        // Restrict expensive shaderpack DH_BLOCK_LEAVES (SSS + dither discard) to LOD0 only;
+        // distant canopy forests render cleanly as DH_BLOCK_GRASS without alpha/SSS overhead.
+        return (isLod0 && rgb.g > rgb.r * 1.03 && rgb.g > rgb.b * 1.08) ? 1u : 13u;
     }
     if (rgb.r > 0.82 && rgb.g > 0.82 && rgb.b > 0.85) {
         return 8u; // DH_BLOCK_SNOW
@@ -426,7 +428,8 @@ void main() {
         float shade = (isEmissive || face >= 6u) ? 0.98 : dhFaceShade(face);
         uint aByteOut = isWater ? 175u : 255u;
 
-        bool isCutoutFoliage = false;
+        bool isFoliageTag = (alphaByte == 0xFBu);
+        bool isCutoutFoliage = isFoliageTag;
         vec3 texAvg = vec3(1.0);
         if (!isWater && !isLava && shape == 0u && atlasSize.x > 0.0 && atlasSize.y > 0.0) {
             vec4 m3 = textureLod(u_BlockAtlas, midTex, 3.0);
@@ -460,7 +463,7 @@ void main() {
             float caveDark = smoothstep(9.0, 14.0, float(skyAtten));
             rgb *= mix(vec3(1.0), vec3(0.88, 0.90, 0.96), caveDark);
         }
-        uint dhMatId = inferDhMaterialId(isWater, isLava, isEmissive, isCutoutFoliage || face >= 6u, rgb);
+        uint dhMatId = inferDhMaterialId(isLod0, isWater, isLava, isEmissive, isCutoutFoliage || face >= 6u, rgb);
         uint packedColor = uint(round(rgb.r * 255.0))
                          | (uint(round(rgb.g * 255.0)) << 8u)
                          | (uint(round(rgb.b * 255.0)) << 16u)
@@ -505,10 +508,10 @@ void main() {
             uint waterSubBox = isWater ? subBoxes[quadIdx] : 0u;
 
             if (isLod0 && (iw > 1 || ih > 1)) {
-                // Cap single-thread LOD0 subdivision to 4x4 (max 4m step matching near sun-shadow clipmap)
-                // so 16x16 greedy quads never stall a 64-thread warp for 256 serial iterations.
-                int subW = isWater ? min(iw, 2) : min(iw, 4);
-                int subH = isWater ? min(ih, 2) : min(ih, 4);
+                // Keep LOD0 micro-grain lightweight: skip subdivision on foliage canopies and cap solid/water to 2x2.
+                int maxSub = isCutoutFoliage ? 1 : 2;
+                int subW = min(iw, maxSub);
+                int subH = min(ih, maxSub);
                 float stepU = w / float(subW);
                 float stepV = h / float(subH);
                 uint batchBase = allocOutputQuads(isWater, uint(subW * subH));
@@ -567,10 +570,7 @@ void main() {
             } else {
                 int subW = 1;
                 int subH = 1;
-                if (!isWater && scaleXZ <= 8.5) {
-                    subW = min(iw, 2);
-                    subH = min(ih, 2);
-                } else if (isWater && face == 2u && scaleXZ <= 2.5 && (iw >= 8 || ih >= 8)) {
+                if (isWater && face == 2u && scaleXZ <= 2.5 && (iw >= 8 || ih >= 8)) {
                     subW = (iw >= 8) ? 2 : 1;
                     subH = (ih >= 8) ? 2 : 1;
                 }

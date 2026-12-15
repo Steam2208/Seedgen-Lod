@@ -438,7 +438,11 @@ public final class LodGreedyMesher {
                             maskColor[mIdx] = resolvedColor;
                             maskUv[mIdx] = secUvs[idx];
                             int waterAtten = (targetTag == 0) ? computeWaterAttenuationAbove(secColors, neighborPlanes, x, y, z) : 0;
-                            maskAtten[mIdx] = (byte) Math.max(caveAtten, waterAtten);
+                            int combinedAtten = Math.max(caveAtten, waterAtten);
+                            if (((resolvedColor >>> 24) & 0xFF) == LodSection.TAG_FOLIAGE_OPAQUE) {
+                                combinedAtten = (combinedAtten >= 12) ? 14 : (combinedAtten & ~0x3);
+                            }
+                            maskAtten[mIdx] = (byte) combinedAtten;
                             if (trackWaterSubBoxes) {
                                 int sb = secSubBoxes[idx];
                                 maskSubBox[mIdx] = LodSection.isWaterTopSubBox(sb) ? sb : 0;

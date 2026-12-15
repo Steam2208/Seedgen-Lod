@@ -493,7 +493,7 @@ void main() {
             }
             vec3 whiteSample = hasSolidUv ? max(textureLod(u_BlockAtlas, u_SolidUv, 0.0).rgb, vec3(0.25)) : vec3(1.0);
 
-            if (isLod0 && (iw > 1 || ih > 1)) {
+            if (isLod0 && !bakeSolidCutout && (iw > 1 || ih > 1)) {
                 uint batchBase = allocOutputQuads(isWater, uint(iw * ih));
                 if (batchBase == 0xFFFFFFFFu) continue;
                 vec2 outUvBase = bakeSolidCutout ? u_SolidUv : midTex;
