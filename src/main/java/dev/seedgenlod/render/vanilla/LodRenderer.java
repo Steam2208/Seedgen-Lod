@@ -86,6 +86,8 @@ public final class LodRenderer {
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet touchedColumns = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     @Nullable
     private PipelineSelector.Selection cutoutSelectionThisFrame;
+    @Nullable
+    private PipelineSelector.Mode lastOpaquePipelineMode;
     private boolean cutoutRenderedThisFrame = false;
     private boolean sunShadowsUpdatedThisFrame = false;
     private int cachedVanillaChunkX = Integer.MIN_VALUE;
@@ -370,8 +372,14 @@ public final class LodRenderer {
         );
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CUT, System.nanoTime() - cpuCutStartNs);
         long cpuCullStartNs = System.nanoTime();
-        boolean allowHiZ = selection.mode() != PipelineSelector.Mode.DH_COMPAT;
-        float hiZRenderScale = shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f;
+        if (lastOpaquePipelineMode != null && lastOpaquePipelineMode != selection.mode()) {
+            frustumHiZStage.invalidateHiZ();
+        }
+        lastOpaquePipelineMode = selection.mode();
+        boolean allowHiZ = true;
+        float hiZRenderScale = (shaderActive && selection.mode() != PipelineSelector.Mode.DH_COMPAT)
+                ? IrisCompat.getActiveTaaRenderScale()
+                : 1.0f;
         float modelMaxDist = computeModelMaxDist(
                 vanillaCutoffBlocks, effectiveFocal, focusTarget.active(), focusTarget.zoomFactor());
         frustumHiZStage.runFrustumCull(
@@ -412,7 +420,8 @@ public final class LodRenderer {
                 sectionCount,
                 gpuProfiler,
                 shadowPipeline.getClipmap(),
-                (depthTex, w, h) -> frustumHiZStage.buildHiZPyramid(gpuProfiler, depthTex, w, h, viewProj, camPos),
+                (depthTex, w, h, customViewProj) -> frustumHiZStage.buildHiZPyramid(
+                        gpuProfiler, depthTex, w, h, customViewProj != null ? customViewProj : viewProj, camPos),
                 vanillaCoverage
         );
 

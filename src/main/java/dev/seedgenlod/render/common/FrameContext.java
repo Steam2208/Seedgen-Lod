@@ -36,7 +36,11 @@ public record FrameContext(
 ) {
     @FunctionalInterface
     public interface DepthConsumer {
-        void accept(int depthTex, int width, int height);
+        void accept(int depthTex, int width, int height, @Nullable Matrix4f customViewProj);
+
+        default void accept(int depthTex, int width, int height) {
+            accept(depthTex, width, height, null);
+        }
     }
 }
 
