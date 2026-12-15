@@ -353,8 +353,8 @@ final class DhShaderBridge {
             if (vanillaDepthTex > 0) {
                 DhDepthMaskPass.runDhDepthMaskPass(2, vanillaDepthTex, width, height);
             }
-            GL11C.glEnable(GL11C.GL_CULL_FACE);
-            GL11C.glCullFace(GL11C.GL_BACK);
+            // Water meshes emit flat +Y top surfaces without undersides; disable culling so they render from underwater too
+            GL11C.glDisable(GL11C.GL_CULL_FACE);
 
             Minecraft mc = Minecraft.getInstance();
             int minY = mc.level != null ? mc.level.getMinBuildHeight() : -64;

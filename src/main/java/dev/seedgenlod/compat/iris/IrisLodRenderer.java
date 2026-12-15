@@ -468,8 +468,13 @@ public final class IrisLodRenderer implements LodRenderPipeline {
             GL11C.glEnable(GL11C.GL_DEPTH_TEST);
             GL11C.glDepthFunc(GL11C.GL_LEQUAL);
             GL11C.glDepthMask(true);
-            GL11C.glEnable(GL11C.GL_CULL_FACE);
-            GL11C.glCullFace(GL11C.GL_BACK);
+            if (translucent) {
+                // Keep flat water surfaces visible when viewed from below (underwater)
+                GL11C.glDisable(GL11C.GL_CULL_FACE);
+            } else {
+                GL11C.glEnable(GL11C.GL_CULL_FACE);
+                GL11C.glCullFace(GL11C.GL_BACK);
+            }
             if (translucent) {
                 GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
                 GL11C.glPolygonOffset(-0.5f, -2.0f);
