@@ -31,6 +31,30 @@ final class CoarseLodColumnGenerator {
         final int[] topIds = new int[GRID_PAD_VOL];
         final int[] subIds = new int[GRID_PAD_VOL];
         final int[] biomeIds = new int[GRID_PAD_VOL];
+
+        final int[] colSurfaceYs = new int[256];
+        final int[] colBiomeIds = new int[256];
+        final int[] colTopBlockIds = new int[256];
+        final int[] colSubBlockIds = new int[256];
+        final int[] colCliffBlockIds = new int[256];
+        final int[] colBottomVY = new int[256];
+        final int[] colWaterTopBlockY = new int[256];
+        final int[] colWaterTopVY = new int[256];
+        final int[] providerTopIds = new int[256];
+        final int[] providerSubIds = new int[256];
+        final boolean[] hasWaterColumn = new boolean[256];
+        final boolean[] uplandRiver = new boolean[256];
+        final boolean[] snowColumn = new boolean[256];
+
+        final boolean[] structureOccupied = new boolean[256];
+        final int[] structBaseVY = new int[256];
+        final int[] structWallTopVY = new int[256];
+        final int[] structRoofTopVY = new int[256];
+        final int[] structWallBlock = new int[256];
+        final int[] structRoofBlock = new int[256];
+
+        final int[] stageColors = new int[LodSection.VOLUME];
+        final long[] stageUvs = new long[LodSection.VOLUME];
     }
 
     private static final ThreadLocal<CoarseGridScratch> GRID_SCRATCH = ThreadLocal.withInitial(CoarseGridScratch::new);
@@ -70,18 +94,21 @@ final class CoarseLodColumnGenerator {
         int seaLevel = terrain.getSeaLevel();
         int minFloorVY = Math.floorDiv(-48, scaleY);
 
-        int[] surfaceYs = new int[256];
-        int[] biomeIds = new int[256];
-        int[] topBlockIds = new int[256];
-        int[] subBlockIds = new int[256];
-        int[] cliffBlockIds = new int[256];
-        int[] colBottomVY = new int[256];
-        int[] colWaterTopBlockY = new int[256];
-        int[] colWaterTopVY = new int[256];
-        boolean[] hasWaterColumn = new boolean[256];
-        boolean[] uplandRiver = new boolean[256];
+        CoarseGridScratch gs = GRID_SCRATCH.get();
+        int[] surfaceYs = gs.colSurfaceYs;
+        int[] biomeIds = gs.colBiomeIds;
+        int[] topBlockIds = gs.colTopBlockIds;
+        int[] subBlockIds = gs.colSubBlockIds;
+        int[] cliffBlockIds = gs.colCliffBlockIds;
+        int[] colBottomVY = gs.colBottomVY;
+        int[] colWaterTopBlockY = gs.colWaterTopBlockY;
+        int[] colWaterTopVY = gs.colWaterTopVY;
+        boolean[] hasWaterColumn = gs.hasWaterColumn;
+        boolean[] uplandRiver = gs.uplandRiver;
         Arrays.fill(colWaterTopBlockY, Integer.MIN_VALUE);
         Arrays.fill(colWaterTopVY, Integer.MIN_VALUE);
+        Arrays.fill(hasWaterColumn, false);
+        Arrays.fill(uplandRiver, false);
 
         int minVoxelY = Integer.MAX_VALUE;
         int maxVoxelY = Integer.MIN_VALUE;
@@ -92,14 +119,14 @@ final class CoarseLodColumnGenerator {
         int sampleOffset = scaleXZ >> 1;
 
         boolean useExactChunkCache = (lodLevel <= 1);
-        boolean[] snowColumn = new boolean[256];
+        boolean[] snowColumn = gs.snowColumn;
+        Arrays.fill(snowColumn, false);
         LodTerrainProvider terrainProvider = terrain.getTerrainProvider();
         int[] providerGridH = null;
         int[] providerTopIds = null;
         int[] providerSubIds = null;
 
         if (terrainProvider != null) {
-            CoarseGridScratch gs = GRID_SCRATCH.get();
             Arrays.fill(gs.waterTops, Integer.MIN_VALUE);
             terrainProvider.sampleGridWithWater(
                     originWx + sampleOffset - scaleXZ,
@@ -113,8 +140,8 @@ final class CoarseLodColumnGenerator {
                     gs.biomeIds
             );
             providerGridH = gs.heights;
-            providerTopIds = new int[256];
-            providerSubIds = new int[256];
+            providerTopIds = gs.providerTopIds;
+            providerSubIds = gs.providerSubIds;
             for (int lz = 0; lz < 16; lz++) {
                 int gRow = (lz + 1) * GRID_PAD_SIZE;
                 for (int lx = 0; lx < 16; lx++) {
@@ -179,6 +206,8 @@ final class CoarseLodColumnGenerator {
 
         // Sample 1-cell border outside this section so cliff walls connect seamlessly with neighboring coarse sections
         int minColBottomVY = Integer.MAX_VALUE;
+        int cachedLowerBiomeId = Integer.MIN_VALUE;
+        String cachedLowerBiomeKey = "";
         for (int lz = 0; lz < 16; lz++) {
             int wz = originWz + lz * scaleXZ + sampleOffset;
             for (int lx = 0; lx < 16; lx++) {
@@ -232,7 +261,11 @@ final class CoarseLodColumnGenerator {
                         Math.min(Math.min(hLU, hRU), Math.min(hLD, hRD))
                 ));
                 int maxNeighborH = Math.max(h, Math.max(Math.max(hL, hR), Math.max(hU, hD)));
-                String lowerBiomeKey = biomeColorMap.getBiomeKey(bId).toLowerCase();
+                if (bId != cachedLowerBiomeId) {
+                    cachedLowerBiomeId = bId;
+                    cachedLowerBiomeKey = biomeColorMap.getBiomeKey(bId).toLowerCase();
+                }
+                String lowerBiomeKey = cachedLowerBiomeKey;
 
                 if (lodLevel >= 2 && lodLevel <= 5) {
                     StreamsReflowingRunner streams = engine.getStreamsReflowingRunner();
@@ -340,12 +373,13 @@ final class CoarseLodColumnGenerator {
             List<ExactSeedStructurePlacer.MacroStructureBox> macroBoxes =
                     structurePlacer.collectMacroFootprints(originWx, originWz, maxWx, maxWz);
             if (!macroBoxes.isEmpty()) {
-                structureOccupied = new boolean[256];
-                structBaseVY = new int[256];
-                structWallTopVY = new int[256];
-                structRoofTopVY = new int[256];
-                structWallBlock = new int[256];
-                structRoofBlock = new int[256];
+                structureOccupied = gs.structureOccupied;
+                structBaseVY = gs.structBaseVY;
+                structWallTopVY = gs.structWallTopVY;
+                structRoofTopVY = gs.structRoofTopVY;
+                structWallBlock = gs.structWallBlock;
+                structRoofBlock = gs.structRoofBlock;
+                Arrays.fill(structureOccupied, false);
                 Arrays.fill(structRoofTopVY, Integer.MIN_VALUE);
 
                 for (int lz = 0; lz < 16; lz++) {
@@ -355,7 +389,12 @@ final class CoarseLodColumnGenerator {
                         int cellX0 = originWx + lx * scaleXZ;
                         int cellX1 = cellX0 + scaleXZ - 1;
                         int idx = (lz << 4) | lx;
-                        String bKey = biomeColorMap.getBiomeKey(biomeIds[idx]).toLowerCase();
+                        int sbId = biomeIds[idx];
+                        if (sbId != cachedLowerBiomeId) {
+                            cachedLowerBiomeId = sbId;
+                            cachedLowerBiomeKey = biomeColorMap.getBiomeKey(sbId).toLowerCase();
+                        }
+                        String bKey = cachedLowerBiomeKey;
                         int surfY = surfaceYs[idx];
                         int topVY = quantizeSurfaceVoxelY(surfY, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], uplandRiver[idx]);
 
@@ -440,8 +479,10 @@ final class CoarseLodColumnGenerator {
         int minVisibleSecY = Integer.MAX_VALUE;
         int maxVisibleSecY = Integer.MIN_VALUE;
         for (int secY = minSecY; secY <= maxSecY; secY++) {
-            int[] colors = new int[LodSection.VOLUME];
-            long[] uvs = new long[LodSection.VOLUME];
+            int[] colors = gs.stageColors;
+            long[] uvs = gs.stageUvs;
+            Arrays.fill(colors, 0);
+            Arrays.fill(uvs, 0L);
             int[] subBoxes = null;
             boolean any = false;
             int secBaseVY = secY * 16;
@@ -696,11 +737,13 @@ final class CoarseLodColumnGenerator {
             }
 
             if (any) {
-                colorSections.put(secY, colors);
+                int[] committedColors = colors.clone();
+                long[] committedUvs = uvs.clone();
+                colorSections.put(secY, committedColors);
                 if (secY < minVisibleSecY) minVisibleSecY = secY;
                 if (secY > maxVisibleSecY) maxVisibleSecY = secY;
                 sections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
-                        secY, colors, uvs, subBoxes, null, null, null));
+                        secY, committedColors, committedUvs, subBoxes, null, null, null));
             }
         }
         if (!sections.isEmpty()) {

@@ -79,6 +79,8 @@ final class FallbackTerrainProviders {
         private final BlockPalette palette;
         private final BiomeColorMap biomeColorMap;
         private final int seaLevel;
+        private final java.util.concurrent.ConcurrentHashMap<Holder<Biome>, Integer> holderBiomeIdCache =
+                new java.util.concurrent.ConcurrentHashMap<>();
 
         BaseColumnTerrainProvider(
                 ChunkGenerator generator,
@@ -121,6 +123,11 @@ final class FallbackTerrainProviders {
             int grassId = palette.toInternalId(Blocks.GRASS_BLOCK.defaultBlockState());
             int sandId = palette.toInternalId(Blocks.SAND.defaultBlockState());
             int dirtId = palette.toInternalId(Blocks.DIRT.defaultBlockState());
+            int lastQx = Integer.MIN_VALUE;
+            int lastQy = Integer.MIN_VALUE;
+            int lastQz = Integer.MIN_VALUE;
+            Holder<Biome> lastHolder = null;
+            int lastBiomeId = 0;
             for (int gz = 0; gz < size; gz++) {
                 int wz = startWz + gz * step;
                 for (int gx = 0; gx < size; gx++) {
@@ -180,10 +187,33 @@ final class FallbackTerrainProviders {
                     outTopBlockIds[idx] = topId;
                     outSubBlockIds[idx] = subId;
 
-                    Holder<Biome> holder = bs.getNoiseBiome(QuartPos.fromBlock(wx), QuartPos.fromBlock(floorY), QuartPos.fromBlock(wz), cs);
-                    String key = holder.unwrapKey().map(k -> k.location().toString()).orElse("minecraft:plains");
-                    int bId = biomeColorMap.getBiomeId(key);
-                    outBiomeIds[idx] = Math.max(0, bId);
+                    int qx = QuartPos.fromBlock(wx);
+                    int qy = QuartPos.fromBlock(floorY);
+                    int qz = QuartPos.fromBlock(wz);
+                    int bId;
+                    if (qx == lastQx && qy == lastQy && qz == lastQz) {
+                        bId = lastBiomeId;
+                    } else {
+                        Holder<Biome> holder = bs.getNoiseBiome(qx, qy, qz, cs);
+                        if (holder == lastHolder) {
+                            bId = lastBiomeId;
+                        } else {
+                            Integer cachedId = holderBiomeIdCache.get(holder);
+                            if (cachedId != null) {
+                                bId = cachedId;
+                            } else {
+                                String key = holder.unwrapKey().map(k -> k.location().toString()).orElse("minecraft:plains");
+                                bId = Math.max(0, biomeColorMap.getBiomeId(key));
+                                holderBiomeIdCache.put(holder, bId);
+                            }
+                            lastHolder = holder;
+                        }
+                        lastQx = qx;
+                        lastQy = qy;
+                        lastQz = qz;
+                        lastBiomeId = bId;
+                    }
+                    outBiomeIds[idx] = bId;
                 }
             }
         }
