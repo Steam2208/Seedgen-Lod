@@ -675,9 +675,36 @@ final class GlslPatchVerificationTest {
                 """;
         String outC1 = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
                 "composite1", photonComposite1);
+        int sunVisDefIdx = outC1.indexOf("float seedgen_sampleSunVisibility(");
+        int distantWaterCallIdx = outC1.indexOf("seedgen_sampleSunVisibility(position_world");
+        int distantWaterHelperCallIdx = outC1.indexOf("seedgen_sampleSunVisibility(worldPos)");
+        assertEquals(true, sunVisDefIdx >= 0);
+        assertEquals(true, distantWaterHelperCallIdx > sunVisDefIdx,
+                "seedgen_sampleSunVisibility must be defined before seedgen_sampleDistantWaterSunVis calls it");
+        assertEquals(true, distantWaterCallIdx < 0 || distantWaterCallIdx > sunVisDefIdx);
         assertEquals(true, outC1.contains("seedgen_sampleDistantWaterSunVis(position_world)"));
         assertEquals(true, outC1.contains("(light_color * cloud_shadows * seedgen_dhWaterSunVis)"));
         assertEquals(true, outC1.contains("* light_color * cloud_shadows * seedgen_dhWaterSunVis * fog_visibility;"));
+
+        // Verify Bliss composite2 guards lightmap.y clamping to above-water only when isEyeInWater is declared
+        String blissUnderwaterComposite2 = """
+                #version 330 core
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjectionInverse;
+                uniform sampler2DShadow shadow;
+                uniform int isEyeInWater;
+                void main() {
+                    vec2 lightmap = vec2(0.0f, 1.0f);
+                    float LM_shadowMapFallback = min(max(lightmap.y - 0.8f, 0.0f) * 25, 1.0f);
+                    float c = vec4(texture(shadow, vec3(0.5f))).x;
+                    iris_FragData0 = vec4(mix(LM_shadowMapFallback, c, 0.5f));
+                }
+                """;
+        String patchedBlissUnderwater = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite2", blissUnderwaterComposite2);
+        assertEquals(true, patchedBlissUnderwater.contains(
+                "if (u_SeedgenShadowEnabled != 0 && isEyeInWater == 0) { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, seedgen_sampleCompositeSunVisibility())); }"));
     }
 
 }

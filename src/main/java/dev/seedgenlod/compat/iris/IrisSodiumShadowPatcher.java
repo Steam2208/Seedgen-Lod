@@ -43,6 +43,9 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern WATER_FOG_SIMPLE_CALL_PATTERN = Pattern.compile(
             "(?m)^(\\s*)mat2x3\\s+water_fog\\s*=\\s*water_fog_simple\\s*\\("
     );
+    private static final Pattern EYE_IN_WATER_UNIFORM_PATTERN = Pattern.compile(
+            "\\buniform\\s+int\\s+isEyeInWater\\b"
+    );
 
     private static final String VERT_INIT_CALL = "_vert_init();";
     private static final String SENTINEL = "seedgen_applySunShadow";
@@ -442,27 +445,34 @@ public final class IrisSodiumShadowPatcher {
         body.append(fragSrc, specIdx + specTarget.length(), fragSrc.length());
 
         String rewritten = body.toString();
+        boolean hasSunVisDef = rewritten.contains("float seedgen_sampleSunVisibility(");
+        int sunVisDefPos = hasSunVisDef ? rewritten.indexOf("float seedgen_sampleSunVisibility(") : -1;
+        if (!hasSunVisDef) {
+            int topInsert = findTopPreambleEnd(rewritten);
+            if (topInsert < 0) {
+                return fragSrc;
+            }
+            rewritten = rewritten.substring(0, topInsert)
+                    + "\n" + CLIPMAP_SAMPLING_HELPERS + "\n"
+                    + rewritten.substring(topInsert);
+        }
+
         defMatcher = DRAW_DISTANT_WATER_DEF_PATTERN.matcher(rewritten);
         if (!defMatcher.find()) {
             return fragSrc;
         }
         defPos = defMatcher.start();
 
-        String helperBlock = (rewritten.contains("u_SeedgenNearLodShadows") ? "" : "uniform int u_SeedgenNearLodShadows;\n")
-                + DISTANT_WATER_SHADOW_HELPER;
+        String forwardDecl = (hasSunVisDef && sunVisDefPos > defPos)
+                ? "float seedgen_sampleSunVisibility(vec3 worldPos);\n"
+                : "";
+        String nearUniform = rewritten.contains("u_SeedgenNearLodShadows")
+                ? ""
+                : "uniform int u_SeedgenNearLodShadows;\n";
+        String helperBlock = forwardDecl + nearUniform + DISTANT_WATER_SHADOW_HELPER;
         String withHelper = rewritten.substring(0, defPos)
                 + "\n" + helperBlock + "\n"
                 + rewritten.substring(defPos);
-
-        if (!withHelper.contains("seedgen_sampleSunVisibility")) {
-            int topInsert = findTopPreambleEnd(withHelper);
-            if (topInsert < 0) {
-                return fragSrc;
-            }
-            withHelper = withHelper.substring(0, topInsert)
-                    + "\n" + CLIPMAP_SAMPLING_HELPERS + "\n"
-                    + withHelper.substring(topInsert);
-        }
         SeedgenLodMod.LOGGER.info("Patched Iris composite pass '{}' distant LOD water shadows", passName);
         return withHelper;
     }
@@ -747,8 +757,12 @@ public final class IrisSodiumShadowPatcher {
             String rhs = fbMatcher.group(1).trim();
             // Match DH dhLightMeta (skyLight 15 -> 11 => ~0.763 in Bliss) so Bliss's pow(lightmap.y, 15.0)
             // open-sky ambient boost does not wash out mountain shadows on vanilla terrain vs adjacent DH LODs.
+            // Skip underwater (isEyeInWater == 1) where Bliss uses lightmap.y for underwater ambient & depth.
+            String eyeWaterGuard = EYE_IN_WATER_UNIFORM_PATTERN.matcher(result).find()
+                    ? " && isEyeInWater == 0"
+                    : "";
             String lightmapMatch = rhs.contains("lightmap.y")
-                    ? "if (u_SeedgenShadowEnabled != 0) { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, " + gateExpr + ")); }\n"
+                    ? "if (u_SeedgenShadowEnabled != 0" + eyeWaterGuard + ") { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, " + gateExpr + ")); }\n"
                     : "";
             result = result.substring(0, fbMatcher.start())
                     + lightmapMatch
