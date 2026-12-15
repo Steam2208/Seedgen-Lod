@@ -295,8 +295,9 @@ public final class LodRenderer {
                     : mc.level.getSeaLevel();
         }
         int groundYBelowCam = cachedGroundY;
-        int camSkyLight = mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, camera.getBlockPosition());
-        boolean undergroundCam = (camSkyLight <= 2) || (camPos.y < (groundYBelowCam - 6.0));
+        int camSkyLight = ShadowPipeline.sampleEffectiveSkyLight(mc.level, camera.getBlockPosition());
+        boolean inWater = mc.level.getFluidState(camera.getBlockPosition()).is(net.minecraft.tags.FluidTags.WATER);
+        boolean undergroundCam = (camSkyLight <= 2) || (!inWater && camPos.y < (groundYBelowCam - 6.0));
 
         float vanillaCutoffBlocks = refreshVanillaCoverage(mc.level, curCamChunkX, curCamChunkZ, vanillaDistChunks);
 

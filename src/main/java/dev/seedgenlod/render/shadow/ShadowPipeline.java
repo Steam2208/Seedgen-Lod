@@ -3,6 +3,7 @@ package dev.seedgenlod.render.shadow;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
@@ -40,7 +41,7 @@ public final class ShadowPipeline {
             return;
         }
         clipmap.update(pyramid, camPos, level, sunPathRotation);
-        int camSkyLight = level.getBrightness(LightLayer.SKY, BlockPos.containing(camPos));
+        int camSkyLight = sampleEffectiveSkyLight(level, BlockPos.containing(camPos));
         float caveSuppressFactor = (camSkyLight <= 1)
                 ? 1.0f
                 : ((camSkyLight >= 5) ? 0.0f : (5.0f - camSkyLight) / 4.0f);
@@ -86,6 +87,34 @@ public final class ShadowPipeline {
                 frameCamPos,
                 taaRenderScale
         );
+    }
+
+    /**
+     * Samples sky light at {@code pos}, walking upward through open water columns so deep
+     * open-sky oceans are not misclassified as enclosed caves while roofed underwater caverns
+     * still report low sky light.
+     */
+    public static int sampleEffectiveSkyLight(ClientLevel level, BlockPos pos) {
+        int rawSky = level.getBrightness(LightLayer.SKY, pos);
+        if (rawSky >= 5 || !level.getFluidState(pos).is(FluidTags.WATER)) {
+            return rawSky;
+        }
+        int maxY = level.getMaxBuildHeight();
+        BlockPos.MutableBlockPos cursor = pos.mutable();
+        int topWaterY = pos.getY();
+        while (cursor.getY() + 1 < maxY) {
+            cursor.setY(cursor.getY() + 1);
+            if (level.getFluidState(cursor).is(FluidTags.WATER)) {
+                topWaterY = cursor.getY();
+                continue;
+            }
+            if (!level.getBlockState(cursor).canOcclude()) {
+                return Math.max(rawSky, level.getBrightness(LightLayer.SKY, cursor));
+            }
+            break;
+        }
+        cursor.setY(topWaterY);
+        return Math.max(rawSky, level.getBrightness(LightLayer.SKY, cursor));
     }
 
     public void clearFrameState() {
