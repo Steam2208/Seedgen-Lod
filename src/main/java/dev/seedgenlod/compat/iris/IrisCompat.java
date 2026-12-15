@@ -46,6 +46,10 @@ public final class IrisCompat implements ModCompat {
         return IrisBridge.areShadersConfiguredAndPresent();
     }
 
+    public static boolean reloadShadersIfActive() {
+        return IrisBridge.reloadShadersIfActive();
+    }
+
     public static boolean isRenderingShadowPass() {
         return IrisBridge.isRenderingShadowPass();
     }

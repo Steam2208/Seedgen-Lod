@@ -27,6 +27,7 @@ final class IrisBridge {
     private static volatile MethodHandle irisAreShadersEnabledHandle = null;
     private static volatile MethodHandle irisGetShaderPackNameHandle = null;
     private static volatile MethodHandle irisIsPackInUseQuickHandle = null;
+    private static volatile MethodHandle irisReloadHandle = null;
 
     private static volatile boolean pipelineLookupAttempted = false;
     private static volatile MethodHandle getPipelineManagerHandle = null;
@@ -93,6 +94,24 @@ final class IrisBridge {
             }
         }
         return false;
+    }
+
+    static boolean reloadShadersIfActive() {
+        if (!areShadersConfiguredAndPresent()) {
+            return false;
+        }
+        ensureShaderConfigBridge();
+        MethodHandle handle = irisReloadHandle;
+        if (handle == null) {
+            return false;
+        }
+        try {
+            handle.invoke();
+            return true;
+        } catch (Throwable t) {
+            dev.seedgenlod.SeedgenLodMod.LOGGER.warn("Failed reloading Iris shaders after Seedgen LOD setting change", t);
+            return false;
+        }
     }
 
     static boolean isRenderingShadowPass() {
@@ -288,6 +307,7 @@ final class IrisBridge {
         }
         irisGetConfigHandle = ReflectLookup.findStatic(irisClass, "getIrisConfig");
         irisIsPackInUseQuickHandle = ReflectLookup.findStatic(irisClass, "isPackInUseQuick");
+        irisReloadHandle = ReflectLookup.findStatic(irisClass, "reload");
         irisAreShadersEnabledHandle = ReflectLookup.findVirtual(cfgClass, "areShadersEnabled");
         irisGetShaderPackNameHandle = ReflectLookup.findVirtual(cfgClass, "getShaderPackName");
     }

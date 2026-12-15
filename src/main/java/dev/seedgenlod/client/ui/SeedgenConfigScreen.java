@@ -2,6 +2,7 @@ package dev.seedgenlod.client.ui;
 
 import dev.seedgenlod.Config;
 import dev.seedgenlod.ServerConfig;
+import dev.seedgenlod.compat.iris.IrisCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -123,12 +124,18 @@ public final class SeedgenConfigScreen extends Screen {
     private void onSaveAndClose() {
         boolean clientDirty = false;
         boolean serverDirty = false;
+        boolean reloadIris = false;
         for (PendingEntry<?> entry : pendingEntries) {
             if (entry.commit()) {
                 if (entry.isServer) {
                     serverDirty = true;
                 } else {
                     clientDirty = true;
+                    if (entry.specValue == Config.SEEDGEN_ENABLED
+                            || entry.specValue == Config.TERRAIN_SUN_SHADOWS
+                            || entry.specValue == Config.NEAR_LOD_SHADOWS) {
+                        reloadIris = true;
+                    }
                 }
             }
         }
@@ -139,6 +146,9 @@ public final class SeedgenConfigScreen extends Screen {
             ServerConfig.SPEC.save();
         }
         Minecraft.getInstance().setScreen(parent);
+        if (reloadIris) {
+            IrisCompat.reloadShadersIfActive();
+        }
     }
 
     private OptionsTab buildGeneralTab() {

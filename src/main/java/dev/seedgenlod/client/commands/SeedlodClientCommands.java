@@ -6,6 +6,7 @@ import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.WorldBakeManager;
 import dev.seedgenlod.client.ui.SeedlodPerfLogger;
+import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.render.common.LodMeshWorker;
 import dev.seedgenlod.render.vanilla.LodRenderer;
@@ -74,16 +75,24 @@ public final class SeedlodClientCommands {
                                 }))
                         .then(Commands.literal("on")
                                 .executes(ctx -> {
+                                    boolean wasEnabled = Config.SEEDGEN_ENABLED.get();
                                     Config.SEEDGEN_ENABLED.set(true);
                                     Config.SPEC.save();
+                                    if (!wasEnabled) {
+                                        IrisCompat.reloadShadersIfActive();
+                                    }
                                     ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Enabled."), false);
                                     return 1;
                                 }))
                         .then(Commands.literal("off")
                                 .executes(ctx -> {
+                                    boolean wasEnabled = Config.SEEDGEN_ENABLED.get();
                                     Config.SEEDGEN_ENABLED.set(false);
                                     Config.SPEC.save();
                                     seedgenManager.resetSession();
+                                    if (wasEnabled) {
+                                        IrisCompat.reloadShadersIfActive();
+                                    }
                                     ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Disabled."), false);
                                     return 1;
                                 }))
