@@ -21,6 +21,7 @@ import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.material.FogType;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
@@ -160,6 +161,9 @@ public final class ClientLifecycleHandler {
             return;
         }
         if (event.getMode() == FogRenderer.FogMode.FOG_TERRAIN) {
+            if (event.getType() != FogType.NONE || event.getCamera().getFluidInCamera() != FogType.NONE) {
+                return;
+            }
             float lodDistBlocks = Config.LOD_DISTANCE_CHUNKS.get() * 16.0f;
             float near = lodDistBlocks * 0.75f;
             float far = lodDistBlocks * 1.05f;

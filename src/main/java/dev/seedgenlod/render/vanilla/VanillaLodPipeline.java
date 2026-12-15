@@ -1,6 +1,7 @@
 package dev.seedgenlod.render.vanilla;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.shaders.FogShape;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.render.common.FrameContext;
@@ -11,8 +12,12 @@ import dev.seedgenlod.render.common.LodRenderPipeline;
 import dev.seedgenlod.render.common.LodShaderProgram;
 import dev.seedgenlod.render.common.LodViewMath;
 import dev.seedgenlod.render.shadow.ShadowResources;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.FogRenderer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
@@ -64,6 +69,24 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         float[] fogColor = ctx.fogColor();
         float fogStart = ctx.maxLodDistBlocks() * 0.75f;
         float fogEnd = ctx.maxLodDistBlocks() * 0.98f;
+        if (!ctx.shaderActive() && mc.gameRenderer != null && mc.level != null) {
+            Camera cam = mc.gameRenderer.getMainCamera();
+            if (cam.getFluidInCamera() != FogType.NONE) {
+                float prevStart = RenderSystem.getShaderFogStart();
+                float prevEnd = RenderSystem.getShaderFogEnd();
+                FogShape prevShape = RenderSystem.getShaderFogShape();
+                BlockPos camBlock = cam.getBlockPosition();
+                boolean foggy = mc.level.effects().isFoggyAt(camBlock.getX(), camBlock.getZ())
+                        || mc.gui.getBossOverlay().shouldCreateWorldFog();
+                float partialTick = mc.getTimer().getGameTimeDeltaPartialTick(true);
+                FogRenderer.setupFog(cam, FogRenderer.FogMode.FOG_TERRAIN, mc.gameRenderer.getRenderDistance(), foggy, partialTick);
+                fogStart = RenderSystem.getShaderFogStart();
+                fogEnd = Math.max(fogStart + 1.0f, RenderSystem.getShaderFogEnd());
+                RenderSystem.setShaderFogStart(prevStart);
+                RenderSystem.setShaderFogEnd(prevEnd);
+                RenderSystem.setShaderFogShape(prevShape);
+            }
+        }
         int sectionCount = ctx.sectionCount();
 
         int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
