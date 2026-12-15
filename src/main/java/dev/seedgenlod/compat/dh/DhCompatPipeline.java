@@ -54,6 +54,12 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     private int dhOriginZ = 0;
     private int dhWidth = 0;
     private int dhHeight = 0;
+    private int cachedIrisDepthTex = 0;
+    private int cachedMainW = 0;
+    private int cachedMainH = 0;
+    private float cachedTaaScale = -1.0f;
+    private int cachedDepthW = 0;
+    private int cachedDepthH = 0;
     private Vec3 frameCamPos = Vec3.ZERO;
     private final Matrix4f dhViewProjScratch = new Matrix4f();
 
@@ -135,15 +141,30 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         }
         int irisDepthTex = IrisCompat.getIrisDepthTextureId();
         Minecraft mc = Minecraft.getInstance();
+        int mainW = mc.getMainRenderTarget() != null ? mc.getMainRenderTarget().width : 0;
+        int mainH = mc.getMainRenderTarget() != null ? mc.getMainRenderTarget().height : 0;
         int w = 0;
         int h = 0;
         if (irisDepthTex > 0) {
-            int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
-            w = dims[0];
-            h = dims[1];
-        } else if (mc.getMainRenderTarget() != null) {
-            w = mc.getMainRenderTarget().width;
-            h = mc.getMainRenderTarget().height;
+            float taaScale = IrisCompat.getActiveTaaRenderScale();
+            if (irisDepthTex != cachedIrisDepthTex || mainW != cachedMainW || mainH != cachedMainH
+                    || Float.compare(taaScale, cachedTaaScale) != 0 || cachedDepthW <= 0 || cachedDepthH <= 0) {
+                int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
+                cachedIrisDepthTex = irisDepthTex;
+                cachedMainW = mainW;
+                cachedMainH = mainH;
+                cachedTaaScale = taaScale;
+                cachedDepthW = dims[0];
+                cachedDepthH = dims[1];
+            }
+            w = cachedDepthW;
+            h = cachedDepthH;
+        } else {
+            cachedIrisDepthTex = 0;
+            cachedDepthW = 0;
+            cachedDepthH = 0;
+            w = mainW;
+            h = mainH;
         }
         if (w <= 0 || h <= 0) {
             return false;
@@ -470,6 +491,12 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         if (dhVaoWater != 0) { GL30C.glDeleteVertexArrays(dhVaoWater); dhVaoWater = 0; }
         builtOpaqueVersion = -1;
         builtWaterVersion = -1;
+        cachedIrisDepthTex = 0;
+        cachedMainW = 0;
+        cachedMainH = 0;
+        cachedTaaScale = -1.0f;
+        cachedDepthW = 0;
+        cachedDepthH = 0;
         initialized = false;
     }
 }

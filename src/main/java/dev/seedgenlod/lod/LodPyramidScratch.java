@@ -22,6 +22,12 @@ final class LodPyramidScratch {
     final int[] caveSolidCover = new int[256];
     final int[] caveSurfaceRoofY = new int[256];
     final boolean[] passedCaveRoof = new boolean[256];
+    final int[] caveMaskSolidCounts = new int[256];
+    final boolean[] caveMaskSawAir = new boolean[256];
+    final byte[] skyBorderResolved = new byte[256];
+    final byte[] skyBorderSlice = new byte[256];
+    final int[] borderSolidCounts = new int[16];
+    final boolean[] borderSawAir = new boolean[16];
 
     final int[] childColors = new int[LodSection.VOLUME];
     final long[] childUvs = new long[LodSection.VOLUME];
