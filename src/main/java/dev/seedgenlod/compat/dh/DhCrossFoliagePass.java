@@ -73,6 +73,8 @@ final class DhCrossFoliagePass {
     private int depthWidth = 0;
     private int depthHeight = 0;
     private int depthFormat = 0;
+    private int cachedIrisDepthTex = 0;
+    private int zeroCrossStreak = 0;
 
     void init(int sharedEbo) {
         expandCrossShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_cross.comp");
@@ -185,12 +187,15 @@ final class DhCrossFoliagePass {
             int height
     ) {
         ShaderInstance cutoutShader = IrisCompat.getTerrainCutoutShader();
-        if (cutoutShader == null || crossVao == 0 || irisDrawFbo <= 0 || irisDepthTex <= 0 || dhDepthTex <= 0) {
+        if (zeroCrossStreak >= 2 || cutoutShader == null || crossVao == 0 || irisDrawFbo <= 0 || irisDepthTex <= 0 || dhDepthTex <= 0) {
             return;
         }
-        int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
-        if (dims[0] != width || dims[1] != height || dims[2] <= 0 || !ensureDepthTargets(width, height, dims[2])) {
-            return;
+        if (irisDepthTex != cachedIrisDepthTex || width != depthWidth || height != depthHeight || savedVanillaDepthTex == 0) {
+            int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
+            if (dims[0] != width || dims[1] != height || dims[2] <= 0 || !ensureDepthTargets(width, height, dims[2])) {
+                return;
+            }
+            cachedIrisDepthTex = irisDepthTex;
         }
 
         GL43C.glCopyImageSubData(
@@ -365,6 +370,7 @@ final class DhCrossFoliagePass {
 
     private void pollCapacityFeedback(int sharedEbo) {
         long maxNeeded = 0L;
+        boolean anySignaled = false;
         for (int i = 0; i < 2; i++) {
             long fence = readbackFences[i];
             if (fence == 0L) {
@@ -380,8 +386,12 @@ final class DhCrossFoliagePass {
                     GL15C.glGetBufferSubData(GL31C.GL_COPY_READ_BUFFER, 0L, readbackScratch);
                     GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
                     maxNeeded = Math.max(maxNeeded, Integer.toUnsignedLong(readbackScratch.getInt(0)));
+                    anySignaled = true;
                 }
             }
+        }
+        if (anySignaled) {
+            zeroCrossStreak = (maxNeeded == 0L) ? Math.min(8, zeroCrossStreak + 1) : 0;
         }
         if (maxNeeded > crossQuadCapacity && crossQuadCapacity < MAX_CROSS_QUADS_LIMIT) {
             int nextCap = Math.min(MAX_CROSS_QUADS_LIMIT, Math.max(crossQuadCapacity * 2, (int) (maxNeeded + 8192L)));
@@ -435,6 +445,8 @@ final class DhCrossFoliagePass {
         depthWidth = 0;
         depthHeight = 0;
         depthFormat = 0;
+        cachedIrisDepthTex = 0;
+        zeroCrossStreak = 0;
     }
 
     void destroy() {
