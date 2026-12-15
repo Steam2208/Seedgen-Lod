@@ -148,7 +148,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         float maxCrossDist = Math.min(vanillaFar * 0.98f, Math.max(384.0f, lodHorizon));
         try {
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
-            expandDhQuads(arena, expandedArena, sunShadowClipmap, vanillaCoverage);
+            expandDhQuads(arena, expandedArena, sunShadowClipmap, vanillaCoverage, false);
             if (renderCross) {
                 crossFoliagePass.expand(
                         arena, expandedArena.getSharedEbo(), camPos,
@@ -259,7 +259,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             dhOriginY = shOriginY;
             dhOriginZ = shOriginZ;
             frameCamPos = camPos;
-            expandDhQuads(arena, expandedArena, sunShadowClipmap, vanillaCoverage);
+            expandDhQuads(arena, expandedArena, null, vanillaCoverage, true);
             SeedgenDhCompatBridge.renderShadowPassDirect(
                     shadowProj, shadowModelView, camPos,
                     shOriginX, shOriginY, shOriginZ,
@@ -287,9 +287,12 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             LodGpuArena arena,
             ExpandedQuadArena expandedArena,
             @Nullable TerrainSunShadowClipmap sunShadowClipmap,
-            @Nullable VanillaChunkCoverage vanillaCoverage
+            @Nullable VanillaChunkCoverage vanillaCoverage,
+            boolean shadowPass
     ) {
-        expandedArena.pollAsyncCapacityFeedback();
+        if (!shadowPass) {
+            expandedArena.pollAsyncCapacityFeedback();
+        }
         syncVaos(expandedArena);
         expandedArena.zeroDrawBuffer();
 
@@ -297,9 +300,11 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         float seaLevel = mc.level != null ? (float) mc.level.getSeaLevel() : 63.0f;
 
         expandedArena.bindTerrainExpandBuffers(arena);
-        int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, atlasTexId);
+        if (!shadowPass) {
+            int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, atlasTexId);
+        }
 
         expandDhTerrainShader.bind();
         GL20C.glUniform3f(expandDhTerrainShader.getUniformLocation("u_CameraPos"),
@@ -309,11 +314,14 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         GL30C.glUniform1ui(expandDhTerrainShader.getUniformLocation("u_MaxOpaqueQuads"), expandedArena.getOpaqueQuadCapacity());
         GL30C.glUniform1ui(expandDhTerrainShader.getUniformLocation("u_MaxWaterQuads"), expandedArena.getWaterQuadCapacity());
         GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_Finalize"), 0);
+        GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_ShadowPass"), shadowPass ? 1 : 0);
         GL20C.glUniform1f(expandDhTerrainShader.getUniformLocation("u_SeaLevel"), seaLevel);
         GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_BlockAtlas"), 0);
         FrustumHiZStage.uploadVanillaChunkMask(expandDhTerrainShader, vanillaCoverage);
 
-        int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandDhTerrainShader, sunShadowClipmap, 1, 2);
+        int[] savedShadowTex = shadowPass
+                ? null
+                : ShadowResources.bindClipmapUniforms(expandDhTerrainShader, sunShadowClipmap, 1, 2);
 
         GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getDrawCounterSsbo());
         GL43C.glDispatchComputeIndirect(4L);
@@ -326,13 +334,19 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         GL30C.glUniform3i(expandDhModelShader.getUniformLocation("u_DhRenderOrigin"),
                 dhOriginX, dhOriginY, dhOriginZ);
         GL30C.glUniform1ui(expandDhModelShader.getUniformLocation("u_MaxOpaqueQuads"), expandedArena.getOpaqueQuadCapacity());
-        ShadowResources.uploadClipmapUniforms(expandDhModelShader, sunShadowClipmap, 1, 2);
+        if (shadowPass) {
+            GL20C.glUniform1i(expandDhModelShader.getUniformLocation("u_SunShadowEnabled"), 0);
+        } else {
+            ShadowResources.uploadClipmapUniforms(expandDhModelShader, sunShadowClipmap, 1, 2);
+        }
 
         GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getModelDrawCounterSsbo());
         GL43C.glDispatchComputeIndirect(4L);
         GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
 
-        ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
+        if (savedShadowTex != null) {
+            ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
+        }
 
         // Pass C: Finalize DrawElementsIndirectCommand structs inside drawSsbo
         expandedArena.bindTerrainExpandBuffers(arena);
@@ -345,7 +359,9 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                 | GL43C.GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
                 | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
         LodShaderProgram.unbind();
-        expandedArena.recordAsyncCounterReadback();
+        if (!shadowPass) {
+            expandedArena.recordAsyncCounterReadback();
+        }
         arena.bindStorageBuffers();
     }
 

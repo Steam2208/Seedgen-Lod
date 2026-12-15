@@ -68,6 +68,7 @@ uniform ivec3 u_DhRenderOrigin;
 uniform uint u_MaxOpaqueQuads;
 uniform uint u_MaxWaterQuads;
 uniform int u_Finalize;
+uniform int u_ShadowPass;
 uniform float u_SeaLevel;
 uniform sampler2D u_BlockAtlas;
 uniform int u_SunShadowEnabled;
@@ -348,6 +349,11 @@ void main() {
         float w = float(iw);
         float h = float(ih);
         uint face = (word0 >> 20u) & 0x7u;
+        if (face >= 6u || (u_ShadowPass != 0 && isWater)) {
+            // DH shaders render solid vertex-colored quads without sampling u_BlockAtlas,
+            // so skip cross-quad foliage/flowers; shadow depth pass also skips translucent water.
+            continue;
+        }
         if (!isLod0 && face < 6u && isCoarseQuadCoveredByVanilla(
                 sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih)) {
             continue;
@@ -357,6 +363,53 @@ void main() {
                 && isVanillaChunkCovered(sec.originAndScale.x >> 4, sec.originAndScale.z >> 4)) {
             continue;
         }
+        uint normIdx = dhNormalIndex(face);
+
+        if (u_ShadowPass != 0) {
+            bool usePos = (face == 0u || face == 2u || face == 5u);
+            uint outQuad = allocOutputQuad(false);
+            if (outQuad == 0xFFFFFFFFu) continue;
+            if (shape == 3u) {
+                uint sb = subBoxes[quadIdx];
+                float bx0 = float(sb & 0xFu) / 16.0;
+                float bx1 = float(((sb >> 4u) & 0xFu) + 1u) / 16.0;
+                float by0 = float((sb >> 8u) & 0xFu) / 16.0;
+                float by1 = float(((sb >> 12u) & 0xFu) + 1u) / 16.0;
+                float bz0 = float((sb >> 16u) & 0xFu) / 16.0;
+                float bz1 = float(((sb >> 20u) & 0xFu) + 1u) / 16.0;
+                for (int vtx = 0; vtx < 4; vtx++) {
+                    int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
+                    float fu = (c == 2 || c == 3) ? 1.0 : 0.0;
+                    float fv = (c == 1 || c == 2) ? 1.0 : 0.0;
+                    float sx = mix(bx0, bx1, fu);
+                    float syPos = mix(by0, by1, fv);
+                    float szPos = mix(bz0, bz1, fu);
+                    float szTop = mix(bz0, bz1, fv);
+                    vec3 localPos;
+                    if (face == 0u)      localPos = vec3(qx + bx1, qy + syPos, qz + szPos);
+                    else if (face == 1u) localPos = vec3(qx + bx0, qy + syPos, qz + szPos);
+                    else if (face == 2u) localPos = vec3(qx + sx,  qy + by1,   qz + szTop);
+                    else if (face == 3u) localPos = vec3(qx + sx,  qy + by0,   qz + szTop);
+                    else if (face == 4u) localPos = vec3(qx + sx,  qy + syPos, qz + bz1);
+                    else                 localPos = vec3(qx + sx,  qy + syPos, qz + bz0);
+                    vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
+                    writeDhVertex(false, outQuad * 4u + uint(vtx), worldPos, 0x0Fu, 0xFFFFFFFFu, 2u, normIdx);
+                }
+            } else {
+                for (int vtx = 0; vtx < 4; vtx++) {
+                    int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
+                    float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
+                    float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
+                    vec3 localPos = standardCornerLocalPos(
+                            face, qx, qy, qz, cu * w, cv * h, h, 1.0,
+                            false, secOrigin, scaleY, u_SeaLevel, 0u);
+                    vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
+                    writeDhVertex(false, outQuad * 4u + uint(vtx), worldPos, 0x0Fu, 0xFFFFFFFFu, 2u, normIdx);
+                }
+            }
+            continue;
+        }
+
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
         uint skyLight = max(1u, (skyAtten >= 14u) ? 1u : (15u - skyAtten)) & 0xFu;
         uint baseMeta = ((blockLight & 0xFu) << 4u) | skyLight;
@@ -372,7 +425,6 @@ void main() {
         );
         float shade = (isEmissive || face >= 6u) ? 0.98 : dhFaceShade(face);
         uint aByteOut = isWater ? 175u : 255u;
-        uint normIdx = dhNormalIndex(face);
 
         bool isCutoutFoliage = false;
         vec3 texAvg = vec3(1.0);
@@ -414,11 +466,7 @@ void main() {
                          | (uint(round(rgb.b * 255.0)) << 16u)
                          | (aByteOut << 24u);
 
-        if (face >= 6u) {
-            // DH shaders render solid vertex-colored quads without sampling u_BlockAtlas,
-            // so skip cross-quad foliage/flowers instead of emitting untextured flat planes.
-            continue;
-        } else if (shape == 3u) {
+        if (shape == 3u) {
             uint outQuad = allocOutputQuad(isWater);
             if (outQuad == 0xFFFFFFFFu) continue;
             uint sb = subBoxes[quadIdx];
@@ -457,13 +505,19 @@ void main() {
             uint waterSubBox = isWater ? subBoxes[quadIdx] : 0u;
 
             if (isLod0 && (iw > 1 || ih > 1)) {
-                uint batchBase = allocOutputQuads(isWater, uint(iw * ih));
+                // Cap single-thread LOD0 subdivision to 4x4 (max 4m step matching near sun-shadow clipmap)
+                // so 16x16 greedy quads never stall a 64-thread warp for 256 serial iterations.
+                int subW = isWater ? min(iw, 2) : min(iw, 4);
+                int subH = isWater ? min(ih, 2) : min(ih, 4);
+                float stepU = w / float(subW);
+                float stepV = h / float(subH);
+                uint batchBase = allocOutputQuads(isWater, uint(subW * subH));
                 if (batchBase == 0xFFFFFFFFu) continue;
                 uint localQ = 0u;
-                for (int ty = 0; ty < ih; ty++) {
-                    for (int tx = 0; tx < iw; tx++) {
+                for (int ty = 0; ty < subH; ty++) {
+                    for (int tx = 0; tx < subW; tx++) {
                         uint outQuad = batchBase + localQ++;
-                        vec3 tPos = floor(secOrigin + vec3(qx + float(tx), qy + float(ty), qz));
+                        vec3 tPos = floor(secOrigin + vec3(qx + float(tx) * stepU, qy + float(ty) * stepV, qz));
                         vec3 hp = fract(tPos * vec3(0.1031, 0.1030, 0.0973));
                         hp += dot(hp, hp.yxz + 33.33);
                         float gVal = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.07;
@@ -476,7 +530,7 @@ void main() {
                             float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
                             float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
                             vec3 localPos = standardCornerLocalPos(
-                                    face, qx, qy, qz, float(tx) + cu, float(ty) + cv, h, boxHeight,
+                                    face, qx, qy, qz, (float(tx) + cu) * stepU, (float(ty) + cv) * stepV, h, boxHeight,
                                     isWater, secOrigin, scaleY, u_SeaLevel, waterSubBox);
                             vec3 worldPos = secOrigin + localPos;
                             float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
