@@ -55,6 +55,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     private int dhWidth = 0;
     private int dhHeight = 0;
     private Vec3 frameCamPos = Vec3.ZERO;
+    private final Matrix4f dhViewProjScratch = new Matrix4f();
 
     @Override
     public boolean renderOpaque(FrameContext ctx) {
@@ -68,6 +69,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                 ctx.undergroundCam(),
                 ctx.profiler(),
                 ctx.sunShadowClipmap(),
+                ctx.hiZConsumer(),
                 ctx.vanillaCoverage()
         );
     }
@@ -95,7 +97,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     ) {
         return renderOpaque(
                 arena, expandedArena, vanillaProj, modelView, camPos, lodHorizon,
-                undergroundCam, profiler, sunShadowClipmap, null);
+                undergroundCam, profiler, sunShadowClipmap, null, null);
     }
 
     public boolean renderOpaque(
@@ -108,6 +110,24 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             boolean undergroundCam,
             @Nullable LodGpuProfiler profiler,
             @Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @Nullable VanillaChunkCoverage vanillaCoverage
+    ) {
+        return renderOpaque(
+                arena, expandedArena, vanillaProj, modelView, camPos, lodHorizon,
+                undergroundCam, profiler, sunShadowClipmap, null, vanillaCoverage);
+    }
+
+    public boolean renderOpaque(
+            LodGpuArena arena,
+            ExpandedQuadArena expandedArena,
+            Matrix4f vanillaProj,
+            Matrix4f modelView,
+            Vec3 camPos,
+            float lodHorizon,
+            boolean undergroundCam,
+            @Nullable LodGpuProfiler profiler,
+            @Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @Nullable FrameContext.DepthConsumer hiZConsumer,
             @Nullable VanillaChunkCoverage vanillaCoverage
     ) {
         if (!ensureReady(expandedArena) || !SeedgenDhCompatBridge.isActive()) {
@@ -172,8 +192,13 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                 }
             }
             if (profiler != null) profiler.endPass();
-            // Do NOT feed vanilla-projected irisDepthTex (0.05..vanillaFar) into Hi-Z when
-            // rendering via DH: cull.comp tests bounds projected with dhProjection (near..far).
+            if (rendered && hiZConsumer != null) {
+                int dhSolidDepth = SeedgenDhCompatBridge.getDepthTexNoTranslucentId();
+                if (dhSolidDepth > 0) {
+                    dhViewProjScratch.set(SeedgenDhCompatBridge.computeProjectionMatrix()).mul(modelView);
+                    hiZConsumer.accept(dhSolidDepth, w, h, dhViewProjScratch);
+                }
+            }
             return rendered;
         } finally {
             saved.restore(vanillaProj);
