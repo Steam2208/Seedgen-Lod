@@ -124,9 +124,7 @@ dependencies {
         compileOnly files(sodiumJar)
     }
 
-    // Fast LZ4 + Zstd compression for LOD region storage
-    implementation 'org.lz4:lz4-java:1.8.0'
-    jarJar(group: 'org.lz4', name: 'lz4-java', version: '[1.8.0,2.0)')
+    // Fast Zstd compression for LOD region storage (.sreg)
     implementation 'com.github.luben:zstd-jni:1.5.7-6'
     jarJar(group: 'com.github.luben', name: 'zstd-jni', version: '[1.5.6,2.0)')
 
@@ -180,6 +178,70 @@ publishing {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8' // Use the UTF-8 charset for Java compilation
+}
+
+// Strip non-Java-21 32-bit/mainframe native binaries from bundled zstd-jni while keeping
+// all 6 desktop 64-bit platforms (Windows, Linux, macOS on x86_64 and ARM64).
+tasks.named('jar', Jar).configure {
+    doLast { task ->
+        File jarFile = ((Jar) task).archiveFile.get().asFile
+        if (!jarFile.isFile()) {
+            return
+        }
+        Set<String> allowedNativePrefixes = [
+                'win/amd64/', 'win/aarch64/',
+                'linux/amd64/', 'linux/aarch64/',
+                'darwin/x86_64/', 'darwin/aarch64/'
+        ] as Set<String>
+        File tmpOuter = new File(jarFile.parentFile, jarFile.name + '.tmp')
+        new java.util.zip.ZipFile(jarFile).withCloseable { outerZip ->
+            new java.util.zip.ZipOutputStream(new BufferedOutputStream(new FileOutputStream(tmpOuter))).withCloseable { outerOut ->
+                def entries = outerZip.entries()
+                while (entries.hasMoreElements()) {
+                    def entry = entries.nextElement()
+                    String name = entry.name
+                    if (name.startsWith('META-INF/jarjar/zstd-jni-') && name.endsWith('.jar')) {
+                        ByteArrayOutputStream innerBytes = new ByteArrayOutputStream()
+                        new java.util.zip.ZipInputStream(outerZip.getInputStream(entry)).withCloseable { innerIn ->
+                            new java.util.zip.ZipOutputStream(innerBytes).withCloseable { innerOut ->
+                                java.util.zip.ZipEntry ie
+                                while ((ie = innerIn.nextEntry) != null) {
+                                    String iname = ie.name
+                                    boolean isNative = iname.endsWith('.so') || iname.endsWith('.dll') || iname.endsWith('.dylib')
+                                    boolean keep = !isNative || allowedNativePrefixes.any { iname.startsWith(it) }
+                                    if (keep) {
+                                        java.util.zip.ZipEntry copyEntry = new java.util.zip.ZipEntry(iname)
+                                        if (ie.time != -1L) copyEntry.time = ie.time
+                                        innerOut.putNextEntry(copyEntry)
+                                        innerIn.transferTo(innerOut)
+                                        innerOut.closeEntry()
+                                    }
+                                    innerIn.closeEntry()
+                                }
+                            }
+                        }
+                        byte[] trimmed = innerBytes.toByteArray()
+                        java.util.zip.ZipEntry newOuterEntry = new java.util.zip.ZipEntry(name)
+                        if (entry.time != -1L) newOuterEntry.time = entry.time
+                        outerOut.putNextEntry(newOuterEntry)
+                        outerOut.write(trimmed)
+                        outerOut.closeEntry()
+                    } else {
+                        java.util.zip.ZipEntry copyOuter = new java.util.zip.ZipEntry(name)
+                        if (entry.time != -1L) copyOuter.time = entry.time
+                        outerOut.putNextEntry(copyOuter)
+                        outerZip.getInputStream(entry).withCloseable { it.transferTo(outerOut) }
+                        outerOut.closeEntry()
+                    }
+                }
+            }
+        }
+        java.nio.file.Files.move(
+                tmpOuter.toPath(),
+                jarFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+        )
+    }
 }
 
 tasks.register('deployToMods', Copy) {
