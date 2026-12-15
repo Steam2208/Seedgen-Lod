@@ -35,6 +35,19 @@ public final class ShadowPipeline {
             float sunPathRotation,
             float taaRenderScale
     ) {
+        updateForFrame(pyramid, level, camPos, shaderActive, configSunShadowsEnabled, sunPathRotation, taaRenderScale, 0.0f);
+    }
+
+    public void updateForFrame(
+            LodWorldPyramid pyramid,
+            @Nullable ClientLevel level,
+            Vec3 camPos,
+            boolean shaderActive,
+            boolean configSunShadowsEnabled,
+            float sunPathRotation,
+            float taaRenderScale,
+            float vanillaCutoffBlocks
+    ) {
         boolean runSunShadows = TerrainSunShadowClipmap.shouldRunSunShadows(shaderActive, configSunShadowsEnabled);
         if (!runSunShadows || level == null) {
             ShadowResources.clearFrameState();
@@ -60,7 +73,8 @@ public final class ShadowPipeline {
                 TerrainSunShadowClipmap.FAR_SPAN,
                 taaRenderScale,
                 caveSuppressFactor,
-                !dev.seedgenlod.Config.SPEC.isLoaded() || dev.seedgenlod.Config.NEAR_LOD_SHADOWS.get()
+                !dev.seedgenlod.Config.SPEC.isLoaded() || dev.seedgenlod.Config.NEAR_LOD_SHADOWS.get(),
+                vanillaCutoffBlocks
         );
     }
 

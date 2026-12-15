@@ -15,7 +15,7 @@ import java.nio.ByteBuffer;
  */
 public final class LodGpuProfiler {
     public enum Pass {
-        CULL, HIZ, EXPAND, OPAQUE, DEPTH, WATER
+        CULL, HIZ, EXPAND, OPAQUE, DEPTH, WATER, DH_SHADOW
     }
 
     public enum CpuPhase {

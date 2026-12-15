@@ -26,6 +26,7 @@ public final class ShadowResources {
     private static volatile float taaRenderScale = 1.0f;
     private static volatile float caveFactor = 0.0f;
     private static volatile boolean nearLodShadowsEnabled = false;
+    private static volatile float vanillaCutoffBlocks = 64.0f;
 
     private ShadowResources() {
     }
@@ -70,6 +71,31 @@ public final class ShadowResources {
             float caveSuppressFactor,
             boolean nearLodShadows
     ) {
+        updateFrameState(
+                enabled, nearTex, farTex, camX, camY, camZ,
+                nearOrigX, nearOrigZ, farOrigX, farOrigZ,
+                nearSpn, farSpn, taaScale, caveSuppressFactor, nearLodShadows, 0.0f
+        );
+    }
+
+    public static void updateFrameState(
+            boolean enabled,
+            int nearTex,
+            int farTex,
+            double camX,
+            double camY,
+            double camZ,
+            float nearOrigX,
+            float nearOrigZ,
+            float farOrigX,
+            float farOrigZ,
+            float nearSpn,
+            float farSpn,
+            float taaScale,
+            float caveSuppressFactor,
+            boolean nearLodShadows,
+            float vanillaCutoff
+    ) {
         shadowEnabled = enabled && nearTex > 0 && farTex > 0;
         visNearTexId = nearTex;
         visFarTexId = farTex;
@@ -95,12 +121,18 @@ public final class ShadowResources {
         taaRenderScale = Math.max(0.25f, taaScale);
         caveFactor = Math.max(0.0f, Math.min(1.0f, caveSuppressFactor));
         nearLodShadowsEnabled = nearLodShadows;
+        vanillaCutoffBlocks = Math.max(0.0f, vanillaCutoff);
     }
 
     public static void clearFrameState() {
         shadowEnabled = false;
         caveFactor = 0.0f;
         nearLodShadowsEnabled = false;
+        vanillaCutoffBlocks = 0.0f;
+    }
+
+    public static double getVanillaCutoff() {
+        return vanillaCutoffBlocks;
     }
 
     public static int getNearLodShadowsInt() {

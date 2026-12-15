@@ -64,8 +64,8 @@ void main() {
 
     vec2 dirXZ = (horizLen > 1e-4) ? (u_SunDir.xz / horizLen) : vec2(1.0, 0.0);
     // Ramp close-range occluders past local LOD cell jitter; far ridges/mountains keep full weight
-    float nearBias = (u_Cascade == 0) ? 4.5 : 8.0;
-    float dist = (u_Cascade == 0) ? 28.0 : 32.0;
+    float nearBias = (u_Cascade == 0) ? 7.5 : 10.0;
+    float dist = (u_Cascade == 0) ? 80.0 : 128.0;
     float maxStep = (u_Cascade == 0) ? 54.0 : 84.0;
     float minVis = 1.0;
     float shadowCeilingY = -2048.0;

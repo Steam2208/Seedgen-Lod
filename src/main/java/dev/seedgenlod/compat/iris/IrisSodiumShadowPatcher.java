@@ -97,6 +97,7 @@ public final class IrisSodiumShadowPatcher {
 
     private static final String VERTEX_SHADOW_HELPERS = CLIPMAP_SAMPLING_HELPERS + """
             uniform float u_SeedgenCaveFactor;
+            uniform float u_SeedgenVanillaCutoff;
             out float v_SeedgenSunVis;
 
             void seedgen_applySunShadow() {
@@ -107,6 +108,10 @@ public final class IrisSodiumShadowPatcher {
                     return;
                 }
                 vec3 seedgenWorldPos = (_vert_position + u_RegionOffset + _get_draw_translation(_draw_id)) + u_SeedgenCamPos;
+                if (u_SeedgenVanillaCutoff > 0.0 && length(seedgenWorldPos.xz - u_SeedgenCamPos.xz) < u_SeedgenVanillaCutoff) {
+                    v_SeedgenSunVis = caveBlock;
+                    return;
+                }
                 float sunVis = seedgen_sampleSunVisibility(seedgenWorldPos);
                 v_SeedgenSunVis = sunVis * caveBlock;
                 // When the shaderpack shadow/composite sampler is gated directly, keep native vertex color and
@@ -595,7 +600,9 @@ public final class IrisSodiumShadowPatcher {
         if (!src.contains("gbufferModelViewInverse")) {
             sb.append("uniform mat4 gbufferModelViewInverse;\n");
         }
+        sb.append("uniform float u_SeedgenVanillaCutoff;\n");
         boolean hasDhFallback = src.contains("dhDepthTex") && src.contains("dhProjectionInverse");
+        String vanillaGuardExpr = hasDhFallback ? "(!seedgenUseDh) && " : "";
         String dhDepthFetch = hasDhFallback
                 ? """
                         bool seedgenUseDh = (seedgenDepth >= 0.99999);
@@ -641,6 +648,10 @@ public final class IrisSodiumShadowPatcher {
                     vec4 seedgenViewH = %PROJ_INV% * seedgenClip;
                     vec3 seedgenView = seedgenViewH.xyz / seedgenViewH.w;
                     vec3 seedgenScene = (gbufferModelViewInverse * vec4(seedgenView, 1.0)).xyz;
+                    if (%VANILLA_GUARD%u_SeedgenVanillaCutoff > 0.0 && length(seedgenScene.xz) < u_SeedgenVanillaCutoff) {
+                        seedgen_cachedSunVis = seedgenCaveGate;
+                        return seedgen_cachedSunVis;
+                    }
                     vec3 seedgenWorldPos = seedgenScene + u_SeedgenCamPos;
                     seedgen_cachedSunVis = seedgen_sampleSunVisibility(seedgenWorldPos) * seedgenCaveGate;
                     return seedgen_cachedSunVis;
@@ -648,7 +659,8 @@ public final class IrisSodiumShadowPatcher {
                 """
                 .replace("%DEPTH%", depthSampler)
                 .replace("%DH_CHECK%", dhDepthFetch.stripTrailing())
-                .replace("%PROJ_INV%", projInvExpr));
+                .replace("%PROJ_INV%", projInvExpr)
+                .replace("%VANILLA_GUARD%", vanillaGuardExpr));
         return sb.toString();
     }
 

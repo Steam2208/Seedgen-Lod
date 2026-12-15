@@ -146,10 +146,15 @@ public final class LodRenderer {
         extractFrustumPlanes(shadowViewProjScratch, shadowFrustumPlanes);
         frustumHiZStage.runFrustumCullForPlanes(
                 arena, camPos, vanillaCutoffBlocks, maxShadowDist, maxShadowDist,
-                sectionCount, shadowFrustumPlanes, false, 1.0f, vanillaCoverage);
-        dhCompatPipeline.renderShadowPass(
-                arena, expandedQuadArena, shadowProj, shadowModelView, camPos,
-                maxShadowDist, shadowPipeline.getClipmap(), vanillaCoverage);
+                sectionCount, shadowFrustumPlanes, false, 1.0f, vanillaCoverage, true);
+        gpuProfiler.beginPass(LodGpuProfiler.Pass.DH_SHADOW);
+        try {
+            dhCompatPipeline.renderShadowPass(
+                    arena, expandedQuadArena, shadowProj, shadowModelView, camPos,
+                    maxShadowDist, shadowPipeline.getClipmap(), vanillaCoverage);
+        } finally {
+            gpuProfiler.endPass();
+        }
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.DH_SHADOW, System.nanoTime() - dhShStart);
     }
 
@@ -491,9 +496,7 @@ public final class LodRenderer {
             }
             quadTree.setColumnGpuReady(level, sx, sz, readyNow);
             if (readyNow && activeOnGpu) {
-                if (level >= 2) {
-                    shadowPipeline.enqueueDirtyColumn(colKey);
-                }
+                shadowPipeline.enqueueDirtyColumn(colKey);
                 long yRange = pyramid.sampleColumnSurfaceYRangePacked(level, sx, sz);
                 if (yRange != Long.MIN_VALUE) {
                     quadTree.setColumnYBounds(level, sx, sz, (int) (yRange >> 32), (int) yRange);
@@ -505,6 +508,12 @@ public final class LodRenderer {
 
     private void updateSunShadowsForFrame(net.minecraft.client.multiplayer.ClientLevel level, Vec3 camPos, boolean shaderActive) {
         sunShadowsUpdatedThisFrame = true;
+        Minecraft mc = Minecraft.getInstance();
+        float vanillaCutoffBlocks = refreshVanillaCoverage(
+                level,
+                Mth.floor(camPos.x) >> 4,
+                Mth.floor(camPos.z) >> 4,
+                mc.options.getEffectiveRenderDistance());
         shadowPipeline.updateForFrame(
                 meshWorker.getPyramid(),
                 level,
@@ -512,7 +521,8 @@ public final class LodRenderer {
                 shaderActive,
                 !Config.SPEC.isLoaded() || Config.TERRAIN_SUN_SHADOWS.get(),
                 shaderActive ? IrisCompat.getSunPathRotation() : 0.0f,
-                shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f
+                shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f,
+                vanillaCutoffBlocks
         );
     }
 

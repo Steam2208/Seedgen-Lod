@@ -95,7 +95,7 @@ public final class SeedlodPerfLogger {
         return String.format(
                 Locale.ROOT,
                 "FPS=%d Frame=%.1fms (SeedCPU=%.2fms [Up=%.2f Cut=%.2f Cull=%.2f Sh=%.2f DhSh=%.2f Draw=%.2f H2O=%.2f] OtherCPU=%.1fms) | "
-                        + "GPU=%.2fms [Cull=%.2f HiZ=%.2f Exp=%.2f Opaq=%.2f H2O=%.2f] Pipe=%s Vis=%dk | "
+                        + "GPU=%.2fms [Cull=%.2f HiZ=%.2f Exp=%.2f Opaq=%.2f H2O=%.2f DhSh=%.2f] Pipe=%s Vis=%dk | "
                         + "Gen=%.1fch/s inFlight=%d/%dth q=%d upgQ=%d (L0=%.1fms Up2=%.1fms Coarse=%.1fms) | "
                         + "Mesh=%.1f/s inFlight=%d/%dth ready=%d %.2fms | %s Heap=%d/%dMB GC=+%d(+%dms) Sec=%d",
                 mc.getFps(),
@@ -115,6 +115,7 @@ public final class SeedlodPerfLogger {
                 prof.getPassMs(LodGpuProfiler.Pass.EXPAND),
                 prof.getPassMs(LodGpuProfiler.Pass.OPAQUE),
                 prof.getPassMs(LodGpuProfiler.Pass.WATER),
+                prof.getPassMs(LodGpuProfiler.Pass.DH_SHADOW),
                 renderer.getActivePipelineMode(),
                 prof.getVisibleQuads() / 1000,
                 mgr.getChunksPerSecond(),

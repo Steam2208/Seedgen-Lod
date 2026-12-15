@@ -153,6 +153,24 @@ public final class FrustumHiZStage {
             float hiZRenderScale,
             @Nullable VanillaChunkCoverage vanillaCoverage
     ) {
+        runFrustumCullForPlanes(
+                arena, camPos, vanillaCutoffBlocks, maxLodDistBlocks, modelMaxDistBlocks,
+                sectionCount, planes, allowHiZ, hiZRenderScale, vanillaCoverage, false);
+    }
+
+    public void runFrustumCullForPlanes(
+            LodGpuArena arena,
+            Vec3 camPos,
+            float vanillaCutoffBlocks,
+            float maxLodDistBlocks,
+            float modelMaxDistBlocks,
+            int sectionCount,
+            Vector4f[] planes,
+            boolean allowHiZ,
+            float hiZRenderScale,
+            @Nullable VanillaChunkCoverage vanillaCoverage,
+            boolean strictBorderCull
+    ) {
         arena.resetDrawCounter();
         arena.bindStorageBuffers();
 
@@ -168,6 +186,10 @@ public final class FrustumHiZStage {
         int modelMaxLoc = cullShader.getUniformLocation("u_ModelMaxDist");
         if (modelMaxLoc >= 0) {
             GL20C.glUniform1f(modelMaxLoc, modelMaxDistBlocks);
+        }
+        int strictLoc = cullShader.getUniformLocation("u_StrictVanillaShadowCull");
+        if (strictLoc >= 0) {
+            GL20C.glUniform1i(strictLoc, strictBorderCull ? 1 : 0);
         }
         uploadVanillaChunkMask(cullShader, vanillaCoverage);
 
