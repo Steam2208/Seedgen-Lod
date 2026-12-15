@@ -35,3 +35,4 @@ void main() {
         gl_FragDepth = crossWroteHere ? postZ : vanZ;
     }
 }
+

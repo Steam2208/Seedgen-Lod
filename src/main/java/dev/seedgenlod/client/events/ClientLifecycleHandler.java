@@ -97,8 +97,14 @@ public final class ClientLifecycleHandler {
                 clientVisualBake.bakeOrLoad(mc);
                 LodRegionStorage activeStorage = lodPyramid.getStorage();
                 if (activeStorage != null) {
-                    activeStorage.setExpectedContentStamp(
-                            LodRegionStorage.combineContentStamp(clientVisualBake.getActiveContentStamp(), worldSeed));
+                    long combinedStamp = LodRegionStorage.combineContentStamp(clientVisualBake.getActiveContentStamp(), worldSeed);
+                    boolean stampChanged = activeStorage.getExpectedContentStamp() != 0L
+                            && activeStorage.getExpectedContentStamp() != combinedStamp;
+                    activeStorage.setExpectedContentStamp(combinedStamp);
+                    if (stampChanged) {
+                        lodPyramid.clear();
+                        lodRenderer.clearWorld();
+                    }
                 }
             }
             if (!worldBakeScheduled && mc.getSingleplayerServer() != null) {

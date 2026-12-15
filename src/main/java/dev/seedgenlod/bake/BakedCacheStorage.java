@@ -24,7 +24,7 @@ import java.util.Map;
 public final class BakedCacheStorage {
     private static final int MAGIC_WORLD_BAKE = 0x53424B31; // "SBK1"
     private static final int MAGIC_VISUAL_BAKE = 0x53564231; // "SVB1"
-    private static final int CACHE_FORMAT_VERSION = 12;
+    private static final int CACHE_FORMAT_VERSION = 13;
 
     private final Path cacheRootDir;
 

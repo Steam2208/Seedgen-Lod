@@ -21,6 +21,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
@@ -29,6 +30,7 @@ import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -37,6 +39,8 @@ import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
 
 import javax.annotation.Nullable;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -107,24 +111,29 @@ public final class ClientVisualBake {
         this.customBiomeTintCache.clear();
         this.directBiomeTintCache.clear();
         this.modelQuadCache.clear();
+        BlockVisualResolver.clearCache();
         BlockVisualResolver.setClientTintBridge(null);
     }
 
     /**
-     * Loads from disk if resource pack + mod fingerprint matches; otherwise extracts from BakedModels and saves.
+     * Loads from disk if resource pack + mod + block-atlas/model fingerprint matches;
+     * otherwise extracts from BakedModels and saves.
      */
     public void bakeOrLoad(Minecraft mc) {
         BlockPalette currentPalette = WorldBakeManager.getOrBakePalette();
         this.palette = currentPalette;
         Collection<String> packIds = mc.getResourcePackRepository().getSelectedIds();
+        String atlasDigest = computeAtlasAndModelDigest(mc);
         String visualFp = BakedFingerprint.computeClientVisualHash(
                 BakedFingerprint.getLoadedModSignatures(),
                 currentPalette.getPaletteHash(),
-                packIds
+                packIds,
+                atlasDigest
         );
         if (visualFp.equals(activeVisualHash)) {
             return;
         }
+        BlockVisualResolver.clearCache();
 
         BakedCacheStorage.BakedVisualData cached = cacheStorage.loadVisualBake(
                 visualFp, currentPalette.getPaletteHash(), currentPalette.size());
@@ -395,6 +404,76 @@ public final class ClientVisualBake {
             out[offset + 4] = Math.min(1.0f, maxY);
             out[offset + 5] = Math.min(1.0f, maxZ);
         }
+    }
+
+    private String computeAtlasAndModelDigest(Minecraft mc) {
+        try {
+            if (mc == null || mc.getBlockRenderer() == null) {
+                return "";
+            }
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            BlockModelShaper shaper = mc.getBlockRenderer().getBlockModelShaper();
+            RandomSource rand = RandomSource.create(42L);
+            for (Block block : BuiltInRegistries.BLOCK) {
+                BlockState state = block.defaultBlockState();
+                if (state.isAir()) {
+                    continue;
+                }
+                ResourceLocation key = BuiltInRegistries.BLOCK.getKey(block);
+                sha.update(key.toString().getBytes(StandardCharsets.UTF_8));
+                sha.update((byte) '|');
+                TextureAtlasSprite sprite = null;
+                int tint = -1;
+                boolean customRenderer = false;
+                try {
+                    BakedModel model = shaper.getBlockModel(state);
+                    if (model != null) {
+                        customRenderer = model.isCustomRenderer();
+                        BakedQuad best = BlockVisualResolver.pickPrimaryQuad(model, state, rand);
+                        if (best != null) {
+                            if (best.isTinted()) {
+                                tint = best.getTintIndex();
+                            }
+                            if (!BlockVisualResolver.isMissingSprite(best.getSprite())) {
+                                sprite = best.getSprite();
+                            }
+                        }
+                    }
+                    if (sprite == null) {
+                        sprite = BlockVisualResolver.resolveBestBlockSprite(mc, state, rand);
+                    }
+                } catch (Throwable ignored) {
+                }
+                updateDigestInt(sha, customRenderer ? 1 : 0);
+                updateDigestInt(sha, tint);
+                if (sprite != null) {
+                    sha.update(sprite.contents().name().toString().getBytes(StandardCharsets.UTF_8));
+                    updateDigestInt(sha, sprite.contents().width());
+                    updateDigestInt(sha, sprite.contents().height());
+                    updateDigestInt(sha, Float.floatToRawIntBits(sprite.getU0()));
+                    updateDigestInt(sha, Float.floatToRawIntBits(sprite.getV0()));
+                    updateDigestInt(sha, Float.floatToRawIntBits(sprite.getU1()));
+                    updateDigestInt(sha, Float.floatToRawIntBits(sprite.getV1()));
+                    updateDigestInt(sha, sampleSpriteAvgArgb(sprite));
+                }
+            }
+            byte[] d = sha.digest();
+            StringBuilder sb = new StringBuilder(d.length * 2);
+            for (byte b : d) {
+                sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static void updateDigestInt(MessageDigest sha, int v) {
+        sha.update((byte) (v >>> 24));
+        sha.update((byte) (v >>> 16));
+        sha.update((byte) (v >>> 8));
+        sha.update((byte) v);
     }
 
     private int sampleSpriteAvgArgb(TextureAtlasSprite sprite) {

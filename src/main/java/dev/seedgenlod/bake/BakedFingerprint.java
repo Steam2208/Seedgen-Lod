@@ -61,12 +61,26 @@ public final class BakedFingerprint {
             String paletteHash,
             Collection<String> resourcePackIds
     ) {
+        return computeClientVisualHash(modSignatures, paletteHash, resourcePackIds, "");
+    }
+
+    public static String computeClientVisualHash(
+            List<String> modSignatures,
+            String paletteHash,
+            Collection<String> resourcePackIds,
+            @Nullable String atlasModelDigest
+    ) {
         MessageDigest sha = newSha256();
         feedSorted(sha, "mods", modSignatures);
         sha.update("pal:".getBytes(StandardCharsets.UTF_8));
         sha.update(paletteHash.getBytes(StandardCharsets.UTF_8));
         sha.update((byte) '\n');
         feedSorted(sha, "packs", resourcePackIds);
+        if (atlasModelDigest != null && !atlasModelDigest.isEmpty()) {
+            sha.update("atlas:".getBytes(StandardCharsets.UTF_8));
+            sha.update(atlasModelDigest.getBytes(StandardCharsets.UTF_8));
+            sha.update((byte) '\n');
+        }
         return toHex(sha.digest());
     }
 
