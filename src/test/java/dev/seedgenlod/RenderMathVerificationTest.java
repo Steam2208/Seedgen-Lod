@@ -785,4 +785,31 @@ final class RenderMathVerificationTest {
         assertEquals(true, dev.seedgenlod.Config.DEBUG_F3_OVERLAY.getDefault());
     }
 
+    @Test
+    void clientChunkLightReadinessHonorsLightEngineWithoutServerIsLightCorrect() {
+        net.minecraft.world.level.chunk.LightChunkGetter chunkGetter = new net.minecraft.world.level.chunk.LightChunkGetter() {
+            @Override
+            public net.minecraft.world.level.chunk.LightChunk getChunkForLighting(int x, int z) {
+                return null;
+            }
+
+            @Override
+            public net.minecraft.world.level.BlockGetter getLevel() {
+                return net.minecraft.world.level.EmptyBlockGetter.INSTANCE;
+            }
+        };
+        var lightEngine = new net.minecraft.world.level.lighting.LevelLightEngine(chunkGetter, true, true);
+        var pos = new net.minecraft.world.level.ChunkPos(3, -5);
+
+        assertEquals(false, LodRenderer.isClientChunkLightReady(false, lightEngine, pos),
+                "Unlit client chunk with serverLightCorrect=false must not be ready before applyLightData");
+        lightEngine.setLightEnabled(pos, true);
+        assertEquals(true, LodRenderer.isClientChunkLightReady(false, lightEngine, pos),
+                "Client chunk after ClientPacketListener applyLightData (setLightEnabled) must be ready even when LevelChunk.isLightCorrect() is false");
+        assertEquals(true, LodRenderer.isClientChunkLightReady(true, lightEngine, new net.minecraft.world.level.ChunkPos(99, 99)),
+                "Chunk with serverLightCorrect=true must always be treated as ready");
+        assertEquals(true, LodRenderer.isClientChunkLightReady(false, null, new net.minecraft.world.level.ChunkPos(99, 99)),
+                "Null lightEngine fallback must treat loaded chunk as ready");
+    }
+
 }

@@ -626,10 +626,11 @@ public final class LodRenderer {
             int row = (dz + padR) * gridSpan;
             for (int dx = -padR; dx <= padR; dx++) {
                 LevelChunk lc = chunkSource.getChunkNow(camChunkX + dx, camChunkZ + dz);
-                if (lc != null && !(lc instanceof EmptyLevelChunk) && Math.abs(dx) <= maxR && Math.abs(dz) <= maxR) {
+                if (lc != null && !(lc instanceof EmptyLevelChunk)
+                        && (dx * dx + dz * dz) <= (maxR * maxR)) {
                     outCoverage.setChunkLoaded(camChunkX + dx, camChunkZ + dz);
                 }
-                readyGrid[row + (dx + padR)] = isVanillaChunkReady(lc);
+                readyGrid[row + (dx + padR)] = isVanillaChunkReady(level, lc);
             }
         }
 
@@ -669,8 +670,28 @@ public final class LodRenderer {
         return completeSquare;
     }
 
-    private static boolean isVanillaChunkReady(LevelChunk chunk) {
-        return chunk != null && !(chunk instanceof EmptyLevelChunk) && chunk.isLightCorrect();
+    private static boolean isVanillaChunkReady(ClientLevel level, @Nullable LevelChunk chunk) {
+        if (chunk == null || chunk instanceof EmptyLevelChunk) {
+            return false;
+        }
+        return isClientChunkLightReady(chunk.isLightCorrect(), level.getLightEngine(), chunk.getPos());
+    }
+
+    /**
+     * Checks whether a client-side chunk has lighting ready for vanilla rendering.
+     * In Minecraft 1.21.1, {@link LevelChunk#isLightCorrect()} is only set on server chunks
+     * and remains {@code false} on chunks synced over {@code ClientPacketListener}, where
+     * readiness is tracked via {@link LevelLightEngine#lightOnInSection}.
+     */
+    public static boolean isClientChunkLightReady(
+            boolean serverLightCorrect,
+            @Nullable net.minecraft.world.level.lighting.LevelLightEngine lightEngine,
+            net.minecraft.world.level.ChunkPos pos
+    ) {
+        if (serverLightCorrect || lightEngine == null) {
+            return true;
+        }
+        return lightEngine.lightOnInSection(net.minecraft.core.SectionPos.of(pos, 0));
     }
 
     private static void extractFrustumPlanes(Matrix4f m, Vector4f[] planes) {
