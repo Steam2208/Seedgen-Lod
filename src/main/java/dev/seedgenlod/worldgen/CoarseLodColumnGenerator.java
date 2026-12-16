@@ -606,47 +606,36 @@ final class CoarseLodColumnGenerator {
                         float excess = canopyModel.sampleCoarseTreeExcess(bId, wx, syBlock, wz, scaleXZ, lodLevel);
                         if (excess > 0.0f) {
                             long speciesPacked = canopyModel.pickCoarseTreeBlocks(bId, wx, wz);
-                            int logBlock = (int) (speciesPacked >>> 32);
                             int canopyBlock = (int) speciesPacked;
                             int leafColor = visualMapper.resolveColor(canopyBlock, bId, wx, wz);
                             long leafUv = visualMapper.resolveAtlasUv(canopyBlock);
                             if (leafColor != 0) {
                                 if (lodLevel <= 2) {
-                                    int trunkH;
+                                    float crownHash = ZeroLockPrng.nextFloat(ZeroLockPrng.hashCoords(
+                                            engine.worldSeed, Math.floorDiv(wx, scaleXZ * 2), Math.floorDiv(wz, scaleXZ * 2),
+                                            ZeroLockPrng.TREE_SALT ^ 0xD6E8FEB86659FD93L));
                                     int crownH;
-                                    if (scaleY == 1) {
-                                        trunkH = (lodLevel == 1)
-                                                ? (excess > 0.62f ? 3 : (excess > 0.28f ? 2 : 1))
-                                                : (excess > 0.58f ? 2 : (excess > 0.18f ? 1 : 0));
+                                    if (scaleY <= 1) {
                                         crownH = (lodLevel == 1)
-                                                ? (excess > 0.45f ? 4 : 3)
-                                                : (excess > 0.58f ? 4 : (excess > 0.18f ? 3 : 2));
+                                                ? (excess > 0.55f ? 5 : (excess > 0.25f ? 4 : 3))
+                                                : (excess > 0.50f ? 4 : 3);
                                     } else if (scaleY == 2) {
-                                        trunkH = (excess > 0.55f ? 2 : 1);
-                                        crownH = (excess > 0.42f ? 2 : 1);
+                                        crownH = (excess > 0.60f && crownHash > 0.30f) ? 3
+                                                : ((excess > 0.25f || crownHash > 0.50f) ? 2 : 1);
                                     } else {
-                                        trunkH = (excess > 0.62f ? 1 : 0);
-                                        crownH = (trunkH == 0 && excess > 0.68f) ? 2 : 1;
+                                        crownH = (excess > 0.55f && crownHash > 0.35f) ? 2 : 1;
                                     }
-                                    int totalH = trunkH + crownH;
-                                    int logColor = trunkH > 0 ? visualMapper.resolveColor(logBlock, bId, wx, wz) : 0;
-                                    long logUv = trunkH > 0 ? visualMapper.resolveAtlasUv(logBlock) : 0L;
-                                    for (int dy = 1; dy <= totalH; dy++) {
+                                    for (int dy = 1; dy <= crownH; dy++) {
                                         int vy = topVY + dy;
                                         if (vy < secBaseVY || vy > secBaseVY + 15) {
                                             continue;
                                         }
                                         int vIdx = LodSection.index(lx, vy - secBaseVY, lz);
-                                        if (dy <= trunkH && logColor != 0) {
-                                            colors[vIdx] = logColor;
-                                            uvs[vIdx] = logUv;
-                                        } else {
-                                            colors[vIdx] = leafColor;
-                                            uvs[vIdx] = leafUv;
-                                        }
+                                        colors[vIdx] = leafColor;
+                                        uvs[vIdx] = leafUv;
                                         any = true;
                                     }
-                                    int canopyTop = topVY + totalH;
+                                    int canopyTop = topVY + crownH;
                                     if (snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
                                         int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
                                         if (snowColor != 0) {
@@ -661,20 +650,11 @@ final class CoarseLodColumnGenerator {
                                             ZeroLockPrng.TREE_SALT ^ 0xD6E8FEB86659FD93L));
                                     int rawLayers = CoarseCanopyModel.computeLod3CanopyVoxelHeight(excess, crownHash);
                                     int layers = (scaleY <= 2) ? rawLayers : ((scaleY == 4) ? Math.max(1, (rawLayers + 1) >> 1) : 1);
-                                    boolean hasTrunkBase = (scaleY <= 4 && layers >= 2 && (excess > 0.45f || crownHash > 0.72f));
-                                    int trunkBaseBlock = (logBlock == engine.birchLogId) ? engine.oakLogId : logBlock;
-                                    int logColor = hasTrunkBase ? visualMapper.resolveColor(trunkBaseBlock, bId, wx, wz) : 0;
-                                    long logUv = hasTrunkBase ? visualMapper.resolveAtlasUv(trunkBaseBlock) : 0L;
                                     int canopyTop = topVY + layers;
                                     for (int vy = Math.max(secBaseVY, topVY + 1); vy <= Math.min(secBaseVY + 15, canopyTop); vy++) {
                                         int vIdx = LodSection.index(lx, vy - secBaseVY, lz);
-                                        if (vy == topVY + 1 && logColor != 0) {
-                                            colors[vIdx] = logColor;
-                                            uvs[vIdx] = logUv;
-                                        } else {
-                                            colors[vIdx] = leafColor;
-                                            uvs[vIdx] = leafUv;
-                                        }
+                                        colors[vIdx] = leafColor;
+                                        uvs[vIdx] = leafUv;
                                         any = true;
                                     }
                                     if (snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {

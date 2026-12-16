@@ -2059,4 +2059,77 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void thinTreeTrunksDoNotBloatIntoStumpsDuringUpwardDownsampling() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int grass = (LodSection.TAG_OPAQUE << 24) | 0x004E8E32;
+            int log = (LodSection.TAG_LOG_OPAQUE << 24) | 0x007A5B36;
+            int leaf = (LodSection.TAG_FOLIAGE_OPAQUE << 24) | 0x00E06A22;
+            long grassUv = 11L;
+            long logUv = 22L;
+            long leafUv = 33L;
+
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    colors[LodSection.index(x, 0, z)] = grass;
+                    uvs[LodSection.index(x, 0, z)] = grassUv;
+                }
+            }
+            // Thin 1x1 trunk at (4, 1..3, 4) under a 4x4 autumn canopy at y=4..6 (bare 1x1 trunk at y=2..3!)
+            for (int y = 1; y <= 3; y++) {
+                colors[LodSection.index(4, y, 4)] = log;
+                uvs[LodSection.index(4, y, 4)] = logUv;
+            }
+            for (int y = 4; y <= 6; y++) {
+                for (int z = 3; z <= 6; z++) {
+                    for (int x = 3; x <= 6; x++) {
+                        colors[LodSection.index(x, y, z)] = leaf;
+                        uvs[LodSection.index(x, y, z)] = leafUv;
+                    }
+                }
+            }
+            // Isolated bare 1x1 pole at (12, 1..3, 12) with NO canopy above
+            for (int y = 1; y <= 3; y++) {
+                colors[LodSection.index(12, y, 12)] = log;
+                uvs[LodSection.index(12, y, 12)] = logUv;
+            }
+
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+            ));
+
+            LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
+            assertNotNull(lod1);
+            // Ground at y=0..1 stays green grass instead of brown bark stain
+            int groundCell = lod1.get(2, 0, 2);
+            assertEquals(LodSection.TAG_OPAQUE, (groundCell >>> 24) & 0xFF);
+            assertEquals(grassUv, lod1.getAtlasUv(2, 0, 2));
+
+            // Trunk box at y=2..3 beneath the canopy merges into foliage skirt instead of a 2m brown stump or floating air gap
+            int trunkBox = lod1.get(2, 1, 2);
+            assertEquals(LodSection.TAG_FOLIAGE_OPAQUE, (trunkBox >>> 24) & 0xFF,
+                    "1x1 trunk under canopy must transition to foliage skirt at LOD1 instead of a 2m stump or floating canopy");
+            assertEquals(0L, lod1.getAtlasUv(2, 1, 2),
+                    "Foliage skirt replacing 1x1 trunk must never inherit bark log UV");
+
+            // Bare 1x1 pole with no canopy above vanishes cleanly instead of bloating into a 2m monolith
+            assertEquals(0, lod1.get(6, 1, 6));
+
+            // LOD2 must have zero brown log stumps
+            LodSection lod2 = pyramid.getSection(LodWorldPyramid.packKey(2, 0, 1, 0));
+            assertNotNull(lod2);
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        int c = lod2.get(x, y, z);
+                        assertNotEquals(LodSection.TAG_LOG_OPAQUE, (c >>> 24) & 0xFF,
+                                "LOD2 must never preserve fat 4m wood stumps from 1x1 trunks");
+                    }
+                }
+            }
+        }
+    }
+
 }

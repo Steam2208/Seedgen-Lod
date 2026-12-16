@@ -525,7 +525,7 @@ final class LodColumnIngestor {
                     int col = (lz << 4) | lx;
                     if (caveCoverMask != null
                             && ((caveCoverMask[col >>> 6] & (1L << (col & 63))) != 0L)
-                            && ((color >>> 24) & 0xFF) == LodSection.TAG_OPAQUE) {
+                            && LodSection.isTerrainOrWoodOpaqueTag((color >>> 24) & 0xFF)) {
                         color = (LodSection.TAG_CAVE_OPAQUE << 24) | (color & 0x00FFFFFF);
                     }
                     int subBox = BlockVisualResolver.resolveSubBox(block.state());
@@ -886,7 +886,7 @@ final class LodColumnIngestor {
                                 ? !opaqueMask[idx - 256]
                                 : (i <= 0 || chunkSections[i - 1] == null || chunkSections[i - 1].hasOnlyAir()
                                         || !chunkSections[i - 1].getBlockState(x, 15, z).canOcclude());
-                        if (color != 0 && ((color >>> 24) & 0xFF) == LodSection.TAG_OPAQUE) {
+                        if (color != 0 && LodSection.isTerrainOrWoodOpaqueTag((color >>> 24) & 0xFF)) {
                             int vanillaAdjSky = sampleMaxAdjacentSkyLight(
                                     i, x, y, z, idx, opaqueMask, chunkSections, skyLightSections, neighborBorderOpenSky
                             );

@@ -519,7 +519,7 @@ final class DetailLodChunkGenerator {
                         int c = visualMapper.resolveColor(id, bId, baseWx + x, wz);
                         if (c != 0) {
                             if (caveBits != null && ((caveBits[idx >>> 6] & (1L << (idx & 63))) != 0L)
-                                    && ((c >>> 24) & 0xFF) == LodSection.TAG_OPAQUE) {
+                                    && LodSection.isTerrainOrWoodOpaqueTag((c >>> 24) & 0xFF)) {
                                 c = (LodSection.TAG_CAVE_OPAQUE << 24) | (c & 0x00FFFFFF);
                             }
                             colors[idx] = c;

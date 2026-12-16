@@ -34,6 +34,7 @@ public final class LodSection implements AutoCloseable {
     public static final int TAG_LAVA            = 0xFC;
     public static final int TAG_FOLIAGE_OPAQUE  = 0xFB;
     public static final int TAG_WATER           = 0xFA;
+    public static final int TAG_LOG_OPAQUE      = 0xF9;
     public static final int TAG_CROSS           = 0xD1;
     public static final int TAG_THIN            = 0xD2;
     public static final int TAG_SLAB            = 0xD3;
@@ -101,6 +102,10 @@ public final class LodSection implements AutoCloseable {
 
     public static boolean isLightBlockingOpaqueTag(int tag) {
         return tag >= 0xF0 && tag != TAG_WATER && tag != TAG_FOLIAGE_OPAQUE;
+    }
+
+    public static boolean isTerrainOrWoodOpaqueTag(int tag) {
+        return tag == TAG_OPAQUE || tag == TAG_LOG_OPAQUE;
     }
 
     public static int baseShapeTag(int tag) {

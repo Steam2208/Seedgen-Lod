@@ -13,6 +13,21 @@ final class LodPyramidPropagator {
         this.pyramid = pyramid;
     }
 
+    @javax.annotation.Nullable
+    private int[] extractAboveColors(
+            int currentLevel, int sx, int sy, int sz, int[] outScratch, long[] scratchUvs
+    ) {
+        LodSection aboveChild = pyramid.getInternalSection(
+                LodWorldPyramid.packKey(currentLevel, sx, sy + 1, sz));
+        if (aboveChild == null || aboveChild.isEmpty()) {
+            return null;
+        }
+        synchronized (aboveChild) {
+            aboveChild.extractToScratch(outScratch, scratchUvs, null, null);
+        }
+        return outScratch;
+    }
+
     void propagateUpward(int childLevel, int childSx, int childSy, int childSz, LodSection childSection) {
         int currentLevel = childLevel;
         int sx = childSx;
@@ -64,6 +79,8 @@ final class LodPyramidPropagator {
                     current.extractSkyLightsToScratch(childSkyLights);
                 }
             }
+
+            int[] aboveChildColors = extractAboveColors(currentLevel, sx, sy, sz, ws.aboveChildColors, pUvs);
 
             long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
             LodSection parent = pyramid.getOrCreateInternalSection(parentKey, parentLevel, psx, psy, psz);
@@ -124,10 +141,12 @@ final class LodPyramidPropagator {
                         boolean xzBorder = (px == 0 || px == 15 || pz == 0 || pz == 15);
                         for (int y = 0; y < yCount; y++) {
                             int cy = y * dyStep;
-                            long downsampledUv = LodVoxelDownsampler.downsampleUvBoxArray(
-                                    childColors, childUvs, cx, cy, cz, dyStep);
-                            int downsampled = LodVoxelDownsampler.downsampleBoxArray(
-                                    childColors, cx, cy, cz, dyStep);
+                            int downsampled = LodVoxelDownsampler.downsampleBoxArrayWithAbove(
+                                    childColors, aboveChildColors, cx, cy, cz, dyStep);
+                            long downsampledUv = (downsampled == 0 || downsampled == LodSection.SOLID_INTERIOR_SENTINEL)
+                                    ? 0L
+                                    : LodVoxelDownsampler.downsampleUvBoxArrayForTag(
+                                            childColors, childUvs, cx, cy, cz, dyStep, (downsampled >>> 24) & 0xFF);
                             int downsampledSub = (((downsampled >>> 24) & 0xFF) == LodSection.TAG_WATER)
                                     ? LodVoxelDownsampler.downsampleWaterTopSubBox(
                                             childColors, childHasSub ? childSubBoxes : null,
@@ -376,6 +395,7 @@ final class LodPyramidPropagator {
                     Arrays.fill(childSkyLights, (byte) 15);
                 }
             }
+            int[] aboveChildColors = extractAboveColors(currentLevel, sx, sy, sz, ws.aboveChildColors, pUvs);
             int ptr = 0;
             for (int dz = 0; dz < cW; dz++) {
                 int cz = (cZ0 + dz) * 2;
@@ -383,10 +403,12 @@ final class LodPyramidPropagator {
                     int cx = (cX0 + dx) * 2;
                     for (int y = 0; y < yCount; y++) {
                         int cy = y * dyStep;
-                        sampledUvs[ptr] = LodVoxelDownsampler.downsampleUvBoxArray(
-                                childColors, childUvs, cx, cy, cz, dyStep);
-                        int downsampled = LodVoxelDownsampler.downsampleBoxArray(
-                                childColors, cx, cy, cz, dyStep);
+                        int downsampled = LodVoxelDownsampler.downsampleBoxArrayWithAbove(
+                                childColors, aboveChildColors, cx, cy, cz, dyStep);
+                        sampledUvs[ptr] = (downsampled == 0 || downsampled == LodSection.SOLID_INTERIOR_SENTINEL)
+                                ? 0L
+                                : LodVoxelDownsampler.downsampleUvBoxArrayForTag(
+                                        childColors, childUvs, cx, cy, cz, dyStep, (downsampled >>> 24) & 0xFF);
                         sampledColors[ptr] = downsampled;
                         int subSampled = (((downsampled >>> 24) & 0xFF) == LodSection.TAG_WATER)
                                 ? LodVoxelDownsampler.downsampleWaterTopSubBox(

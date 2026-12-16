@@ -30,6 +30,7 @@ final class LodPyramidScratch {
     final boolean[] borderSawAir = new boolean[16];
 
     final int[] childColors = new int[LodSection.VOLUME];
+    final int[] aboveChildColors = new int[LodSection.VOLUME];
     final long[] childUvs = new long[LodSection.VOLUME];
     final int[] childSubBoxes = new int[LodSection.VOLUME];
     final byte[] childBlockLights = new byte[LodSection.VOLUME];

@@ -554,6 +554,55 @@ final class WorldgenVerificationTest {
         int gLeaf = (darkLeaf >>> 8) & 0xFF;
         assertEquals(true, gLow < gGrass && gLow > gHigh && gHigh >= gLeaf,
                 "Forest carpet blend should transition monotonically in physical linear space from grass to leaf");
+
+        BiomeColorMap forestBiomes = new BiomeColorMap(
+                new String[]{"minecraft:forest"},
+                new int[]{0xFF559038},
+                new int[]{0xFF2E6B22},
+                new int[]{0xFF3F76E4},
+                new float[]{0.7f},
+                new boolean[]{false}
+        );
+        NoiseGraphCompiler.DensitySampler flatY70 = (wx, wy, wz) -> wy <= 70 ? 1.0 : -1.0;
+        NoiseGraphCompiler.CompiledTerrainEvaluator forestTerrain = new NoiseGraphCompiler.CompiledTerrainEvaluator(
+                flatY70, flatY70, null, null, forestBiomes, -64, 319, 63, 1, 8
+        );
+        AutonomousWorldGenEngine.VoxelVisualMapper forestMapper = new AutonomousWorldGenEngine.VoxelVisualMapper() {
+            @Override
+            public int resolveColor(int paletteId, int biomeId, int wx, int wz) {
+                if (paletteId >= 43 && paletteId <= 56) {
+                    return ((paletteId & 1) != 0)
+                            ? ((LodSection.TAG_LOG_OPAQUE << 24) | 0x007A5B36)
+                            : ((LodSection.TAG_FOLIAGE_OPAQUE << 24) | 0x002E6B22);
+                }
+                return (LodSection.TAG_OPAQUE << 24) | 0x00559038;
+            }
+            @Override public long resolveAtlasUv(int paletteId) { return paletteId; }
+        };
+        AutonomousWorldGenEngine forestEngine = AutonomousWorldGenEngine.createHeadlessForTests(
+                42L, forestTerrain, forestBiomes, forestMapper
+        );
+        for (int lodLevel : new int[]{1, 2, 3}) {
+            int foliageVoxels = 0;
+            int logStumpVoxels = 0;
+            for (int sz = -1; sz <= 1; sz++) {
+                for (int sx = -1; sx <= 1; sx++) {
+                    AutonomousWorldGenEngine.GeneratedLodColumn col = forestEngine.generateCoarseColumn(lodLevel, sx, sz);
+                    for (AutonomousWorldGenEngine.GeneratedSectionData secData : col.sections()) {
+                        for (int v : secData.colors()) {
+                            int tag = (v >>> 24) & 0xFF;
+                            if (tag == LodSection.TAG_FOLIAGE_OPAQUE) {
+                                foliageVoxels++;
+                            } else if (tag == LodSection.TAG_LOG_OPAQUE) {
+                                logStumpVoxels++;
+                            }
+                        }
+                    }
+                }
+            }
+            assertEquals(true, foliageVoxels > 0, "Coarse LOD" + lodLevel + " forest must emit foliage canopies");
+            assertEquals(0, logStumpVoxels, "Coarse LOD" + lodLevel + " must never emit bare brown log stumps");
+        }
     }
 
     @Test

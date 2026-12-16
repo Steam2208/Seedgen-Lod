@@ -1175,7 +1175,7 @@ public final class LodGreedyMesher {
         if (colCovered) {
             return 14;
         }
-        if (selfTag == LodSection.TAG_OPAQUE && !isSentinel) {
+        if (LodSection.isTerrainOrWoodOpaqueTag(selfTag) && !isSentinel) {
             int solidAbove = 0;
             for (int ny = y + 1; ny < SIZE; ny++) {
                 int c = secColors[LodSection.index(x, ny, z)];

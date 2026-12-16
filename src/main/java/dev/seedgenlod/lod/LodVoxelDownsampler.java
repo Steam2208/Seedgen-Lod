@@ -44,6 +44,17 @@ final class LodVoxelDownsampler {
      * Array-backed linear-sRGB downsampling over unpacked child section scratch (zero SVDAG locks per voxel).
      */
     static int downsampleBoxArray(int[] childColors, int bx, int by, int bz, int dyCount) {
+        return downsampleBoxArrayWithAbove(childColors, null, bx, by, bz, dyCount);
+    }
+
+    static int downsampleBoxArrayWithAbove(
+            int[] childColors,
+            @javax.annotation.Nullable int[] aboveColors,
+            int bx,
+            int by,
+            int bz,
+            int dyCount
+    ) {
         int opaqueRawCount = 0;
         int opaqueWeightSum = 0;
         int caveOpaqueWeightSum = 0;
@@ -51,6 +62,9 @@ final class LodVoxelDownsampler {
         int lavaWeightSum = 0;
         int foliageOpaqueWeightSum = 0;
         double opaqueR = 0.0, opaqueG = 0.0, opaqueB = 0.0;
+        int logOpaqueWeightSum = 0;
+        int logColMask = 0;
+        double logR = 0.0, logG = 0.0, logB = 0.0;
         int interiorCount = 0;
 
         int thinCount = 0;
@@ -112,6 +126,13 @@ final class LodVoxelDownsampler {
                         waterR += lr;
                         waterG += lg;
                         waterB += lb;
+                    } else if (a == LodSection.TAG_LOG_OPAQUE) {
+                        logOpaqueWeightSum += sliceWeight;
+                        logColMask |= 1 << ((dz << 1) | dx);
+                        logR += lr * sliceWeight;
+                        logG += lg * sliceWeight;
+                        logB += lb * sliceWeight;
+                        break;
                     } else if (a >= 0xF0) {
                         opaqueRawCount++;
                         opaqueWeightSum += sliceWeight;
@@ -240,6 +261,25 @@ final class LodVoxelDownsampler {
                 }
             }
         }
+        int logColCount = Integer.bitCount(logColMask);
+        if (logOpaqueWeightSum > 0) {
+            boolean nonLogTerrainPresent = (opaqueWeightSum - foliageOpaqueWeightSum) > 0 || interiorCount > 0;
+            if (foliageOpaqueWeightSum > 0 && !nonLogTerrainPresent && logColCount < 4) {
+                // Keep leaf canopy color cleanly instead of poking brown bark through foliage crowns
+                logOpaqueWeightSum = 0;
+            } else if (logColCount >= 2 && (opaqueWeightSum > 0 || interiorCount > 0)) {
+                // Thick multi-column wood mixed with terrain merges into solid opaque mass
+                opaqueWeightSum += logOpaqueWeightSum;
+                opaqueR += logR;
+                opaqueG += logG;
+                opaqueB += logB;
+                logOpaqueWeightSum = 0;
+            } else if (nonLogTerrainPresent && logColCount <= 1) {
+                // Single trunk column at ground level never stains surrounding grass/stone brown
+                logOpaqueWeightSum = 0;
+            }
+        }
+
         if (waterTopCols > 0 && dryTopCols == 0 && lavaWeightSum == 0 && waterCount > 0) {
             return packLinearAverage(LodSection.TAG_WATER, waterCount, waterR, waterG, waterB);
         }
@@ -271,6 +311,16 @@ final class LodVoxelDownsampler {
         if (waterCount > 0) {
             return packLinearAverage(LodSection.TAG_WATER, waterCount, waterR, waterG, waterB);
         }
+        if (logOpaqueWeightSum > 0) {
+            if (logColCount >= 2) {
+                return packLinearAverage(LodSection.TAG_LOG_OPAQUE, logOpaqueWeightSum, logR, logG, logB);
+            }
+            int canopySkirt = sampleCanopyAboveColor(
+                    childColors, aboveColors, bx, by + dyCount, bz, Math.max(2, dyCount + 1));
+            if (canopySkirt != 0) {
+                return canopySkirt;
+            }
+        }
         if (partialCount >= 2) {
             int outTag = (partialEmissiveCount * 2 >= partialCount)
                     ? LodSection.TAG_EMISSIVE_OPAQUE : LodSection.TAG_OPAQUE;
@@ -280,6 +330,50 @@ final class LodVoxelDownsampler {
             return packLinearAverage(transA / transCount, transCount, transR, transG, transB);
         }
         return interiorCount >= 2 ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
+    }
+
+    private static int sampleCanopyAboveColor(
+            int[] childColors,
+            @javax.annotation.Nullable int[] aboveColors,
+            int bx,
+            int startY,
+            int bz,
+            int searchHeight
+    ) {
+        int count = 0;
+        double r = 0.0, g = 0.0, b = 0.0;
+        int x0 = Math.max(0, bx - 1);
+        int x1 = Math.min(15, bx + 2);
+        int z0 = Math.max(0, bz - 1);
+        int z1 = Math.min(15, bz + 2);
+        int maxY = Math.min(aboveColors != null ? 31 : 15, startY + searchHeight - 1);
+        for (int y = startY; y <= maxY; y++) {
+            int[] src = (y < 16) ? childColors : aboveColors;
+            if (src == null) {
+                break;
+            }
+            int yOff = (y & 15) << 8;
+            for (int z = z0; z <= z1; z++) {
+                int row = yOff | (z << 4);
+                for (int x = x0; x <= x1; x++) {
+                    int c = src[row | x];
+                    if (c != 0 && c != LodSection.SOLID_INTERIOR_SENTINEL
+                            && ((c >>> 24) & 0xFF) == LodSection.TAG_FOLIAGE_OPAQUE) {
+                        count++;
+                        r += SRGB_TO_LINEAR[(c >>> 16) & 0xFF] * 0.85;
+                        g += SRGB_TO_LINEAR[(c >>> 8) & 0xFF] * 0.85;
+                        b += SRGB_TO_LINEAR[c & 0xFF] * 0.85;
+                    }
+                }
+            }
+            if (count > 0) {
+                break;
+            }
+        }
+        if (count == 0) {
+            return 0;
+        }
+        return packLinearAverage(LodSection.TAG_FOLIAGE_OPAQUE, count, r, g, b);
     }
 
     /**
@@ -385,9 +479,23 @@ final class LodVoxelDownsampler {
     }
 
     static long downsampleUvBoxArray(int[] childColors, long[] childUvs, int bx, int by, int bz, int dyCount) {
+        return downsampleUvBoxArrayForTag(childColors, childUvs, bx, by, bz, dyCount, -1);
+    }
+
+    static long downsampleUvBoxArrayForTag(
+            int[] childColors,
+            long[] childUvs,
+            int bx,
+            int by,
+            int bz,
+            int dyCount,
+            int resolvedTag
+    ) {
         long[] candidates = UV_VOTE_SCRATCH.get();
         int opaqueN = 0;
         long fallbackUv = 0L;
+        boolean foliageOnly = (resolvedTag == LodSection.TAG_FOLIAGE_OPAQUE);
+        boolean excludeWood = (resolvedTag >= 0 && resolvedTag != LodSection.TAG_LOG_OPAQUE);
         for (int dy = dyCount - 1; dy >= 0; dy--) {
             int yBase = ((by + dy) << 8) | bx;
             for (int dz = 0; dz < 2; dz++) {
@@ -400,6 +508,12 @@ final class LodVoxelDownsampler {
                     }
                     int a = (c >>> 24) & 0xFF;
                     if (a == LodSection.TAG_CROSS) {
+                        continue;
+                    }
+                    if (foliageOnly && a != LodSection.TAG_FOLIAGE_OPAQUE) {
+                        continue;
+                    }
+                    if (excludeWood && a == LodSection.TAG_LOG_OPAQUE) {
                         continue;
                     }
                     long uv = childUvs[idx];
@@ -417,7 +531,7 @@ final class LodVoxelDownsampler {
             }
         }
         if (opaqueN == 0) {
-            return fallbackUv;
+            return foliageOnly ? 0L : fallbackUv;
         }
         if (opaqueN == 1) {
             return candidates[0];

@@ -100,7 +100,7 @@ public final class BlockVisualResolver {
             return color;
         }
         int tag = (color >>> 24) & 0xFF;
-        if (tag == LodSection.TAG_OPAQUE || tag == LodSection.TAG_CAVE_OPAQUE) {
+        if (LodSection.isTerrainOrWoodOpaqueTag(tag) || tag == LodSection.TAG_CAVE_OPAQUE) {
             return (LodSection.TAG_EMISSIVE_OPAQUE << 24) | (color & 0x00FFFFFF);
         }
         if ((tag & 0xF0) == 0xD0) {
@@ -173,7 +173,9 @@ public final class BlockVisualResolver {
     private static int resolveShapeTag(BlockState state) {
         return switch (BlockPalette.classifyShape(state)) {
             case AIR -> 0;
-            case FULL_CUBE -> state.is(BlockTags.LEAVES) ? LodSection.TAG_FOLIAGE_OPAQUE : LodSection.TAG_OPAQUE;
+            case FULL_CUBE -> state.is(BlockTags.LEAVES)
+                    ? LodSection.TAG_FOLIAGE_OPAQUE
+                    : (state.is(BlockTags.LOGS) ? LodSection.TAG_LOG_OPAQUE : LodSection.TAG_OPAQUE);
             case CROSS_MODEL -> LodSection.TAG_CROSS;
             case PARTIAL_BOX -> {
                 if (state.is(Blocks.SNOW)) {
