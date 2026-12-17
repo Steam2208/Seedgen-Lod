@@ -470,6 +470,13 @@ public final class SpiralChunkQueue {
     }
 
     /**
+     * Returns true when highest-priority viewport demand is waiting.
+     */
+    public synchronized boolean hasDemandPending() {
+        return !demandPending.isEmpty();
+    }
+
+    /**
      * Returns true when highest-priority viewport demand or saved disk preloads are waiting.
      */
     public synchronized boolean hasDemandOrPreloadWork() {

@@ -182,10 +182,21 @@ public final class AutonomousWorldGenEngine {
             int sx,
             int sz,
             List<GeneratedSectionData> sections,
-            Map<Long, List<RegionWorldGenLevel.OverhangBlock>> neighborOverhangs
+            Map<Long, List<RegionWorldGenLevel.OverhangBlock>> neighborOverhangs,
+            boolean surfaceOnlyPass
     ) {
         public GeneratedLodColumn(int lodLevel, int sx, int sz, List<GeneratedSectionData> sections) {
-            this(lodLevel, sx, sz, sections, Collections.emptyMap());
+            this(lodLevel, sx, sz, sections, Collections.emptyMap(), false);
+        }
+
+        public GeneratedLodColumn(
+                int lodLevel,
+                int sx,
+                int sz,
+                List<GeneratedSectionData> sections,
+                Map<Long, List<RegionWorldGenLevel.OverhangBlock>> neighborOverhangs
+        ) {
+            this(lodLevel, sx, sz, sections, neighborOverhangs, false);
         }
     }
 

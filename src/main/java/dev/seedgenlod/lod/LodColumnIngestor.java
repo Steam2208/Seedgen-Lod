@@ -404,23 +404,28 @@ final class LodColumnIngestor {
                     }
                 }
             }
-            if (changed) {
+            if (changed && !col.surfaceOnlyPass()) {
                 pyramid.markSectionMeshDirty(key);
                 pyramid.markNeighborMeshesDirty(level, col.sx(), secData.sy(), col.sz());
                 pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(level, col.sx(), 0, col.sz()));
+            } else if (changed) {
+                pyramid.markSectionMeshDirty(key);
+                pyramid.markNeighborMeshesDirty(level, col.sx(), secData.sy(), col.sz());
             }
             if (level == 0) {
                 int sy = secData.sy();
                 if (!sec.isEmpty() && sy < minPopulatedSy) {
                     minPopulatedSy = sy;
                 }
-                propagator.propagateUpward(0, col.sx(), sy, col.sz(), sec);
+                if (!col.surfaceOnlyPass()) {
+                    propagator.propagateUpward(0, col.sx(), sy, col.sz(), sec);
+                }
             } else if (!sec.isEmpty()) {
                 propagator.propagateCoarseUpward(level, col.sx(), secData.sy(), col.sz(), sec);
             }
         }
         if (level == 0) {
-            if (minPopulatedSy != Integer.MAX_VALUE) {
+            if (!col.surfaceOnlyPass() && minPopulatedSy != Integer.MAX_VALUE) {
                 propagator.clearStaleParentSkyQuadrants(col.sx(), col.sz(), minPopulatedSy);
             }
             recordAndApplyOverhangs(col.sx(), col.sz(), col.neighborOverhangs());

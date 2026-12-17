@@ -1731,4 +1731,59 @@ final class WorldgenVerificationTest {
         assertEquals(LodSection.TAG_FOLIAGE_OPAQUE, (trunkBelowCanopy >>> 24) & 0xFF,
                 "Single-column trunk below canopy must resolve to foliage skirt on LOD1 rather than a thick 2x2 stump");
     }
+
+    @Test
+    void pass1SurfaceOnlyDoesNotOverwriteLod1FeaturesOrClearParentSky() {
+        var pyramid = new dev.seedgenlod.lod.LodWorldPyramid();
+        int roofColor = (LodSection.TAG_OPAQUE << 24) | 0xB85C3A;
+        int grassColor = (LodSection.TAG_OPAQUE << 24) | 0x55AA44;
+        int upgradedRoof = (LodSection.TAG_OPAQUE << 24) | 0xD2691E;
+
+        // 1. Populate LOD1 (sy=2 -> vy=32..47 -> world Y=64..95) with a structure roof at vy=38 (ly=6, world Y=76..77)
+        int[] lod1Colors = new int[LodSection.VOLUME];
+        long[] lod1Uvs = new long[LodSection.VOLUME];
+        lod1Colors[LodSection.index(0, 6, 0)] = roofColor;
+        lod1Uvs[LodSection.index(0, 6, 0)] = 1L;
+        var lod1Col = new AutonomousWorldGenEngine.GeneratedLodColumn(
+                1, 0, 0,
+                java.util.List.of(new AutonomousWorldGenEngine.GeneratedSectionData(2, lod1Colors, lod1Uvs)));
+        pyramid.ingestAutonomousColumn(lod1Col);
+
+        // 2. Pass-1 SURFACE_ONLY LOD0 at chunk (0,0), sy=4 (world Y=64..79): only flat grass up to y=70, empty above
+        int[] pass1Colors = new int[LodSection.VOLUME];
+        long[] pass1Uvs = new long[LodSection.VOLUME];
+        pass1Colors[LodSection.index(0, 6, 0)] = grassColor; // y=70
+        pass1Colors[LodSection.index(1, 6, 0)] = grassColor;
+        pass1Colors[LodSection.index(0, 6, 1)] = grassColor;
+        pass1Colors[LodSection.index(1, 6, 1)] = grassColor;
+        var pass1Col = new AutonomousWorldGenEngine.GeneratedLodColumn(
+                0, 0, 0,
+                java.util.List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, pass1Colors, pass1Uvs)),
+                java.util.Collections.emptyMap(),
+                true);
+        pyramid.ingestAutonomousColumn(pass1Col);
+
+        LodSection lod1SecAfterPass1 = pyramid.getSection(1, 0, 2, 0);
+        assertNotNull(lod1SecAfterPass1);
+        assertEquals(roofColor, lod1SecAfterPass1.get(0, 6, 0),
+                "Pass-1 SURFACE_ONLY LOD0 must NOT wipe out existing LOD1 structures/canopies via upward propagation");
+
+        // 3. Pass-2 SURFACE_FEATURES LOD0 (surfaceOnlyPass=false) updates both LOD0 and parent LOD1 cleanly
+        int[] pass2Colors = pass1Colors.clone();
+        long[] pass2Uvs = pass1Uvs.clone();
+        pass2Colors[LodSection.index(0, 12, 0)] = upgradedRoof; // y=76
+        pass2Colors[LodSection.index(1, 12, 0)] = upgradedRoof;
+        pass2Colors[LodSection.index(0, 12, 1)] = upgradedRoof;
+        pass2Colors[LodSection.index(1, 12, 1)] = upgradedRoof;
+        var pass2Col = new AutonomousWorldGenEngine.GeneratedLodColumn(
+                0, 0, 0,
+                java.util.List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, pass2Colors, pass2Uvs)),
+                java.util.Collections.emptyMap(),
+                false);
+        pyramid.ingestAutonomousColumn(pass2Col);
+
+        LodSection lod1SecAfterPass2 = pyramid.getSection(1, 0, 2, 0);
+        assertEquals(upgradedRoof, lod1SecAfterPass2.get(0, 6, 0),
+                "Pass-2 SURFACE_FEATURES LOD0 must propagate exact structures upward to LOD1");
+    }
 }

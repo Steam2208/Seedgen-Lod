@@ -563,7 +563,8 @@ final class DetailLodChunkGenerator {
                 }
             }
         }
-        return new AutonomousWorldGenEngine.GeneratedLodColumn(0, cx, cz, resultSections, neighborOverhangs);
+        return new AutonomousWorldGenEngine.GeneratedLodColumn(
+                0, cx, cz, resultSections, neighborOverhangs, surfaceOnly);
         } finally {
             scratch.recycleAndClear();
         }

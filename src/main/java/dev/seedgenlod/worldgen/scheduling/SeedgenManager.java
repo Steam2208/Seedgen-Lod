@@ -63,10 +63,11 @@ public final class SeedgenManager {
     private final java.util.Queue<Long> upgradedUndergroundOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.Set<Long> undergroundCavesCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Queue<Long> undergroundCavesOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
-    private final java.util.concurrent.ConcurrentLinkedQueue<Long> detailUpgradeQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.Deque<Long> detailUpgradeQueue = new java.util.concurrent.ConcurrentLinkedDeque<>();
     private final java.util.Set<Long> detailUpgradeQueuedSet = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Set<Long> detailUpgradeCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Queue<Long> detailUpgradeOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.Set<Long> demandDirectFeatureKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile boolean undergroundMode = false;
     private volatile double avgChunkGenMs = 0.0;
     private volatile double avgLod0Pass1Ms = 0.0;
@@ -243,7 +244,14 @@ public final class SeedgenManager {
                         ? activePyramid.hasAnyNonEmptySection(0, dsx, dsz)
                         : activePyramid.hasAllFourQuadrantsContent(dLevel, dsx, dsz);
                 if (!inRam) {
-                    queue.enqueueDemandPriority(dk, demandCap);
+                    if (queue.enqueueDemandPriority(dk, demandCap) && dLevel == 0) {
+                        demandDirectFeatureKeys.add(dk);
+                    }
+                } else if (dLevel == 0
+                        && !detailUpgradeCompleted.contains(dk)
+                        && !activePyramid.isChunkAuthored(dsx, dsz)
+                        && detailUpgradeQueuedSet.add(dk)) {
+                    detailUpgradeQueue.offerFirst(dk);
                 }
             }
         }
@@ -256,9 +264,9 @@ public final class SeedgenManager {
         if (availableSlots > 0) {
             boolean allowBackgroundUpgrades = !undergroundMode
                     && !detailUpgradeQueue.isEmpty()
-                    && !queue.hasDemandOrPreloadWork();
+                    && !queue.hasDemandPending();
             int upgradeReserve = allowBackgroundUpgrades
-                    ? (queue.hasImmediateWork() ? Math.max(1, availableSlots / 3) : availableSlots)
+                    ? (queue.hasImmediateWork() ? Math.max(1, availableSlots / 2) : availableSlots)
                     : 0;
             int pass1Budget = availableSlots - upgradeReserve;
             int batchLimit = Math.min(pass1Budget, Math.max(8, desiredThreads * 2));
@@ -520,6 +528,7 @@ public final class SeedgenManager {
         detailUpgradeQueuedSet.clear();
         detailUpgradeCompleted.clear();
         detailUpgradeOrder.clear();
+        demandDirectFeatureKeys.clear();
         undergroundMode = false;
         sessionTickCounter = 0;
         healTickCounter = 0;
@@ -805,10 +814,12 @@ public final class SeedgenManager {
             } else if (Config.USE_AUTONOMOUS_ENGINE.get() && autoEngine != null && autoCons != null) {
                 AutonomousWorldGenEngine.DetailPassMode passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
                 AutonomousWorldGenEngine.GeneratedLodColumn col;
+                boolean isViewportDemand = demandDirectFeatureKeys.remove(taskKey);
                 if (lodLevel == 0) {
                     if (undergroundMode) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES;
-                    } else if (isDetailUpgradePass || Config.FAST_SURFACE_MODE.get()) {
+                    } else if (isDetailUpgradePass || spyglassActive || isViewportDemand
+                            || distChunks <= 20 || Config.FAST_SURFACE_MODE.get()) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_FEATURES;
                     } else {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
@@ -879,6 +890,7 @@ public final class SeedgenManager {
                 queue.forget(taskKey);
             }
         } finally {
+            demandDirectFeatureKeys.remove(taskKey);
             inFlightTasks.remove(taskKey);
             inFlight.decrementAndGet();
             if (scheduleDetailUpgrade && generator == this.activeGenerator && detailUpgradeQueuedSet.add(taskKey)) {
