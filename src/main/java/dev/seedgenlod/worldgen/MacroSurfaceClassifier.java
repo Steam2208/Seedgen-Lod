@@ -407,17 +407,12 @@ final class MacroSurfaceClassifier {
     }
 
     boolean canSupportCoarseTrees(int biomeId, int topId) {
-        if (topId == engine.grassBlockId || topId == engine.dirtId || topId == engine.podzolId
-                || topId == engine.coarseDirtId || topId == engine.mudId) {
-            return true;
-        }
-        if (topId == engine.snowBlockId) {
-            String key = engine.biomeColorMap.getBiomeKey(biomeId).toLowerCase();
-            return !key.contains("ice_spikes") && !key.contains("frozen")
-                    && !key.contains("jagged_peaks") && !key.contains("snowy_slopes")
-                    && !key.contains("snowy_plains");
-        }
-        return false;
+        return topId == engine.grassBlockId
+                || topId == engine.dirtId
+                || topId == engine.podzolId
+                || topId == engine.coarseDirtId
+                || topId == engine.mudId
+                || topId == engine.mossBlockId;
     }
 }
 

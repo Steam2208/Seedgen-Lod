@@ -73,11 +73,15 @@ final class CoarseCanopyModel {
                     || key.contains("stony_peaks") || key.contains("snowy_slopes")) {
                 return 0.0f;
             }
-            double fc = engine.terrain.sampleGeneratorForestCover(wx, syBlock, wz);
-            if (fc <= -0.18) {
+            double snowLine = engine.terrain.sampleGeneratorSnowLine(wx, wz);
+            if (!Double.isNaN(snowLine) && syBlock > snowLine - 13.0) {
                 return 0.0f;
             }
-            float targetCov = (float) Math.max(0.08, Math.min(0.78, (fc + 0.14) * 1.10));
+            double fc = engine.terrain.sampleGeneratorForestCover(wx, syBlock, wz);
+            if (fc <= 0.0) {
+                return 0.0f;
+            }
+            float targetCov = (float) Math.min(0.78, fc * 1.45);
             return sampleClusteredForestExcess(engine.worldSeed, wx, wz, scaleXZ, lodLevel, targetCov);
         }
         BakedCacheStorage.BakedWorldData baked = engine.getBakedWorldData();

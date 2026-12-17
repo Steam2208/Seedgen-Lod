@@ -459,6 +459,10 @@ public final class NoiseGraphCompiler {
             return karstSampler != null ? karstSampler.sampleForestCover(wx, wy, wz) : -1.0;
         }
 
+        public double sampleGeneratorSnowLine(int wx, int wz) {
+            return karstSampler != null ? karstSampler.sampleSnowLine(wx, wz) : Double.NaN;
+        }
+
         public boolean supportsCoarseCaves() {
             return terrainProvider == null || karstSampler != null;
         }
@@ -934,6 +938,7 @@ public final class NoiseGraphCompiler {
 
             Object climateObj = null;
             MethodHandle forestCovH = null;
+            MethodHandle snowLineH = null;
             try {
                 Method climateM = world.getClass().getDeclaredMethod("climate");
                 climateM.setAccessible(true);
@@ -942,10 +947,18 @@ public final class NoiseGraphCompiler {
                     Method fcM = climateObj.getClass().getDeclaredMethod("forestCover", int.class, int.class, int.class);
                     fcM.setAccessible(true);
                     forestCovH = lookup.unreflect(fcM);
+                    try {
+                        Method slM = climateObj.getClass().getDeclaredMethod("snowLine", int.class, int.class);
+                        slM.setAccessible(true);
+                        snowLineH = lookup.unreflect(slM);
+                    } catch (Throwable ignoredSnowLine) {
+                        snowLineH = null;
+                    }
                 }
             } catch (Throwable ignored) {
                 climateObj = null;
                 forestCovH = null;
+                snowLineH = null;
             }
 
             SeedgenLodMod.LOGGER.info("KarstCavesSampler bound for {} -> coarse LOD1..3 caves (formations={}, forestCover={}) enabled",
@@ -956,7 +969,7 @@ public final class NoiseGraphCompiler {
                     lookup.unreflect(edgeM),
                     lookup.unreflect(emptyM),
                     formations, forChunkH, fxH, fzH, flowH, fhighH, fradH, fpartH,
-                    climateObj, forestCovH
+                    climateObj, forestCovH, snowLineH
             );
         } catch (Throwable t) {
             SeedgenLodMod.LOGGER.warn("KarstCavesSampler init failed for {}", generator.getClass().getName(), t);

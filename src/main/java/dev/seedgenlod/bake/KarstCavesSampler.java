@@ -31,6 +31,7 @@ final class KarstCavesSampler {
     @Nullable private final MethodHandle formationPartAtHandle;
     @Nullable private final Object climateEngine;
     @Nullable private final MethodHandle forestCoverHandle;
+    @Nullable private final MethodHandle snowLineHandle;
 
     KarstCavesSampler(
             Object karstCaves,
@@ -46,7 +47,8 @@ final class KarstCavesSampler {
             @Nullable MethodHandle formationRadiusHandle,
             @Nullable MethodHandle formationPartAtHandle,
             @Nullable Object climateEngine,
-            @Nullable MethodHandle forestCoverHandle
+            @Nullable MethodHandle forestCoverHandle,
+            @Nullable MethodHandle snowLineHandle
     ) {
         this.karstCaves = karstCaves;
         this.planHandle = planHandle;
@@ -62,6 +64,7 @@ final class KarstCavesSampler {
         this.formationPartAtHandle = formationPartAtHandle;
         this.climateEngine = climateEngine;
         this.forestCoverHandle = forestCoverHandle;
+        this.snowLineHandle = snowLineHandle;
     }
 
     boolean hasFormations() {
@@ -80,6 +83,17 @@ final class KarstCavesSampler {
             return (double) forestCoverHandle.invoke(climateEngine, wx, wz, wy);
         } catch (Throwable ignored) {
             return -1.0;
+        }
+    }
+
+    double sampleSnowLine(int wx, int wz) {
+        if (climateEngine == null || snowLineHandle == null) {
+            return Double.NaN;
+        }
+        try {
+            return (double) snowLineHandle.invoke(climateEngine, wx, wz);
+        } catch (Throwable ignored) {
+            return Double.NaN;
         }
     }
 

@@ -603,6 +603,56 @@ final class WorldgenVerificationTest {
             assertEquals(true, foliageVoxels > 0, "Coarse LOD" + lodLevel + " forest must emit foliage canopies");
             assertEquals(0, logStumpVoxels, "Coarse LOD" + lodLevel + " must never emit bare brown log stumps");
         }
+
+        // Snowy peaks (SNOW_BLOCK, e.g. minecraft:grove / Terra Alpina peaks) and steep mountain slopes
+        // must never sprout false green canopies on LOD1..3
+        BiomeColorMap peakBiomes = new BiomeColorMap(
+                new String[]{"minecraft:grove"},
+                new int[]{0xFF559038},
+                new int[]{0xFF2E6B22},
+                new int[]{0xFF3F76E4},
+                new float[]{0.0f},
+                new boolean[]{false}
+        );
+        int snowBlockId = 9; // matches Engine headless SNOW_BLOCK id
+        dev.seedgenlod.worldgen.terrain.LodTerrainProvider snowyPeakProvider = new dev.seedgenlod.worldgen.terrain.LodTerrainProvider() {
+            @Override public String id() { return "test:snowy_peak"; }
+            @Override public Tier tier() { return Tier.CUSTOM; }
+            @Override public boolean supports(net.minecraft.world.level.chunk.ChunkGenerator g) { return false; }
+
+            @Override
+            public void sampleGrid(int startWx, int startWz, int size, int step,
+                    int[] outH, int[] outTop, int[] outSub, int[] outB) {
+                for (int gz = 0; gz < size; gz++) {
+                    for (int gx = 0; gx < size; gx++) {
+                        int idx = gz * size + gx;
+                        int wx = startWx + gx * step;
+                        outH[idx] = 160 + (Math.abs(wx) & 7) * 2;
+                        outTop[idx] = snowBlockId;
+                        outSub[idx] = 1;
+                        outB[idx] = 0;
+                    }
+                }
+            }
+        };
+        NoiseGraphCompiler.CompiledTerrainEvaluator snowyPeakEval = NoiseGraphCompiler.compileForProvider(
+                snowyPeakProvider, null, null, peakBiomes, -64, 319, 63, 1, 8);
+        AutonomousWorldGenEngine peakEngine = AutonomousWorldGenEngine.createHeadlessForTests(
+                42L, snowyPeakEval, peakBiomes, forestMapper
+        );
+        for (int lodLevel : new int[]{1, 2, 3}) {
+            AutonomousWorldGenEngine.GeneratedLodColumn col = peakEngine.generateCoarseColumn(lodLevel, 0, 0);
+            int falseFoliage = 0;
+            for (AutonomousWorldGenEngine.GeneratedSectionData secData : col.sections()) {
+                for (int v : secData.colors()) {
+                    if (((v >>> 24) & 0xFF) == LodSection.TAG_FOLIAGE_OPAQUE) {
+                        falseFoliage++;
+                    }
+                }
+            }
+            assertEquals(0, falseFoliage,
+                    "LOD" + lodLevel + " snowy mountain (SNOW_BLOCK) must never show false foliage greenery");
+        }
     }
 
     @Test

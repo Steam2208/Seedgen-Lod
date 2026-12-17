@@ -45,6 +45,7 @@ final class CoarseLodColumnGenerator {
         final boolean[] hasWaterColumn = new boolean[256];
         final boolean[] uplandRiver = new boolean[256];
         final boolean[] snowColumn = new boolean[256];
+        final float[] slopePerBlock = new float[256];
 
         final boolean[] structureOccupied = new boolean[256];
         final int[] structBaseVY = new int[256];
@@ -250,6 +251,7 @@ final class CoarseLodColumnGenerator {
                 int rawSlope = Math.max(Math.max(Math.abs(h - hL), Math.abs(h - hR)),
                         Math.max(Math.abs(h - hU), Math.abs(h - hD)));
                 float slopePerBlock = rawSlope / (float) scaleXZ;
+                gs.slopePerBlock[idx] = slopePerBlock;
                 int bId = biomeIds[idx];
                 int fallbackTop = (lodLevel >= 2)
                         ? surfaceClassifier.chooseMacroSurfaceBlockId(bId, wx, h, wz, seaLevel, slopePerBlock)
@@ -289,12 +291,16 @@ final class CoarseLodColumnGenerator {
                     int ruleTop = providerTopIds[idx];
                     int ruleSub = providerSubIds[idx];
                     int chosenCliff = terrain.getDefaultBlockId();
-                    if (slopePerBlock >= 1.25f && h >= seaLevel && !terrain.shouldSnowAt(wx, h + 1, wz)) {
+                    if (ruleTop > 0 && (ruleTop == engine.snowBlockId
+                            || slopePerBlock < 1.25f || h < seaLevel || terrain.shouldSnowAt(wx, h + 1, wz))) {
+                        topBlockIds[idx] = ruleTop;
+                        subBlockIds[idx] = ruleSub > 0 ? ruleSub : fallbackSub;
+                    } else if (slopePerBlock >= 1.25f && h >= seaLevel && !terrain.shouldSnowAt(wx, h + 1, wz)) {
                         topBlockIds[idx] = chosenCliff;
                         subBlockIds[idx] = chosenCliff;
                     } else {
-                        topBlockIds[idx] = ruleTop >= 0 ? ruleTop : fallbackTop;
-                        subBlockIds[idx] = ruleSub >= 0 ? ruleSub : fallbackSub;
+                        topBlockIds[idx] = fallbackTop;
+                        subBlockIds[idx] = fallbackSub;
                     }
                     cliffBlockIds[idx] = chosenCliff;
                 } else if (chunkSurfaceSessions != null) {
@@ -337,10 +343,12 @@ final class CoarseLodColumnGenerator {
                 }
 
                 if (h >= seaLevel && terrain.shouldSnowAt(wx, h + 1, wz)) {
-                    if (scaleY == 1) {
-                        int tid = topBlockIds[idx];
+                    int tid = topBlockIds[idx];
+                    if (scaleY == 1 || (providerTopIds != null && providerTopIds[idx] > 0)
+                            || lowerBiomeKey.contains("snowy_taiga")) {
                         if (tid != engine.waterId && tid != engine.iceId
-                                && tid != engine.snowLayerId && tid != engine.snowBlockId) {
+                                && tid != engine.snowLayerId && tid != engine.snowBlockId
+                                && tid != terrain.getDefaultBlockId()) {
                             snowColumn[idx] = true;
                         }
                     } else if (slopePerBlock < 2.2f) {
@@ -600,8 +608,10 @@ final class CoarseLodColumnGenerator {
                     }
 
                     // Smooth, clustered multi-ring forest transition across LOD1..LOD7
+                    float maxTreeSlope = terrain.hasGeneratorForestCover() ? 0.65f : 0.78f;
                     if (lodLevel >= 1 && !cellHasStruct && !isRiverCell && !hasWater
                             && syBlock >= seaLevel && syBlock >= effWaterBlockY
+                            && gs.slopePerBlock[colIdx] <= maxTreeSlope
                             && surfaceClassifier.canSupportCoarseTrees(bId, topId)) {
                         float excess = canopyModel.sampleCoarseTreeExcess(bId, wx, syBlock, wz, scaleXZ, lodLevel);
                         if (excess > 0.0f) {
