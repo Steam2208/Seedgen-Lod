@@ -1673,4 +1673,62 @@ final class WorldgenVerificationTest {
         assertSame(dummyReg, mgr.registryAccess(),
                 "NoOpStructureManager must return bound RegistryAccess so custom ChunkGenerator decorators never NPE");
     }
+
+    @Test
+    void lod2UsesExactForestCoverPositionsWithoutClusterWarp() {
+        assertEquals(0.0f, dev.seedgenlod.worldgen.CoarseCanopyModel.sampleExactLod2ForestCoverExcess(0.0),
+                "Zero generator forestCover must produce zero LOD2 canopy");
+        assertEquals(0.0f, dev.seedgenlod.worldgen.CoarseCanopyModel.sampleExactLod2ForestCoverExcess(0.04),
+                "Noise-tail generator forestCover <= 0.04 must produce zero LOD2 canopy");
+        float midExcess = dev.seedgenlod.worldgen.CoarseCanopyModel.sampleExactLod2ForestCoverExcess(0.265);
+        assertEquals(true, midExcess > 0.45f && midExcess < 0.55f,
+                "Positive generator forestCover at LOD2 must scale deterministically without cluster noise holes");
+        assertEquals(1.0f, dev.seedgenlod.worldgen.CoarseCanopyModel.sampleExactLod2ForestCoverExcess(0.60),
+                "Dense generator forestCover must saturate LOD2 excess cleanly at 1.0");
+
+        // Verify LOD3 ("по старинке") still preserves clustered variation across coordinates
+        boolean sawZero = false;
+        boolean sawPositive = false;
+        for (int i = 0; i < 64; i++) {
+            float lod3 = dev.seedgenlod.worldgen.CoarseCanopyModel.sampleClusteredForestExcess(123L, i * 8, i * 8, 8, 3, 0.50f);
+            if (lod3 == 0.0f) sawZero = true;
+            if (lod3 > 0.0f) sawPositive = true;
+        }
+        assertEquals(true, sawZero && sawPositive,
+                "LOD3+ must keep clustered forest noise variation for coarse silhouette detail");
+    }
+
+    @Test
+    void lod1DownsamplingSuppressesSingleTrunksAndCrossFlora() {
+        int[] childColors = new int[LodSection.VOLUME];
+        long[] childUvs = new long[LodSection.VOLUME];
+        int grassColor = (LodSection.TAG_OPAQUE << 24) | 0x55AA44;
+        int logColor = (LodSection.TAG_LOG_OPAQUE << 24) | 0x6B4B2A;
+        int crossFlower = (LodSection.TAG_CROSS << 24) | 0xFFEE33;
+        int leafColor = (LodSection.TAG_FOLIAGE_OPAQUE << 24) | 0x2F7A2E;
+
+        // Ground layer at y=0 has grass on 3 cols + 1 trunk col + 1 cross flower above grass -> must stay grass (never brown stump or yellow cube)
+        childColors[LodSection.index(0, 0, 0)] = logColor;
+        childColors[LodSection.index(1, 0, 0)] = grassColor;
+        childColors[LodSection.index(0, 0, 1)] = grassColor;
+        childColors[LodSection.index(1, 0, 1)] = grassColor;
+        childColors[LodSection.index(1, 1, 0)] = crossFlower;
+        childUvs[LodSection.index(1, 0, 0)] = 11L;
+
+        int groundDownsampled = dev.seedgenlod.lod.LodVoxelDownsampler.downsampleBoxArrayWithAbove(
+                childColors, null, 0, 0, 0, 2);
+        assertEquals(LodSection.TAG_OPAQUE, (groundDownsampled >>> 24) & 0xFF,
+                "LOD1 downsampler must ignore cross flowers and single trunks next to terrain");
+        assertEquals(grassColor, groundDownsampled,
+                "Ground voxel with 1x1 trunk and cross flower must preserve pure grass color without brown stump tint");
+
+        // Trunk protruding directly under canopy (y=2: 1 log col; y=4: foliage canopy) must keep foliage/skirt instead of bare stump
+        int[] canopyBox = new int[LodSection.VOLUME];
+        canopyBox[LodSection.index(0, 2, 0)] = logColor;
+        canopyBox[LodSection.index(0, 4, 0)] = leafColor;
+        int trunkBelowCanopy = dev.seedgenlod.lod.LodVoxelDownsampler.downsampleBoxArrayWithAbove(
+                canopyBox, null, 0, 2, 0, 2);
+        assertEquals(LodSection.TAG_FOLIAGE_OPAQUE, (trunkBelowCanopy >>> 24) & 0xFF,
+                "Single-column trunk below canopy must resolve to foliage skirt on LOD1 rather than a thick 2x2 stump");
+    }
 }

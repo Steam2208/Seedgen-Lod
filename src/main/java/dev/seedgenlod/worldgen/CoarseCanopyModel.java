@@ -12,7 +12,7 @@ import java.util.List;
  * Coarse multi-ring canopy height, forest coverage noise, tree species palette selection,
  * and fallback tree template construction for {@link AutonomousWorldGenEngine}.
  */
-final class CoarseCanopyModel {
+public final class CoarseCanopyModel {
     private final AutonomousWorldGenEngine engine;
 
     CoarseCanopyModel(AutonomousWorldGenEngine engine) {
@@ -78,6 +78,9 @@ final class CoarseCanopyModel {
                 return 0.0f;
             }
             double fc = engine.terrain.sampleGeneratorForestCover(wx, syBlock, wz);
+            if (lodLevel == 2) {
+                return sampleExactLod2ForestCoverExcess(fc);
+            }
             if (fc <= 0.0) {
                 return 0.0f;
             }
@@ -101,6 +104,17 @@ final class CoarseCanopyModel {
             return 0.0f;
         }
         return sampleClusteredForestExcess(engine.worldSeed, wx, wz, scaleXZ, lodLevel, targetCoverage);
+    }
+
+    /**
+     * Converts a generator-supplied forest cover value into LOD2 canopy excess strictly at
+     * true forested coordinates (no synthetic cluster/grove displacement).
+     */
+    public static float sampleExactLod2ForestCoverExcess(double forestCover) {
+        if (forestCover <= 0.04) {
+            return 0.0f;
+        }
+        return (float) Math.min(1.0, (forestCover - 0.04) / 0.45);
     }
 
     static float resolveCoarseTargetCoverage(String lowerBiomeKey, float bakedTreesPerChunk) {
@@ -137,7 +151,7 @@ final class CoarseCanopyModel {
         return 0.0f;
     }
 
-    static float sampleClusteredForestExcess(
+    public static float sampleClusteredForestExcess(
             long seed,
             int wx,
             int wz,

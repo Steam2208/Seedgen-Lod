@@ -4,7 +4,7 @@ package dev.seedgenlod.lod;
  * Linear-sRGB voxel downsampling, texture UV voting, and underground cave shell classification
  * helpers for {@link LodWorldPyramid}.
  */
-final class LodVoxelDownsampler {
+public final class LodVoxelDownsampler {
     private static final double[] SRGB_TO_LINEAR = new double[256];
     static {
         for (int i = 0; i < 256; i++) {
@@ -47,7 +47,7 @@ final class LodVoxelDownsampler {
         return downsampleBoxArrayWithAbove(childColors, null, bx, by, bz, dyCount);
     }
 
-    static int downsampleBoxArrayWithAbove(
+    public static int downsampleBoxArrayWithAbove(
             int[] childColors,
             @javax.annotation.Nullable int[] aboveColors,
             int bx,
@@ -380,7 +380,7 @@ final class LodVoxelDownsampler {
      * Propagates the exact sub-voxel water surface height from child voxels into parent coarse voxels
      * so lakes and rivers stay level across LOD0..LOD7 transitions.
      */
-    static int downsampleWaterTopSubBox(
+    public static int downsampleWaterTopSubBox(
             int[] childColors,
             @javax.annotation.Nullable int[] childSubBoxes,
             int bx,
@@ -482,7 +482,7 @@ final class LodVoxelDownsampler {
         return downsampleUvBoxArrayForTag(childColors, childUvs, bx, by, bz, dyCount, -1);
     }
 
-    static long downsampleUvBoxArrayForTag(
+    public static long downsampleUvBoxArrayForTag(
             int[] childColors,
             long[] childUvs,
             int bx,

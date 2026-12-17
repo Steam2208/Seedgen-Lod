@@ -9,6 +9,7 @@ import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.worldgen.context.ZeroLockPrng;
 import dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer;
 import dev.seedgenlod.worldgen.terrain.LodTerrainProvider;
+import dev.seedgenlod.worldgen.trees.ExactSeedTreePlacer;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
@@ -37,6 +38,7 @@ final class CoarseLodColumnGenerator {
         final int[] colTopBlockIds = new int[256];
         final int[] colSubBlockIds = new int[256];
         final int[] colCliffBlockIds = new int[256];
+        final int[] colTopVys = new int[256];
         final int[] colBottomVY = new int[256];
         final int[] colWaterTopBlockY = new int[256];
         final int[] colWaterTopVY = new int[256];
@@ -101,6 +103,7 @@ final class CoarseLodColumnGenerator {
         int[] topBlockIds = gs.colTopBlockIds;
         int[] subBlockIds = gs.colSubBlockIds;
         int[] cliffBlockIds = gs.colCliffBlockIds;
+        int[] colTopVys = gs.colTopVys;
         int[] colBottomVY = gs.colBottomVY;
         int[] colWaterTopBlockY = gs.colWaterTopBlockY;
         int[] colWaterTopVY = gs.colWaterTopVY;
@@ -269,7 +272,7 @@ final class CoarseLodColumnGenerator {
                 }
                 String lowerBiomeKey = cachedLowerBiomeKey;
 
-                if (lodLevel >= 2 && lodLevel <= 5) {
+                if (lodLevel >= 1 && lodLevel <= 5) {
                     StreamsReflowingRunner streams = engine.getStreamsReflowingRunner();
                     int riverTopY = (streams != null)
                             ? streams.sampleMacroRiverWaterTopY(h, lowerBiomeKey, seaLevel, minNeighborH, maxNeighborH)
@@ -357,6 +360,7 @@ final class CoarseLodColumnGenerator {
                 }
 
                 int topVY = quantizeSurfaceVoxelY(h, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], uplandRiver[idx]);
+                colTopVys[idx] = topVY;
                 int neighborVY = scaleY == 1 ? minNeighborH : Math.floorDiv(minNeighborH, scaleY);
                 int bottomVY = Math.max(minFloorVY, Math.min(topVY - Math.max(1, 4 / scaleY), neighborVY - 1));
                 colBottomVY[idx] = bottomVY;
@@ -375,7 +379,13 @@ final class CoarseLodColumnGenerator {
         int maxStructureVY = Integer.MIN_VALUE;
 
         ExactSeedStructurePlacer structurePlacer = engine.getExactStructurePlacer();
-        if (lodLevel >= 2 && lodLevel <= 3 && structurePlacer != null) {
+        ExactSeedTreePlacer treePlacer = engine.getExactTreePlacer();
+        Lod1ExactFeatureOverlay lod1Overlay = (lodLevel == 1 && treePlacer != null)
+                ? Lod1ExactFeatureOverlay.build(
+                        engine, treePlacer, structurePlacer, engine.getStreamsReflowingRunner(),
+                        sx, sz, seaLevel, topBlockIds, subBlockIds, cliffBlockIds, colTopVys)
+                : null;
+        if (lod1Overlay == null && lodLevel >= 1 && lodLevel <= 3 && structurePlacer != null) {
             int maxWx = originWx + 16 * scaleXZ - 1;
             int maxWz = originWz + 16 * scaleXZ - 1;
             List<ExactSeedStructurePlacer.MacroStructureBox> macroBoxes =
@@ -476,6 +486,10 @@ final class CoarseLodColumnGenerator {
         int maxCanopyReach = (lodLevel >= 1 && lodLevel <= 4) ? Math.max(2, 8 / scaleY) : 2;
         int topReachY = Math.max(maxVoxelY + maxCanopyReach, Math.max(maxWaterVY, maxStructureVY));
         int bottomReachY = Math.max(minFloorVY, Math.min(minVoxelY - 3, minColBottomVY));
+        if (lod1Overlay != null && lod1Overlay.minReachVY != Integer.MAX_VALUE) {
+            bottomReachY = Math.min(bottomReachY, lod1Overlay.minReachVY);
+            topReachY = Math.max(topReachY, lod1Overlay.maxReachVY);
+        }
         if (caveGrid != null) {
             bottomReachY = Math.min(bottomReachY, caveGrid.floorVY);
         }
@@ -494,6 +508,10 @@ final class CoarseLodColumnGenerator {
             int[] subBoxes = null;
             boolean any = false;
             int secBaseVY = secY * 16;
+            int[] ovColors = (lod1Overlay != null) ? lod1Overlay.colorSections.get(secY) : null;
+            long[] ovUvs = (lod1Overlay != null) ? lod1Overlay.uvSections.get(secY) : null;
+            int[] ovSubs = (lod1Overlay != null && lod1Overlay.waterSubSections != null)
+                    ? lod1Overlay.waterSubSections.get(secY) : null;
 
             for (int lz = 0; lz < 16; lz++) {
                 int wz = originWz + lz * scaleXZ + sampleOffset;
@@ -511,8 +529,13 @@ final class CoarseLodColumnGenerator {
 
                     int effWaterVY = colWaterTopVY[colIdx];
                     int effWaterBlockY = colWaterTopBlockY[colIdx];
+                    int colOvMinVY = (lod1Overlay != null) ? lod1Overlay.colMinVY[colIdx] : Integer.MAX_VALUE;
                     int localMin = Math.max(secBaseVY, colBottomVY[colIdx]);
-                    int localMax = Math.min(secBaseVY + 15, hasWater ? Math.max(topVY, effWaterVY) : topVY);
+                    int rawColMax = hasWater ? Math.max(topVY, effWaterVY) : topVY;
+                    if (lod1Overlay != null && colOvMinVY <= rawColMax) {
+                        rawColMax = colOvMinVY - 1;
+                    }
+                    int localMax = Math.min(secBaseVY + 15, rawColMax);
                     boolean freezeWater = hasWater
                             && ((effWaterVY >= localMin && effWaterVY <= localMax && effWaterVY > topVY)
                             || (isRiverCell && effWaterVY == topVY))
@@ -570,6 +593,31 @@ final class CoarseLodColumnGenerator {
                                 caveGrid, lx, lz, wx, wz, scaleY, secBaseVY, caveStartVY, caveEndVY, bId, colors, uvs)) {
                             any = true;
                         }
+                    }
+
+                    if (lod1Overlay != null) {
+                        if (ovColors != null && colOvMinVY <= lod1Overlay.colMaxVY[colIdx]) {
+                            int ovStart = Math.max(secBaseVY, colOvMinVY);
+                            int ovEnd = Math.min(secBaseVY + 15, lod1Overlay.colMaxVY[colIdx]);
+                            for (int vy = ovStart; vy <= ovEnd; vy++) {
+                                int vIdx = LodSection.index(lx, vy - secBaseVY, lz);
+                                int oc = ovColors[vIdx];
+                                if (oc != 0) {
+                                    colors[vIdx] = oc;
+                                    if (ovUvs != null) {
+                                        uvs[vIdx] = ovUvs[vIdx];
+                                    }
+                                    if (ovSubs != null && ovSubs[vIdx] != 0) {
+                                        if (subBoxes == null) {
+                                            subBoxes = new int[LodSection.VOLUME];
+                                        }
+                                        subBoxes[vIdx] = ovSubs[vIdx];
+                                    }
+                                    any = true;
+                                }
+                            }
+                        }
+                        continue;
                     }
 
                     boolean cellHasStruct = (structureOccupied != null && structureOccupied[colIdx]);
