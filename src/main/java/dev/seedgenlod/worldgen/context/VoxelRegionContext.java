@@ -66,7 +66,7 @@ public final class VoxelRegionContext {
             NoiseGraphCompiler.CompiledTerrainEvaluator terrain,
             BiomeColorMap biomeColorMap
     ) {
-        this.centerSurfaceYs = centerSurfaceYs;
+        this.centerSurfaceYs = centerSurfaceYs.clone();
         this.topOceanFloor = new int[256];
         this.topMotionBlocking = new int[256];
         this.topNoLeaves = new int[256];
