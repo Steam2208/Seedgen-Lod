@@ -99,6 +99,8 @@ final class GlslPatchVerificationTest {
             assertEquals(true, realFrag.contains("sampleSunVisibility"));
             assertEquals(true, realFrag.contains("smoothstep(0.015, 0.085, luma)"));
             assertEquals(true, compSrc.contains("s < 96"));
+            assertEquals(true, compSrc.contains("smoothstep(startDist, biasEndDist, dist)"));
+            assertEquals(false, compSrc.contains("smoothstep(28.0, 140.0, dist)"));
             assertEquals(true, cullSrc.contains("u_HiZRenderScale") && cullSrc.contains("u_VanillaLoadedMask"));
             assertEquals(true, irisSrc.contains("vec3(0.42, 0.49, 0.63)") && irisSrc.contains("u_VanillaLoadedMask"));
             assertEquals(false, cullSrc.contains("isVanillaChunkLoaded("),
@@ -130,6 +132,7 @@ final class GlslPatchVerificationTest {
         assertEquals(true, patchedVert.contains("out float v_SeedgenSunVis;"));
         assertEquals(true, patchedVert.contains("void seedgen_applySunShadow()"));
         assertEquals(true, patchedVert.contains("_vert_init(); seedgen_applySunShadow();"));
+        assertEquals(false, patchedVert.contains("u_SeedgenVanillaCutoff"));
         assertEquals(patchedVert, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVertexShader(patchedVert));
         assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("terrain"));
         assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.shouldPatchPassName("terrain_cutout"));
@@ -195,6 +198,7 @@ final class GlslPatchVerificationTest {
         assertEquals(true, patchedPhoton.contains("texelFetch(depthtex1, seedgenTexel, 0).x"));
         assertEquals(false, patchedPhoton.contains("texelFetch(depthtex0, seedgenTexel, 0).x"));
         assertEquals(true, patchedPhoton.contains("uniform float u_SeedgenTaaScale;"));
+        assertEquals(false, patchedPhoton.contains("u_SeedgenVanillaCutoff"));
         assertEquals(patchedPhoton, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader("deferred4", patchedPhoton));
         assertEquals(1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
 

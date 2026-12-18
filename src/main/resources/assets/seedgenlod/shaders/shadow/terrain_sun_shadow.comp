@@ -65,7 +65,9 @@ void main() {
     vec2 dirXZ = (horizLen > 1e-4) ? (u_SunDir.xz / horizLen) : vec2(1.0, 0.0);
     // Ramp close-range occluders past local LOD cell jitter; far ridges/mountains keep full weight
     float nearBias = (u_Cascade == 0) ? 7.5 : 10.0;
-    float dist = (u_Cascade == 0) ? 80.0 : 128.0;
+    float startDist = (u_Cascade == 0) ? 80.0 : 128.0;
+    float biasEndDist = (u_Cascade == 0) ? 220.0 : 300.0;
+    float dist = startDist;
     float maxStep = (u_Cascade == 0) ? 54.0 : 84.0;
     float minVis = 1.0;
     float shadowCeilingY = -2048.0;
@@ -74,7 +76,7 @@ void main() {
         vec2 samplePosXZ = worldXZ + dirXZ * dist;
         float occH = sampleCascadeHeight(samplePosXZ);
         if (occH > EMPTY_SENTINEL) {
-            float localBias = mix(nearBias, 0.5, smoothstep(28.0, 140.0, dist));
+            float localBias = mix(nearBias, 0.5, smoothstep(startDist, biasEndDist, dist));
             float rayY = h0 + dist * slopeY;
             float clearance = rayY - (occH - localBias);
             if (clearance < 0.0) {
