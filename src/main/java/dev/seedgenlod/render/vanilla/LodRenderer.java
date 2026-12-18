@@ -92,8 +92,10 @@ public final class LodRenderer {
     private boolean sunShadowsUpdatedThisFrame = false;
     private int cachedVanillaChunkX = Integer.MIN_VALUE;
     private int cachedVanillaChunkZ = Integer.MIN_VALUE;
+    private double cachedVanillaCamY = Double.NaN;
     private int cachedVanillaDist = -1;
     private int cachedVanillaRadius = 0;
+    private boolean cachedVanillaLocalReady = false;
     private long cachedVanillaSampleNs = 0L;
     private int cachedGroundChunkX = Integer.MIN_VALUE;
     private int cachedGroundChunkZ = Integer.MIN_VALUE;
@@ -133,8 +135,7 @@ public final class LodRenderer {
         float vanillaCutoffBlocks = 0.0f;
         if (mc.level != null) {
             vanillaCutoffBlocks = refreshVanillaCoverage(
-                    mc.level, Mth.floor(camPos.x) >> 4, Mth.floor(camPos.z) >> 4,
-                    mc.options.getEffectiveRenderDistance());
+                    mc, mc.level, camPos, mc.options.getEffectiveRenderDistance());
         }
         float maxShadowDist = computeShadowPassMaxDistance(shadowProj, Config.LOD_DISTANCE_CHUNKS.get() * 16.0f);
         if (maxShadowDist <= vanillaCutoffBlocks && vanillaCutoffBlocks > 0.0f) {
@@ -306,7 +307,7 @@ public final class LodRenderer {
         boolean inWater = mc.level.getFluidState(camera.getBlockPosition()).is(net.minecraft.tags.FluidTags.WATER);
         boolean undergroundCam = (camSkyLight <= 2) || (!inWater && camPos.y < (groundYBelowCam - 6.0));
 
-        float vanillaCutoffBlocks = refreshVanillaCoverage(mc.level, curCamChunkX, curCamChunkZ, vanillaDistChunks);
+        float vanillaCutoffBlocks = refreshVanillaCoverage(mc, mc.level, camPos, vanillaDistChunks);
 
         // Extend vanilla's projection depth planes while preserving view bobbing, hurt shake, sprint FOV, and zoom
         Matrix4f vanillaProj = event.getProjectionMatrix();
@@ -510,10 +511,13 @@ public final class LodRenderer {
         sunShadowsUpdatedThisFrame = true;
         Minecraft mc = Minecraft.getInstance();
         float vanillaCutoffBlocks = refreshVanillaCoverage(
+                mc,
                 level,
-                Mth.floor(camPos.x) >> 4,
-                Mth.floor(camPos.z) >> 4,
+                camPos,
                 mc.options.getEffectiveRenderDistance());
+        float shadowVanillaCutoff = cachedVanillaLocalReady
+                ? Math.max(vanillaCutoffBlocks, 32.0f)
+                : vanillaCutoffBlocks;
         shadowPipeline.updateForFrame(
                 meshWorker.getPyramid(),
                 level,
@@ -522,7 +526,7 @@ public final class LodRenderer {
                 !Config.SPEC.isLoaded() || Config.TERRAIN_SUN_SHADOWS.get(),
                 shaderActive ? IrisCompat.getSunPathRotation() : 0.0f,
                 shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f,
-                vanillaCutoffBlocks
+                shadowVanillaCutoff
         );
     }
 
@@ -532,7 +536,9 @@ public final class LodRenderer {
         vanillaCoverage.clear();
         cachedVanillaChunkX = Integer.MIN_VALUE;
         cachedVanillaChunkZ = Integer.MIN_VALUE;
+        cachedVanillaCamY = Double.NaN;
         cachedVanillaRadius = 0;
+        cachedVanillaLocalReady = false;
         gazeFocusTracker.clear();
         touchedColumns.clear();
         shadowPipeline.clearWorld();
@@ -584,24 +590,32 @@ public final class LodRenderer {
     }
 
     private float refreshVanillaCoverage(
+            Minecraft mc,
             ClientLevel level,
-            int camChunkX,
-            int camChunkZ,
+            Vec3 camPos,
             int vanillaDistChunks
     ) {
         if (vanillaDistChunks < 2) {
             vanillaCoverage.clear();
             cachedVanillaRadius = 0;
+            cachedVanillaLocalReady = false;
             return 0.0f;
         }
+        int camChunkX = Mth.floor(camPos.x) >> 4;
+        int camChunkZ = Mth.floor(camPos.z) >> 4;
         long nowNs = System.nanoTime();
+        boolean verticalJump = Double.isNaN(cachedVanillaCamY) || Math.abs(camPos.y - cachedVanillaCamY) >= 8.0;
         if (camChunkX != cachedVanillaChunkX || camChunkZ != cachedVanillaChunkZ
+                || verticalJump
                 || vanillaDistChunks != cachedVanillaDist
                 || (nowNs - cachedVanillaSampleNs) >= 50_000_000L) {
-            cachedVanillaRadius = sampleVanillaCoverageAndRadius(
-                    level, camChunkX, camChunkZ, vanillaDistChunks, vanillaCoverage);
+            int packedResult = sampleVanillaCoverageAndRadius(
+                    mc, level, camPos, camChunkX, camChunkZ, vanillaDistChunks, vanillaCoverage);
+            cachedVanillaRadius = packedResult & 0x7FFF;
+            cachedVanillaLocalReady = (packedResult & 0x8000) != 0;
             cachedVanillaChunkX = camChunkX;
             cachedVanillaChunkZ = camChunkZ;
+            cachedVanillaCamY = camPos.y;
             cachedVanillaDist = vanillaDistChunks;
             cachedVanillaSampleNs = nowNs;
         }
@@ -609,7 +623,9 @@ public final class LodRenderer {
     }
 
     private static int sampleVanillaCoverageAndRadius(
+            Minecraft mc,
             ClientLevel level,
+            Vec3 camPos,
             int camChunkX,
             int camChunkZ,
             int maxDistChunks,
@@ -619,22 +635,31 @@ public final class LodRenderer {
         int maxR = Math.min(maxDistChunks, 31);
         outCoverage.reset(camChunkX - 32, camChunkZ - 32);
 
+        double safeRad = Math.max(1.25, maxDistChunks - 1.5);
+        double safeDistBlocks = safeRad * 16.0;
+        double safeDepthFarBlocks = (mc.gameRenderer != null && mc.gameRenderer.getDepthFar() > 32.0f)
+                ? Math.max(24.0, mc.gameRenderer.getDepthFar() - 16.0)
+                : 0.0;
+        boolean useSodium = dev.seedgenlod.compat.sodium.SodiumCompat.INSTANCE.isAvailable();
+
         int padR = maxR + 1;
         int gridSpan = padR * 2 + 1;
         boolean[] readyGrid = new boolean[gridSpan * gridSpan];
         for (int dz = -padR; dz <= padR; dz++) {
             int row = (dz + padR) * gridSpan;
             for (int dx = -padR; dx <= padR; dx++) {
-                LevelChunk lc = chunkSource.getChunkNow(camChunkX + dx, camChunkZ + dz);
-                if (lc != null && !(lc instanceof EmptyLevelChunk)
-                        && (dx * dx + dz * dz) <= (maxR * maxR)) {
-                    outCoverage.setChunkLoaded(camChunkX + dx, camChunkZ + dz);
+                int cx = camChunkX + dx;
+                int cz = camChunkZ + dz;
+                LevelChunk lc = chunkSource.getChunkNow(cx, cz);
+                boolean ready = isVanillaChunkRenderedAndReady(
+                        mc, level, lc, camPos, cx, cz, safeDistBlocks, safeDepthFarBlocks, useSodium);
+                if (ready && (dx * dx + dz * dz) <= (maxR * maxR)) {
+                    outCoverage.setChunkLoaded(cx, cz);
                 }
-                readyGrid[row + (dx + padR)] = isVanillaChunkReady(level, lc);
+                readyGrid[row + (dx + padR)] = ready;
             }
         }
 
-        double safeRad = Math.max(1.25, maxDistChunks - 1.5);
         double safeRadSq = safeRad * safeRad;
         for (int dz = -maxR; dz <= maxR; dz++) {
             int r0 = (dz + padR) * gridSpan;
@@ -655,6 +680,7 @@ public final class LodRenderer {
             }
         }
 
+        int localFlag = readyGrid[padR * gridSpan + padR] ? 0x8000 : 0;
         int completeSquare = 0;
         for (int r = 1; r <= maxR; r++) {
             for (int d = -r; d <= r; d++) {
@@ -662,12 +688,74 @@ public final class LodRenderer {
                         || !readyGrid[(d + padR) * gridSpan + (r + padR)]
                         || !readyGrid[(-r + padR) * gridSpan + (d + padR)]
                         || !readyGrid[(r + padR) * gridSpan + (d + padR)]) {
-                    return completeSquare;
+                    return completeSquare | localFlag;
                 }
             }
             completeSquare = r;
         }
-        return completeSquare;
+        return completeSquare | localFlag;
+    }
+
+    private static boolean isVanillaChunkRenderedAndReady(
+            Minecraft mc,
+            ClientLevel level,
+            @Nullable LevelChunk chunk,
+            Vec3 camPos,
+            int chunkX,
+            int chunkZ,
+            double safeDistBlocks,
+            double safeDepthFarBlocks,
+            boolean useSodium
+    ) {
+        if (!isVanillaChunkReady(level, chunk)) {
+            return false;
+        }
+        int minBuild = level.getMinBuildHeight();
+        int maxBuild = level.getMaxBuildHeight() - 1;
+        int hCenter = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 8, 8) - 1;
+        int h00 = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 2, 2) - 1;
+        int h10 = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 13, 2) - 1;
+        int h01 = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 2, 13) - 1;
+        int h11 = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 13, 13) - 1;
+        int minSurfY = Math.min(hCenter, Math.min(Math.min(h00, h10), Math.min(h01, h11)));
+        int maxSurfY = Math.max(hCenter, Math.max(Math.max(h00, h10), Math.max(h01, h11)));
+        int highestSecIdx = chunk.getHighestFilledSectionIndex();
+        if (maxSurfY < minBuild && highestSecIdx >= 0) {
+            minSurfY = minBuild;
+            maxSurfY = (chunk.getSectionYFromSectionIndex(highestSecIdx) << 4) + 15;
+        }
+        minSurfY = Mth.clamp(minSurfY, minBuild, maxBuild);
+        maxSurfY = Mth.clamp(maxSurfY, minBuild, maxBuild);
+
+        if (!LodViewMath.isChunkColumnInVanillaRenderRange(
+                camPos.x, camPos.y, camPos.z, chunkX, chunkZ,
+                minSurfY, maxSurfY, safeDistBlocks, safeDistBlocks, safeDepthFarBlocks)) {
+            return false;
+        }
+
+        if (highestSecIdx < 0) {
+            return true;
+        }
+        int minSec = level.getMinSection();
+        int maxSec = level.getMaxSection() - 1;
+        int topSec = Mth.clamp(maxSurfY >> 4, minSec, maxSec);
+        int botSec = Mth.clamp(minSurfY >> 4, minSec, maxSec);
+        if (useSodium) {
+            if (!dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, topSec, chunkZ)) {
+                return false;
+            }
+            if (botSec != topSec
+                    && !dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, botSec, chunkZ)) {
+                return false;
+            }
+        } else if (mc.levelRenderer != null) {
+            net.minecraft.core.BlockPos topProbe = new net.minecraft.core.BlockPos(
+                    (chunkX << 4) + 8, maxSurfY, (chunkZ << 4) + 8);
+            if (!mc.levelRenderer.isSectionCompiled(topProbe)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isVanillaChunkReady(ClientLevel level, @Nullable LevelChunk chunk) {
