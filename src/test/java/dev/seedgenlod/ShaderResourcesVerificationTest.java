@@ -260,6 +260,25 @@ final class ShaderResourcesVerificationTest {
         assertEquals(0.5f, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getClipNearDistance(), 1e-6f,
                 "Underground DH clip distance must stay at 0.5m so close cave ceilings never clip to sky");
 
+        dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.updateFrameMatrices(
+                new org.joml.Matrix4f().perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 384.0f),
+                384.0f,
+                2048.0f,
+                false,
+                0.0f
+        );
+        assertEquals(1.0f, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getNearPlane(), 1e-6f,
+                "DH near plane must drop to 1.0m when no local vanilla chunks are rendered (cutoff == 0)");
+        assertEquals(0.5f, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getClipNearDistance(), 1e-6f,
+                "DH clip distance must drop to 0.5m when vanillaCutoff == 0");
+
+        try (var dhIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp")) {
+            assertNotNull(dhIn, "expand_dh_terrain.comp resource must exist");
+            String dh = new String(dhIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, dh.contains("u_ShadowPass == 0"),
+                    "Shadow pass must reject coarse quads overlapping any covered vanilla chunk");
+        }
+
         try (var cullIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {
             assertNotNull(cullIn, "cull.comp resource must exist");
             String cull = new String(cullIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);

@@ -812,4 +812,27 @@ final class RenderMathVerificationTest {
                 "Null lightEngine fallback must treat loaded chunk as ready");
     }
 
+    @Test
+    void chunkColumnVanillaRenderRangeRespects3DCylindricalAndDepthFarLimits() {
+        double maxHoriz = 168.0; // (12 - 1.5) * 16
+        double maxVert = 168.0;
+        double depthFar = 752.0;
+
+        // Ground-level camera directly above chunk (0, 0) with terrain Y in [60, 72] -> inside range
+        assertEquals(true, dev.seedgenlod.render.common.LodViewMath.isChunkColumnInVanillaRenderRange(
+                8.0, 90.0, 8.0, 0, 0, 60, 72, maxHoriz, maxVert, depthFar));
+
+        // High-altitude flight (Y = 300) above flat terrain [60, 72] -> dy = 228 > 168 -> outside range (LODs must fill!)
+        assertEquals(false, dev.seedgenlod.render.common.LodViewMath.isChunkColumnInVanillaRenderRange(
+                8.0, 300.0, 8.0, 0, 0, 60, 72, maxHoriz, maxVert, depthFar));
+
+        // High-altitude camera (Y = 300) near tall mountain [63, 210] -> dy = 90 <= 168 -> mountain stays covered
+        assertEquals(true, dev.seedgenlod.render.common.LodViewMath.isChunkColumnInVanillaRenderRange(
+                8.0, 300.0, 8.0, 2, 0, 63, 210, maxHoriz, maxVert, depthFar));
+
+        // Exceeds depthFar in 3D even when horiz and vert individually are below large limits
+        assertEquals(false, dev.seedgenlod.render.common.LodViewMath.isChunkColumnInVanillaRenderRange(
+                0.0, 300.0, 0.0, 10, 10, 60, 64, 500.0, 500.0, 250.0));
+    }
+
 }
