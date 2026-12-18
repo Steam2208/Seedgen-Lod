@@ -76,7 +76,8 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                 ctx.profiler(),
                 ctx.sunShadowClipmap(),
                 ctx.hiZConsumer(),
-                ctx.vanillaCoverage()
+                ctx.vanillaCoverage(),
+                ctx.vanillaCutoffBlocks()
         );
     }
 
@@ -136,6 +137,25 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             @Nullable FrameContext.DepthConsumer hiZConsumer,
             @Nullable VanillaChunkCoverage vanillaCoverage
     ) {
+        return renderOpaque(
+                arena, expandedArena, vanillaProj, modelView, camPos, lodHorizon,
+                undergroundCam, profiler, sunShadowClipmap, hiZConsumer, vanillaCoverage, -1.0f);
+    }
+
+    public boolean renderOpaque(
+            LodGpuArena arena,
+            ExpandedQuadArena expandedArena,
+            Matrix4f vanillaProj,
+            Matrix4f modelView,
+            Vec3 camPos,
+            float lodHorizon,
+            boolean undergroundCam,
+            @Nullable LodGpuProfiler profiler,
+            @Nullable TerrainSunShadowClipmap sunShadowClipmap,
+            @Nullable FrameContext.DepthConsumer hiZConsumer,
+            @Nullable VanillaChunkCoverage vanillaCoverage,
+            float vanillaCutoffBlocks
+    ) {
         if (!ensureReady(expandedArena) || !SeedgenDhCompatBridge.isActive()) {
             return false;
         }
@@ -171,7 +191,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         }
 
         float vanillaFar = mc.gameRenderer != null ? mc.gameRenderer.getDepthFar() : 384.0f;
-        SeedgenDhCompatBridge.updateFrameMatrices(vanillaProj, vanillaFar, lodHorizon, undergroundCam);
+        SeedgenDhCompatBridge.updateFrameMatrices(vanillaProj, vanillaFar, lodHorizon, undergroundCam, vanillaCutoffBlocks);
         int halfSpan = Math.max(4096, ((int) Math.ceil(lodHorizon / 1024.0) + 2) * 1024);
         dhOriginX = Mth.floor(camPos.x) - halfSpan;
         dhOriginY = -512;

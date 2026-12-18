@@ -111,6 +111,12 @@ public final class SeedgenDhCompatBridge implements ModCompat {
         DhShaderBridge.updateFrameMatrices(vanillaProj, vanillaFarBlocks, lodHorizonBlocks, undergroundCam);
     }
 
+    public static void updateFrameMatrices(
+            Matrix4f vanillaProj, float vanillaFarBlocks, float lodHorizonBlocks, boolean undergroundCam, float vanillaCutoffBlocks
+    ) {
+        DhShaderBridge.updateFrameMatrices(vanillaProj, vanillaFarBlocks, lodHorizonBlocks, undergroundCam, vanillaCutoffBlocks);
+    }
+
     public static boolean ensureDepthTextures(int w, int h) {
         return DhShaderBridge.ensureDepthTextures(w, h);
     }

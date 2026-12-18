@@ -4,6 +4,7 @@ import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.compat.common.ReflectLookup;
 import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.render.common.LodViewMath;
 import dev.seedgenlod.render.common.ProjectionMath;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.phys.Vec3;
@@ -117,11 +118,33 @@ final class DhShaderBridge {
             float lodHorizonBlocks,
             boolean undergroundCam
     ) {
-        float near = undergroundCam ? 1.0f : Math.max(2.0f, Math.min(12.0f, vanillaFarBlocks * 0.08f));
+        updateFrameMatrices(vanillaProj, vanillaFarBlocks, lodHorizonBlocks, undergroundCam, -1.0f);
+    }
+
+    static void updateFrameMatrices(
+            Matrix4f vanillaProj,
+            float vanillaFarBlocks,
+            float lodHorizonBlocks,
+            boolean undergroundCam,
+            float vanillaCutoffBlocks
+    ) {
+        float near;
+        if (undergroundCam) {
+            near = 1.0f;
+        } else {
+            float farBased = Math.max(2.0f, Math.min(12.0f, vanillaFarBlocks * 0.08f));
+            if (vanillaCutoffBlocks >= 0.0f) {
+                near = Math.min(farBased, LodViewMath.computeAdaptiveLodNearPlane(vanillaCutoffBlocks, lodHorizonBlocks));
+            } else {
+                near = farBased;
+            }
+        }
         float far = Math.max(512.0f, lodHorizonBlocks * 1.45f);
         dhNearPlane = near;
         dhFarPlane = far;
-        dhClipNearDist = undergroundCam ? 0.5f : Math.max(2.0f, near * 0.5f);
+        dhClipNearDist = (undergroundCam || (vanillaCutoffBlocks >= 0.0f && near <= 2.0f))
+                ? 0.5f
+                : Math.max(2.0f, near * 0.5f);
         ProjectionMath.extendProjectionDepth(vanillaProj, near, far, dhProjection);
         hasProjection = true;
     }

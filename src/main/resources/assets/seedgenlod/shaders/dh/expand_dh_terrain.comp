@@ -93,7 +93,7 @@ bool isVanillaChunkCovered(int cx, int cz) {
     return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
 }
 
-bool isCoarseQuadCoveredByVanilla(ivec3 secOriginI, int scaleXZ, uint face, int iqx, int iqz, int iw, int ih) {
+bool isCoarseQuadCoveredByVanilla(ivec3 secOriginI, int scaleXZ, uint face, int iqx, int iqz, int iw, int ih, bool requireAll) {
     if (u_VanillaMaskEnabled == 0 || scaleXZ <= 1) {
         return false;
     }
@@ -107,12 +107,16 @@ bool isCoarseQuadCoveredByVanilla(ivec3 secOriginI, int scaleXZ, uint face, int 
     int cMaxZ = (minWz + spanZ - 1) >> 4;
     for (int cz = cMinZ; cz <= cMaxZ; cz++) {
         for (int cx = cMinX; cx <= cMaxX; cx++) {
-            if (!isVanillaChunkCovered(cx, cz)) {
+            bool covered = isVanillaChunkCovered(cx, cz);
+            if (requireAll && !covered) {
                 return false;
+            }
+            if (!requireAll && covered) {
+                return true;
             }
         }
     }
-    return true;
+    return requireAll;
 }
 
 float sampleSunVisibility(vec3 worldPos) {
@@ -357,7 +361,7 @@ void main() {
             continue;
         }
         if (!isLod0 && face < 6u && isCoarseQuadCoveredByVanilla(
-                sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih)) {
+                sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih, u_ShadowPass == 0)) {
             continue;
         }
         uint shape = (word0 >> 26u) & 0x3u;
