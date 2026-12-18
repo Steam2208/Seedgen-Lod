@@ -192,6 +192,8 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, dhTerrain.contains("u_DhRenderOrigin"));
             assertEquals(true, dhTerrain.contains("dhNormalIndex"));
             assertEquals(true, dhTerrain.contains("inferDhMaterialId"));
+            assertEquals(false, dhTerrain.contains("? 1u : 13u"),
+                    "DH terrain foliage must emit solid DH_BLOCK_GRASS (13u) instead of DH_BLOCK_LEAVES (1u)");
             assertEquals(true, dhTerrain.contains("writeDhVertex"));
             assertEquals(true, dhTerrain.contains("sampleSunVisibility"));
             assertEquals(true, dhTerrain.contains("(sh.r - 0.24) / 0.76"));
@@ -210,6 +212,8 @@ final class ShaderResourcesVerificationTest {
                 assertEquals(true, vanillaVert.contains("0x80000000u") && vanillaVert.contains("waterSubBox"));
             }
             assertEquals(true, dhModel.contains("u_DhRenderOrigin"));
+            assertEquals(false, dhModel.contains("? 1u : 2u"),
+                    "DH model pass must emit solid DH_BLOCK_GRASS (13u) instead of DH_BLOCK_LEAVES (1u)");
             assertEquals(true, dhModel.contains("dominantAxisNormIdx"));
             assertEquals(true, dhModel.contains("sampleSunVisibility"));
             assertEquals(true, dhModel.contains("dhLightMeta"));

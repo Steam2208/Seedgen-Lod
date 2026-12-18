@@ -184,7 +184,7 @@ uint dhNormalIndex(uint face) {
     return 1u;                 // +Y for cross plants
 }
 
-uint inferDhMaterialId(bool isLod0, bool isWater, bool isLava, bool isEmissive, bool isFoliageCutout, vec3 rgb) {
+uint inferDhMaterialId(bool isWater, bool isLava, bool isEmissive, bool isFoliageCutout, vec3 rgb) {
     if (isWater) {
         return 12u; // DH_BLOCK_WATER
     }
@@ -195,9 +195,9 @@ uint inferDhMaterialId(bool isLod0, bool isWater, bool isLava, bool isEmissive, 
         return 15u; // DH_BLOCK_ILLUMINATED
     }
     if (isFoliageCutout) {
-        // Restrict expensive shaderpack DH_BLOCK_LEAVES (SSS + dither discard) to LOD0 only;
-        // distant canopy forests render cleanly as DH_BLOCK_GRASS without alpha/SSS overhead.
-        return (isLod0 && rgb.g > rgb.r * 1.03 && rgb.g > rgb.b * 1.08) ? 1u : 13u;
+        // Emit all DH foliage as solid DH_BLOCK_GRASS (13u) rather than DH_BLOCK_LEAVES (1u)
+        // so shaderpack SSS/translucency never over-brightens opaque LOD canopies at shadow boundaries.
+        return 13u; // DH_BLOCK_GRASS
     }
     if (rgb.r > 0.82 && rgb.g > 0.82 && rgb.b > 0.85) {
         return 8u; // DH_BLOCK_SNOW
@@ -467,7 +467,7 @@ void main() {
             float caveDark = smoothstep(9.0, 14.0, float(skyAtten));
             rgb *= mix(vec3(1.0), vec3(0.88, 0.90, 0.96), caveDark);
         }
-        uint dhMatId = inferDhMaterialId(isLod0, isWater, isLava, isEmissive, isCutoutFoliage || face >= 6u, rgb);
+        uint dhMatId = inferDhMaterialId(isWater, isLava, isEmissive, isCutoutFoliage || face >= 6u, rgb);
         uint packedColor = uint(round(rgb.r * 255.0))
                          | (uint(round(rgb.g * 255.0)) << 8u)
                          | (uint(round(rgb.b * 255.0)) << 16u)

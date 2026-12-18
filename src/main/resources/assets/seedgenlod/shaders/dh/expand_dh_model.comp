@@ -160,7 +160,7 @@ void main() {
             baseB *= darkTint.b;
         }
 
-        uint dhMatId = isEmissive ? 15u : ((baseG > baseR * 1.05 && baseG > baseB * 1.1) ? 1u : 2u);
+        uint dhMatId = isEmissive ? 15u : ((baseG > baseR * 1.05 && baseG > baseB * 1.1) ? 13u : 2u);
         vec3 positions[4] = vec3[4](mq.p0u0.xyz, mq.p1u1.xyz, mq.p2u2.xyz, mq.p3u3.xyz);
 
         for (int vtx = 0; vtx < 4; vtx++) {
