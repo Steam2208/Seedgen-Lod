@@ -116,4 +116,38 @@ public final class LodViewMath {
         float boxMinZ = minNdcZ * 0.5f + 0.5f;
         return boxMinZ > hiZMaxDepth + 0.0004f;
     }
+
+    /**
+     * Checks whether a chunk column's surface vertical span {@code [surfaceMinY, surfaceMaxY]}
+     * lies within vanilla/Sodium's cylindrical and far-plane 3D render distance from {@code cam}.
+     */
+    public static boolean isChunkColumnInVanillaRenderRange(
+            double camX,
+            double camY,
+            double camZ,
+            int chunkX,
+            int chunkZ,
+            int surfaceMinY,
+            int surfaceMaxY,
+            double maxHorizDistBlocks,
+            double maxVertDistBlocks,
+            double maxDepthFarBlocks
+    ) {
+        double minX = chunkX * 16.0;
+        double maxX = minX + 16.0;
+        double minZ = chunkZ * 16.0;
+        double maxZ = minZ + 16.0;
+        double dx = camX < minX ? (minX - camX) : (camX > maxX ? (camX - maxX) : 0.0);
+        double dz = camZ < minZ ? (minZ - camZ) : (camZ > maxZ ? (camZ - maxZ) : 0.0);
+        if (dx * dx + dz * dz > maxHorizDistBlocks * maxHorizDistBlocks) {
+            return false;
+        }
+        double loY = Math.min(surfaceMinY, surfaceMaxY);
+        double hiY = Math.max(surfaceMinY, surfaceMaxY);
+        double dy = camY < loY ? (loY - camY) : (camY > hiY ? (camY - hiY) : 0.0);
+        if (dy > maxVertDistBlocks) {
+            return false;
+        }
+        return maxDepthFarBlocks <= 0.0 || (dx * dx + dy * dy + dz * dz) <= maxDepthFarBlocks * maxDepthFarBlocks;
+    }
 }
