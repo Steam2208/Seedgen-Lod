@@ -1786,4 +1786,73 @@ final class WorldgenVerificationTest {
         assertEquals(upgradedRoof, lod1SecAfterPass2.get(0, 6, 0),
                 "Pass-2 SURFACE_FEATURES LOD0 must propagate exact structures upward to LOD1");
     }
+
+    @Test
+    void voxelRegionContextDoesNotMutateCachedSurfaceYsArrayOnTreeLogPlacement() throws Exception {
+        BiomeColorMap biomes = new BiomeColorMap(
+                new String[]{"minecraft:taiga"},
+                new int[]{0xFF83BB6D},
+                new int[]{0xFF619961},
+                new int[]{0xFF3F76E4},
+                new float[]{0.5f},
+                new boolean[]{false});
+
+        dev.seedgenlod.worldgen.terrain.LodTerrainProvider flatProvider = new dev.seedgenlod.worldgen.terrain.LodTerrainProvider() {
+            @Override public String id() { return "test:flat189"; }
+            @Override public Tier tier() { return Tier.BASE_COLUMN; }
+            @Override public boolean supports(net.minecraft.world.level.chunk.ChunkGenerator g) { return false; }
+            @Override public void sampleGrid(int sx, int sz, int size, int step, int[] h, int[] top, int[] sub, int[] b) {
+                sampleGridWithWater(sx, sz, size, step, h, null, top, sub, b);
+            }
+            @Override public void sampleGridWithWater(int sx, int sz, int size, int step, int[] h, int[] w, int[] top, int[] sub, int[] b) {
+                for (int i = 0; i < size * size; i++) {
+                    h[i] = 189;
+                    if (w != null) w[i] = Integer.MIN_VALUE;
+                    top[i] = 4; // grassBlockId
+                    sub[i] = 3; // dirtId
+                    b[i] = 0;
+                }
+            }
+        };
+
+        var evaluator = NoiseGraphCompiler.compileForProvider(flatProvider, null, null, biomes, -64, 319, 63, 1, 8);
+        int[] cachedHeights = evaluator.openChunkSession(0, 0).surfaceYs();
+        int colIdx = (5 << 4) | 3;
+        assertEquals(189, cachedHeights[colIdx]);
+
+        // Exercise VoxelRegionContext's CenterSurfaceTracker with tree logs placed up to y=217
+        var tracker = new dev.seedgenlod.worldgen.context.VoxelRegionContext.CenterSurfaceTracker(cachedHeights, 0, 0, evaluator);
+        for (int wy = 190; wy <= 217; wy++) {
+            final int prevY = wy - 1;
+            tracker.recordBlockUpdate(colIdx, wy, true, false, false, () -> prevY, () -> prevY, () -> prevY);
+        }
+
+        assertEquals(217, tracker.surfaceYs()[colIdx],
+                "Tracker copy must reflect placed solid tree trunk height inside the active chunk context");
+        assertEquals(189, cachedHeights[colIdx],
+                "CenterSurfaceTracker must clone sourceSurfaceYs so tree logs never mutate NoiseGraphCompiler cache");
+        assertEquals(189, evaluator.sampleSurfaceY(3, 5),
+                "CompiledTerrainEvaluator cached surface height must remain uncorrupted after trunk placement");
+
+        // Ensure VoxelRegionContext$1 backend holds only the cloned tracker, never capturing the caller's int[] parameter
+        String ctxSrc = java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/java/dev/seedgenlod/worldgen/context/VoxelRegionContext.java"));
+        assertEquals(true, ctxSrc.contains("int[] sourceSurfaceYs") && ctxSrc.contains("int sy = tracker.surfaceYs[colIdx]"),
+                "VoxelRegionContext constructor must isolate sourceSurfaceYs via CenterSurfaceTracker so inner backend cannot capture caller int[]");
+
+        // Subsequent detail generation on (0,0) must emit ground at y=189 only, with no elevated terrain pillars
+        var engine = AutonomousWorldGenEngine.createHeadlessForTests(
+                12345L, evaluator, biomes,
+                new AutonomousWorldGenEngine.VoxelVisualMapper() {
+                    @Override public int resolveColor(int pid, int bid, int wx, int wz) {
+                        return (LodSection.TAG_OPAQUE << 24) | (pid == 4 ? 0x55AA44 : 0x7D7D7D);
+                    }
+                    @Override public long resolveAtlasUv(int pid) { return 1L; }
+                });
+        var lod0 = engine.generateDetailChunk(0, 0, AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY);
+        for (var sec : lod0.sections()) {
+            assertEquals(true, sec.sy() <= (189 >> 4),
+                    "LOD0 terrain section must not exceed ground y=189 after prior tree trunk tracking (saw sy=" + sec.sy() + ")");
+        }
+    }
 }

@@ -47,12 +47,89 @@ public final class VoxelRegionContext {
     @Nullable
     private int[] colFillFloorY;
 
+    /**
+     * Isolated per-context column surface/heightmap state backed by a defensive clone of the caller's height array
+     * so tree trunks or features placed inside a chunk never mutate shared terrain cache entries.
+     */
+    public static final class CenterSurfaceTracker {
+        final int[] surfaceYs;
+        final int[] topOceanFloor = new int[256];
+        final int[] topMotionBlocking = new int[256];
+        final int[] topNoLeaves = new int[256];
+        final int[] colWaterTopYs = new int[256];
+
+        public CenterSurfaceTracker(int[] sourceSurfaceYs, int cx, int cz, NoiseGraphCompiler.CompiledTerrainEvaluator terrain) {
+            this.surfaceYs = sourceSurfaceYs.clone();
+            for (int i = 0; i < 256; i++) {
+                int sy = this.surfaceYs[i];
+                int wx = (cx << 4) + (i & 15);
+                int wz = (cz << 4) + (i >> 4);
+                int waterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+                this.colWaterTopYs[i] = waterTopY;
+                this.topOceanFloor[i] = sy;
+                this.topNoLeaves[i] = sy;
+                this.topMotionBlocking[i] = Math.max(sy, waterTopY);
+            }
+        }
+
+        public int[] surfaceYs() {
+            return surfaceYs;
+        }
+
+        public void recordBlockUpdate(
+                int colIdx,
+                int wy,
+                boolean blocksMotion,
+                boolean hasFluid,
+                boolean isLeaves,
+                java.util.function.IntSupplier findHighestMotion,
+                java.util.function.IntSupplier findHighestMotionNoLeaves,
+                java.util.function.IntSupplier findHighestSolidFloor
+        ) {
+            boolean isMotion = blocksMotion || hasFluid;
+            if (isMotion) {
+                if (wy > topMotionBlocking[colIdx]) {
+                    topMotionBlocking[colIdx] = wy;
+                }
+                if (!isLeaves && wy > topNoLeaves[colIdx]) {
+                    topNoLeaves[colIdx] = wy;
+                }
+            } else {
+                if (wy == topMotionBlocking[colIdx]) {
+                    topMotionBlocking[colIdx] = findHighestMotion.getAsInt();
+                }
+                if (wy == topNoLeaves[colIdx]) {
+                    topNoLeaves[colIdx] = findHighestMotionNoLeaves.getAsInt();
+                }
+            }
+
+            if (blocksMotion && !hasFluid && !isLeaves) {
+                if (wy > topOceanFloor[colIdx]) {
+                    topOceanFloor[colIdx] = wy;
+                    surfaceYs[colIdx] = wy;
+                }
+            } else if (wy == topOceanFloor[colIdx]) {
+                int updatedFloor = findHighestSolidFloor.getAsInt();
+                topOceanFloor[colIdx] = updatedFloor;
+                surfaceYs[colIdx] = updatedFloor;
+            }
+        }
+
+        public int getHeight(Heightmap.Types type, int colIdx) {
+            return switch (type) {
+                case OCEAN_FLOOR, OCEAN_FLOOR_WG -> topOceanFloor[colIdx] + 1;
+                case MOTION_BLOCKING_NO_LEAVES -> Math.max(topNoLeaves[colIdx], colWaterTopYs[colIdx]) + 1;
+                default -> topMotionBlocking[colIdx] + 1;
+            };
+        }
+    }
+
     public VoxelRegionContext(
             int cx,
             int cz,
             long seed,
             int seaLevel,
-            int[] centerSurfaceYs,
+            int[] sourceSurfaceYs,
             int[] centerBiomeIds,
             Int2ObjectOpenHashMap<int[]> blockSections,
             Int2ObjectOpenHashMap<int[]> biomeSections,
@@ -66,22 +143,11 @@ public final class VoxelRegionContext {
             NoiseGraphCompiler.CompiledTerrainEvaluator terrain,
             BiomeColorMap biomeColorMap
     ) {
-        this.centerSurfaceYs = centerSurfaceYs.clone();
-        this.topOceanFloor = new int[256];
-        this.topMotionBlocking = new int[256];
-        this.topNoLeaves = new int[256];
-
-        int[] colWaterTopYs = new int[256];
-        for (int i = 0; i < 256; i++) {
-            int sy = centerSurfaceYs[i];
-            int wx = (cx << 4) + (i & 15);
-            int wz = (cz << 4) + (i >> 4);
-            int waterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
-            colWaterTopYs[i] = waterTopY;
-            this.topOceanFloor[i] = sy;
-            this.topNoLeaves[i] = sy;
-            this.topMotionBlocking[i] = Math.max(sy, waterTopY);
-        }
+        final CenterSurfaceTracker tracker = new CenterSurfaceTracker(sourceSurfaceYs, cx, cz, terrain);
+        this.centerSurfaceYs = tracker.surfaceYs;
+        this.topOceanFloor = tracker.topOceanFloor;
+        this.topMotionBlocking = tracker.topMotionBlocking;
+        this.topNoLeaves = tracker.topNoLeaves;
 
         int minBuildY = heightAccessor.getMinBuildHeight();
         int maxBuildY = minBuildY + heightAccessor.getHeight() - 1;
@@ -98,7 +164,7 @@ public final class VoxelRegionContext {
                     }
                 }
                 int colIdx = (lz << 4) | lx;
-                int sy = centerSurfaceYs[colIdx];
+                int sy = tracker.surfaceYs[colIdx];
                 int floorY = colFillFloorY != null ? colFillFloorY[colIdx] : (sy - 16);
                 if (wy < floorY) {
                     return wy < 0 ? Blocks.DEEPSLATE.defaultBlockState() : Blocks.STONE.defaultBlockState();
@@ -129,37 +195,16 @@ public final class VoxelRegionContext {
                 blocks[vIdx] = id;
                 biomes[vIdx] = centerBiomeIds[colIdx];
 
-                boolean hasFluid = !state.getFluidState().isEmpty();
-                boolean blocksMotion = !state.isAir() && state.blocksMotion();
-                boolean isMotion = blocksMotion || hasFluid;
-                boolean isLeaves = state.is(BlockTags.LEAVES);
-
-                if (isMotion) {
-                    if (wy > topMotionBlocking[colIdx]) {
-                        topMotionBlocking[colIdx] = wy;
-                    }
-                    if (!isLeaves && wy > topNoLeaves[colIdx]) {
-                        topNoLeaves[colIdx] = wy;
-                    }
-                } else {
-                    if (wy == topMotionBlocking[colIdx]) {
-                        topMotionBlocking[colIdx] = findHighestMatching(lx, wy - 1, lz, true, false);
-                    }
-                    if (wy == topNoLeaves[colIdx]) {
-                        topNoLeaves[colIdx] = findHighestMatching(lx, wy - 1, lz, true, true);
-                    }
-                }
-
-                if (blocksMotion && !hasFluid && !isLeaves) {
-                    if (wy > topOceanFloor[colIdx]) {
-                        topOceanFloor[colIdx] = wy;
-                        centerSurfaceYs[colIdx] = wy;
-                    }
-                } else if (wy == topOceanFloor[colIdx]) {
-                    int updatedFloor = findHighestSolidFloor(lx, wy - 1, lz);
-                    topOceanFloor[colIdx] = updatedFloor;
-                    centerSurfaceYs[colIdx] = updatedFloor;
-                }
+                tracker.recordBlockUpdate(
+                        colIdx,
+                        wy,
+                        !state.isAir() && state.blocksMotion(),
+                        !state.getFluidState().isEmpty(),
+                        state.is(BlockTags.LEAVES),
+                        () -> findHighestMatching(lx, wy - 1, lz, true, false),
+                        () -> findHighestMatching(lx, wy - 1, lz, true, true),
+                        () -> findHighestSolidFloor(lx, wy - 1, lz)
+                );
             }
 
             private int findHighestMatching(int lx, int startY, int lz, boolean includeFluids, boolean excludeLeaves) {
@@ -192,12 +237,7 @@ public final class VoxelRegionContext {
 
             @Override
             public int getCenterHeight(Heightmap.Types type, int lx, int lz) {
-                int colIdx = (lz << 4) | lx;
-                return switch (type) {
-                    case OCEAN_FLOOR, OCEAN_FLOOR_WG -> topOceanFloor[colIdx] + 1;
-                    case MOTION_BLOCKING_NO_LEAVES -> Math.max(topNoLeaves[colIdx], colWaterTopYs[colIdx]) + 1;
-                    default -> topMotionBlocking[colIdx] + 1;
-                };
+                return tracker.getHeight(type, (lz << 4) | lx);
             }
 
             @Override
