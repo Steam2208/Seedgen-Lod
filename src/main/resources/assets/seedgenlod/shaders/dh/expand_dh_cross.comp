@@ -62,6 +62,7 @@ uniform vec3 u_CameraPos;
 uniform uint u_MaxCrossQuads;
 uniform float u_MaxCrossDist;
 uniform int u_Finalize;
+uniform int u_ShadowPass;
 uniform int u_FoliageEntityId;
 uniform int u_EmissiveEntityId;
 uniform int u_SunShadowEnabled;
@@ -194,7 +195,8 @@ void main() {
     float secDistXZ = length(secCenterXZ - u_CameraPos.xz);
     if (u_VanillaMaskEnabled != 0
             && (isVanillaChunkCovered(secChunkX, secChunkZ)
-                || (secDistXZ <= u_LoadedExcludeDist && isVanillaChunkLoaded(secChunkX, secChunkZ)))) {
+                || ((u_ShadowPass != 0 || secDistXZ <= u_LoadedExcludeDist)
+                    && isVanillaChunkLoaded(secChunkX, secChunkZ)))) {
         return;
     }
     vec3 nearest = clamp(u_CameraPos, secOrigin, secOrigin + vec3(16.0));
@@ -213,6 +215,10 @@ void main() {
         if (face < 6u) {
             continue;
         }
+        uint back = (word0 >> 12u) & 1u;
+        if (u_ShadowPass != 0 && back != 0u) {
+            continue;
+        }
 
         vec2 atlasMin = vec2(float(quad.z & 0xFFFFu), float(quad.z >> 16u)) / 65535.0;
         vec2 atlasSize = vec2(float(quad.w & 0xFFFFu), float(quad.w >> 16u)) / 65535.0;
@@ -225,7 +231,7 @@ void main() {
         float qz = float((word0 >> 8u) & 0xFu);
         vec3 worldPos = secOrigin + vec3(qx + 0.5, qy + 0.5, qz + 0.5);
         float dist3D = length(worldPos - u_CameraPos);
-        if (dist3D > u_MaxCrossDist || length(worldPos.xz - u_CameraPos.xz) < u_MinCrossDist) {
+        if (dist3D > u_MaxCrossDist || (u_ShadowPass == 0 && length(worldPos.xz - u_CameraPos.xz) < u_MinCrossDist)) {
             continue;
         }
 
@@ -242,7 +248,7 @@ void main() {
         uint blockLight = isEmissive ? 15u : (isLitNeighbor ? (alphaByte & 0xFu) : 0u);
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
 
-        float sunVis = (!isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
+        float sunVis = (u_ShadowPass == 0 && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
         uint effSkyAtten = (sunVis < 0.995)
                 ? min(14u, skyAtten + uint(round((1.0 - sunVis) * 3.8)))
                 : skyAtten;
@@ -268,7 +274,6 @@ void main() {
             mcEntity = (uint(u_FoliageEntityId) & 0xFFFFu) | 0xFFFF0000u;
         }
 
-        uint back = (word0 >> 12u) & 1u;
         vec2 p0;
         vec2 p1;
         if (face == 6u) {
