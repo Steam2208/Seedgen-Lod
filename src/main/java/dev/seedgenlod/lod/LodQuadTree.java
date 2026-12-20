@@ -226,6 +226,12 @@ public final class LodQuadTree {
         return (voxelSize * effectiveFocal) / Math.max(distToAabb, 16.0f);
     }
 
+    public static float computeNaturalLod0DistBlocks(float splitSseThreshold) {
+        float safeSplit = Math.max(0.5f, splitSseThreshold);
+        float detailScale = DEFAULT_SPLIT_SSE / safeSplit;
+        return LodDetailPreset.scaleDistance(LodDetailPreset.BASE_LOD0_NATURAL_DIST_BLOCKS, detailScale);
+    }
+
     /**
      * Stage 8.2: Computes strictly localized SSE boost around the crosshair/spyglass terrain target point
      * so fine detail refines only near the target without triggering frustum-wide LOD0 generation.
@@ -605,7 +611,8 @@ public final class LodQuadTree {
                     wantsSplit = false;
                 }
             }
-            if (wantsSplit && node.level == 1 && distToAabb3D > 320.0f) {
+            float naturalLod0Dist = computeNaturalLod0DistBlocks(splitSseThreshold);
+            if (wantsSplit && node.level == 1 && distToAabb3D > naturalLod0Dist) {
                 // Distant LOD0 is reserved for center crosshair cone <=1400m & inner frustum <=900m; outer stays fast LOD1
                 boolean allowFocusZone = isFocusHotspot
                         || (inCenterCone && distToAabb3D <= 1400.0f)

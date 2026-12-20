@@ -365,11 +365,13 @@ public final class LodRenderer {
         float maxLod0SplitDistBlocks = (undergroundCam && !terrainHas3dDensity)
                 ? 208.0f
                 : Float.POSITIVE_INFINITY;
+        dev.seedgenlod.lod.LodDetailPreset detailPreset = Config.getActiveDetailPreset();
+        float detailScale = detailPreset.distanceScale();
         quadTree.evaluateCut(
                 camPos.x, camPos.y, camPos.z,
                 maxLodDistBlocks, vanillaCutoffBlocks, effectiveFocal,
-                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
-                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE,
+                detailPreset.splitSseThreshold(),
+                detailPreset.mergeSseThreshold(),
                 frustumPlanes,
                 focusTarget,
                 maxLod0SplitDistBlocks,
@@ -387,7 +389,7 @@ public final class LodRenderer {
                 ? IrisCompat.getActiveTaaRenderScale()
                 : 1.0f;
         float modelMaxDist = computeModelMaxDist(
-                vanillaCutoffBlocks, effectiveFocal, focusTarget.active(), focusTarget.zoomFactor());
+                vanillaCutoffBlocks, effectiveFocal, focusTarget.active(), focusTarget.zoomFactor(), detailScale);
         frustumHiZStage.runFrustumCull(
                 arena, gpuProfiler, camPos, vanillaCutoffBlocks, maxLodDistBlocks, modelMaxDist,
                 sectionCount, frustumPlanes, allowHiZ, hiZRenderScale, vanillaCoverage);
@@ -451,11 +453,23 @@ public final class LodRenderer {
             boolean focusActive,
             float zoomFactor
     ) {
+        return computeModelMaxDist(vanillaCutoffBlocks, effectiveFocal, focusActive, zoomFactor, 1.0f);
+    }
+
+    public static float computeModelMaxDist(
+            float vanillaCutoffBlocks,
+            float effectiveFocal,
+            boolean focusActive,
+            float zoomFactor,
+            float detailScale
+    ) {
+        float safeDetailScale = Math.max(0.1f, detailScale);
         float zoomBoost = Math.max(1.0f, effectiveFocal / dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS);
         if (focusActive) {
-            return Math.max(vanillaCutoffBlocks + 160.0f, 384.0f) * Math.min(8.0f, Math.max(1.0f, zoomFactor));
+            return Math.max(vanillaCutoffBlocks + 160.0f * safeDetailScale, 384.0f * safeDetailScale)
+                    * Math.min(8.0f, Math.max(1.0f, zoomFactor));
         }
-        return Math.max(vanillaCutoffBlocks + 96.0f, 160.0f) * zoomBoost;
+        return Math.max(vanillaCutoffBlocks + 96.0f * safeDetailScale, 160.0f * safeDetailScale) * zoomBoost;
     }
 
     public PipelineSelector.Mode getActivePipelineMode() {
