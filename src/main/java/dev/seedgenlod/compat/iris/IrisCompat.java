@@ -64,6 +64,11 @@ public final class IrisCompat implements ModCompat {
     }
 
     @Nullable
+    public static ShaderInstance getShadowTerrainCutoutShader() {
+        return IrisTextureAccess.getShadowTerrainCutoutShader();
+    }
+
+    @Nullable
     public static ShaderInstance getTerrainTranslucentShader() {
         return IrisTextureAccess.getTerrainTranslucentShader();
     }

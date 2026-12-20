@@ -38,6 +38,7 @@ final class IrisBridge {
     private static volatile MethodHandle getShaderHandle = null;
     private static volatile Object keyTerrainCutout = null;
     private static volatile Object keyTerrainTranslucent = null;
+    private static volatile Object keyShadowTerrainCutout = null;
     private static volatile MethodHandle renderTargetsGetter = null;
     private static volatile MethodHandle getDepthTextureHandle = null;
     private static volatile MethodHandle getNoTranslucentsDepthHandle = null;
@@ -162,6 +163,12 @@ final class IrisBridge {
     static Object getKeyTerrainTranslucent() {
         ensurePipelineBridge();
         return keyTerrainTranslucent;
+    }
+
+    @Nullable
+    static Object getKeyShadowTerrainCutout() {
+        ensurePipelineBridge();
+        return keyShadowTerrainCutout;
     }
 
     @Nullable
@@ -340,6 +347,7 @@ final class IrisBridge {
         MethodHandle getShader = ReflectLookup.findVirtual(shaderMapClass, "getShader", shaderKeyClass);
         Object cutout = ReflectLookup.readEnum(shaderKeyClass, "TERRAIN_CUTOUT");
         Object translucent = ReflectLookup.readEnum(shaderKeyClass, "TERRAIN_TRANSLUCENT");
+        Object shadowCutout = ReflectLookup.readEnum(shaderKeyClass, "SHADOW_TERRAIN_CUTOUT");
         MethodHandle rtGetter = ReflectLookup.findFieldGetter(pipeClass, "renderTargets");
         MethodHandle getDepthTex = ReflectLookup.findVirtual(rtClass, "getDepthTexture");
         MethodHandle getNoTransDepth = ReflectLookup.findVirtual(rtClass, "getDepthTextureNoTranslucents");
@@ -365,6 +373,7 @@ final class IrisBridge {
         getShaderHandle = getShader;
         keyTerrainCutout = cutout;
         keyTerrainTranslucent = translucent;
+        keyShadowTerrainCutout = shadowCutout;
         renderTargetsGetter = rtGetter;
         getDepthTextureHandle = getDepthTex;
         getNoTranslucentsDepthHandle = getNoTransDepth;

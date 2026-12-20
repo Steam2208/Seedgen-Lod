@@ -31,6 +31,11 @@ final class IrisTextureAccess {
     }
 
     @Nullable
+    static ShaderInstance getShadowTerrainCutoutShader() {
+        return IrisBridge.getPipelineShader(IrisBridge.getKeyShadowTerrainCutout());
+    }
+
+    @Nullable
     static ShaderInstance getTerrainTranslucentShader() {
         ShaderInstance water = IrisBridge.getPipelineShader(IrisBridge.getKeyTerrainTranslucent());
         return water != null ? water : getTerrainCutoutShader();
