@@ -41,6 +41,7 @@ public final class LodSection implements AutoCloseable {
     public static final int TAG_PARTIAL         = 0xD4;
     public static final int EMISSIVE_PARTIAL_BIT = 0x08;
     public static final int SKY_LIGHT_PACKED_BYTES = VOLUME / 2;
+    public static final int BLOCK_LIGHT_PACKED_BYTES = VOLUME / 2;
     public static final int WATER_SUBBOX_MAGIC = 0x80000000;
 
     /**
@@ -1057,7 +1058,16 @@ public final class LodSection implements AutoCloseable {
         return blockLights != null;
     }
 
+    public synchronized int getBlockLight(int x, int y, int z) {
+        byte[] bl = this.blockLights;
+        return bl != null ? (bl[index(x, y, z)] & 0xFF) : 0;
+    }
+
     public synchronized void setBlockLightGrid(@Nullable byte[] src) {
+        updateBlockLightGrid(src);
+    }
+
+    public synchronized boolean updateBlockLightGrid(@Nullable byte[] src) {
         boolean any = false;
         if (src != null) {
             for (int i = 0; i < VOLUME; i++) {
@@ -1071,14 +1081,69 @@ public final class LodSection implements AutoCloseable {
             if (this.blockLights != null) {
                 this.blockLights = null;
                 this.dirtyMesh = true;
+                this.dirtyDisk = true;
+                return true;
             }
-            return;
+            return false;
+        }
+        if (this.blockLights != null && Arrays.equals(this.blockLights, src)) {
+            return false;
         }
         if (this.blockLights == null) {
             this.blockLights = new byte[VOLUME];
         }
         System.arraycopy(src, 0, this.blockLights, 0, VOLUME);
         this.dirtyMesh = true;
+        this.dirtyDisk = true;
+        return true;
+    }
+
+    @Nullable
+    public synchronized byte[] copyPackedBlockLights() {
+        byte[] bl = this.blockLights;
+        if (bl == null) {
+            return null;
+        }
+        byte[] packed = new byte[BLOCK_LIGHT_PACKED_BYTES];
+        for (int i = 0; i < VOLUME; i += 2) {
+            int lo = Math.max(0, Math.min(15, bl[i] & 0xFF));
+            int hi = Math.max(0, Math.min(15, bl[i + 1] & 0xFF));
+            packed[i >>> 1] = (byte) (lo | (hi << 4));
+        }
+        return packed;
+    }
+
+    public synchronized void setPackedBlockLightState(@Nullable byte[] packed2048) {
+        if (packed2048 == null || packed2048.length != BLOCK_LIGHT_PACKED_BYTES) {
+            if (this.blockLights != null) {
+                this.blockLights = null;
+                this.dirtyMesh = true;
+            }
+            return;
+        }
+        byte[] unpacked = new byte[VOLUME];
+        boolean any = false;
+        for (int i = 0; i < VOLUME; i += 2) {
+            int b = packed2048[i >>> 1] & 0xFF;
+            int lo = b & 0xF;
+            int hi = (b >>> 4) & 0xF;
+            unpacked[i] = (byte) lo;
+            unpacked[i + 1] = (byte) hi;
+            if ((lo | hi) != 0) {
+                any = true;
+            }
+        }
+        if (!any) {
+            if (this.blockLights != null) {
+                this.blockLights = null;
+                this.dirtyMesh = true;
+            }
+            return;
+        }
+        if (this.blockLights == null || !Arrays.equals(this.blockLights, unpacked)) {
+            this.blockLights = unpacked;
+            this.dirtyMesh = true;
+        }
     }
 
     public synchronized boolean matchesBlockLights(@Nullable byte[] src) {
@@ -1361,7 +1426,7 @@ public final class LodSection implements AutoCloseable {
         }
     }
 
-    public synchronized void clear() {
+    public synchronized void clearVoxels() {
         denseStaging = null;
         releaseAllNativeLocked();
         Arrays.fill(refinedCols, 0L);
@@ -1370,12 +1435,16 @@ public final class LodSection implements AutoCloseable {
         hasBlockIds = false;
         curveModelQuads = null;
         curveQuadsBySource = null;
-        blockLights = null;
-        skyLightUniform = -1;
-        skyLights = null;
         nonEmptyCount = 0;
         dirtyMesh = true;
         dirtyDisk = true;
+    }
+
+    public synchronized void clear() {
+        clearVoxels();
+        blockLights = null;
+        skyLightUniform = -1;
+        skyLights = null;
     }
 
     @Override

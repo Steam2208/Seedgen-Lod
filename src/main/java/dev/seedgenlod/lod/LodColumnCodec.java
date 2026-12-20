@@ -96,6 +96,7 @@ final class LodColumnCodec {
             int[] curveQuads;
             int skyMode;
             byte[] skyPacked;
+            byte[] blockLightPacked;
             byte[] refinedBytes = new byte[32];
             synchronized (sec) {
                 hasSub = sec.hasSubBoxes();
@@ -103,6 +104,7 @@ final class LodColumnCodec {
                 curveQuads = sec.getCurveModelQuads();
                 skyMode = sec.getSkyLightMode();
                 skyPacked = (skyMode == -2) ? sec.copyPackedSkyLights() : null;
+                blockLightPacked = sec.copyPackedBlockLights();
                 Arrays.fill(secUvs, 0L);
                 if (hasSub) Arrays.fill(secSubBoxes, 0);
                 if (hasBid) Arrays.fill(secBlockIds, 0);
@@ -162,11 +164,13 @@ final class LodColumnCodec {
 
             boolean hasUniformSky = skyMode >= 0 && skyMode <= 15;
             boolean hasSkyArray = skyMode == -2 && skyPacked != null && skyPacked.length == LodSection.SKY_LIGHT_PACKED_BYTES;
+            boolean hasBlockLightArray = blockLightPacked != null && blockLightPacked.length == LodSection.BLOCK_LIGHT_PACKED_BYTES;
             int secFlags = (hasSub ? 1 : 0)
                     | (hasBid ? 2 : 0)
                     | ((curveQuads != null && curveQuads.length > 0) ? 4 : 0)
                     | (hasUniformSky ? 8 : 0)
-                    | (hasSkyArray ? 16 : 0);
+                    | (hasSkyArray ? 16 : 0)
+                    | (hasBlockLightArray ? 32 : 0);
             out.writeShort(sec.sy);
             out.writeByte(secFlags);
             out.writeShort(palSize);
@@ -224,6 +228,9 @@ final class LodColumnCodec {
             } else if (hasSkyArray) {
                 out.write(skyPacked);
             }
+            if (hasBlockLightArray) {
+                out.write(blockLightPacked);
+            }
         }
         out.flush();
         return baos.toByteArray();
@@ -263,6 +270,7 @@ final class LodColumnCodec {
             boolean hasCurve = (secFlags & 4) != 0;
             boolean hasUniformSky = (secFlags & 8) != 0;
             boolean hasSkyArray = (secFlags & 16) != 0;
+            boolean hasBlockLightArray = (secFlags & 32) != 0;
 
             int palSize = in.readUnsignedShort();
             if (palSize <= 0 || palSize > LodSection.VOLUME) {
@@ -350,6 +358,13 @@ final class LodColumnCodec {
                 }
                 skyMode = -2;
             }
+            byte[] blockLightPacked = null;
+            if (hasBlockLightArray) {
+                blockLightPacked = in.readNBytes(LodSection.BLOCK_LIGHT_PACKED_BYTES);
+                if (blockLightPacked.length != LodSection.BLOCK_LIGHT_PACKED_BYTES) {
+                    return null;
+                }
+            }
 
             LodSection sec = new LodSection(pool, lodLevel, sx, sy, sz);
             sec.fillFromArray(
@@ -359,6 +374,9 @@ final class LodColumnCodec {
             );
             if (skyMode != -1) {
                 sec.setPackedSkyLightState(skyMode, skyPacked);
+            }
+            if (blockLightPacked != null) {
+                sec.setPackedBlockLightState(blockLightPacked);
             }
             for (int z = 0; z < LodSection.SIZE; z++) {
                 for (int x = 0; x < LodSection.SIZE; x++) {
