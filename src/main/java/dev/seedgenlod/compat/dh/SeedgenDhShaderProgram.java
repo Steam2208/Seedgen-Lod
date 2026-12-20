@@ -336,6 +336,86 @@ public final class SeedgenDhShaderProgram {
     private static final Pattern PHOTON_DH_OVERDRAW_FADE_PATTERN = Pattern.compile(
             "smoothstep\\s*\\(\\s*dh_fade_start_distance\\s*,\\s*dh_fade_end_distance\\s*,\\s*view_distance\\s*\\)"
     );
+    private static final Pattern MAIN_PATTERN = Pattern.compile("(?m)^\\s*void\\s+main\\s*\\(");
+    private static final Pattern COMPLEMENTARY_DO_LIGHTING_CALL_PATTERN = Pattern.compile(
+            "(?m)^([ \\t]*)DoLighting\\s*\\(\\s*color\\s*,\\s*shadowMult\\s*,"
+    );
+    private static final String DH_TERRAIN_CLIPMAP_HELPER = """
+            uniform int u_SeedgenShadowEnabled;
+            uniform sampler2D u_SeedgenShadowNear;
+            uniform sampler2D u_SeedgenShadowFar;
+            uniform vec3 u_SeedgenCamPos;
+            uniform vec2 u_SeedgenNearOrigin;
+            uniform vec2 u_SeedgenFarOrigin;
+            uniform float u_SeedgenNearSpan;
+            uniform float u_SeedgenFarSpan;
+            uniform float u_SeedgenCaveFactor;
+
+            float seedgen_sampleDhSunVisibility(vec3 worldPos) {
+                float caveGate = clamp(1.0 - u_SeedgenCaveFactor, 0.0, 1.0);
+                if (u_SeedgenShadowEnabled == 0) {
+                    return caveGate;
+                }
+                vec2 sh = vec2(1.0, -2048.0);
+                vec2 nearUv = (worldPos.xz - u_SeedgenNearOrigin) / max(1.0, u_SeedgenNearSpan);
+                if (nearUv.x >= 0.02 && nearUv.x <= 0.98 && nearUv.y >= 0.02 && nearUv.y <= 0.98) {
+                    vec2 sNear = textureLod(u_SeedgenShadowNear, nearUv, 0.0).rg;
+                    vec2 farUv = (worldPos.xz - u_SeedgenFarOrigin) / max(1.0, u_SeedgenFarSpan);
+                    if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
+                        float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
+                        float blend = smoothstep(0.02, 0.22, edge);
+                        vec2 sFar = textureLod(u_SeedgenShadowFar, farUv, 0.0).rg;
+                        sh = mix(sFar, sNear, blend);
+                    } else {
+                        sh = sNear;
+                    }
+                } else {
+                    vec2 farUv = (worldPos.xz - u_SeedgenFarOrigin) / max(1.0, u_SeedgenFarSpan);
+                    if (farUv.x >= 0.005 && farUv.x <= 0.995 && farUv.y >= 0.005 && farUv.y <= 0.995) {
+                        sh = textureLod(u_SeedgenShadowFar, farUv, 0.0).rg;
+                    }
+                }
+                if (sh.g <= -1500.0) {
+                    return caveGate;
+                }
+                float inShadowCone = 1.0 - smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y);
+                float sunOcc = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
+                return mix(1.0, sunOcc, inShadowCone) * caveGate;
+            }
+            """;
+
+    public static String patchDhTerrainShadows(String src, boolean isShadowPass, boolean isTranslucent, boolean isFragment) {
+        if (src == null || src.isEmpty() || isShadowPass || isTranslucent || !isFragment
+                || src.contains("seedgen_sampleDhSunVisibility")) {
+            return src;
+        }
+        Matcher mainMatcher = MAIN_PATTERN.matcher(src);
+        if (!mainMatcher.find()) {
+            return src;
+        }
+        int mainPos = mainMatcher.start();
+        Matcher callMatcher = COMPLEMENTARY_DO_LIGHTING_CALL_PATTERN.matcher(src);
+        callMatcher.region(mainPos, src.length());
+        if (!callMatcher.find()) {
+            return src;
+        }
+        String posExpr = src.indexOf("playerPosAlt", mainPos) >= 0 && src.indexOf("playerPosAlt", mainPos) < callMatcher.start()
+                ? "playerPosAlt"
+                : (src.contains("playerPos") ? "playerPos" : null);
+        if (posExpr == null) {
+            return src;
+        }
+        String indent = callMatcher.group(1);
+        String injectCall = indent + "shadowMult *= vec3(seedgen_sampleDhSunVisibility(" + posExpr + " + u_SeedgenCamPos));\n";
+        StringBuilder sb = new StringBuilder(src.length() + DH_TERRAIN_CLIPMAP_HELPER.length() + injectCall.length() + 16);
+        sb.append(src, 0, mainPos);
+        sb.append('\n').append(DH_TERRAIN_CLIPMAP_HELPER).append('\n');
+        sb.append(src, mainPos, callMatcher.start());
+        sb.append(injectCall);
+        sb.append(src, callMatcher.start(), src.length());
+        SeedgenLodMod.LOGGER.info("Patched Iris DH terrain fragment shader to apply clipmap sun shadows into shadowMult");
+        return sb.toString();
+    }
 
     public static String neutralizeDhOverdrawDiscard(String src, boolean isShadowPass, boolean isTranslucent, boolean isFragment) {
         if (src == null || src.isEmpty()) {
@@ -379,6 +459,7 @@ public final class SeedgenDhShaderProgram {
         try {
             String effectiveVert = neutralizeDhOverdrawDiscard(rawVert, isShadowPass, isTranslucent, false);
             String effectiveFrag = neutralizeDhOverdrawDiscard(rawFrag, isShadowPass, isTranslucent, true);
+            effectiveFrag = patchDhTerrainShadows(effectiveFrag, isShadowPass, isTranslucent, true);
             Object textureMap = pipeGetTextureMap.invoke(pipeline);
             @SuppressWarnings("unchecked")
             Map<Object, String> patched = (Map<Object, String>) patchDhTerrainMethod.invoke(

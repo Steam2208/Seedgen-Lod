@@ -46,6 +46,9 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern DH_SCREEN_SPACE_SHADOW_PATTERN = Pattern.compile(
             "\\bGetLODShadows\\s*\\("
     );
+    private static final Pattern COMPLEMENTARY_DH_LOD_SHADOW_MUL_PATTERN = Pattern.compile(
+            "color\\.rgb\\s*\\*=\\s*0\\.5f?\\s*\\+\\s*0\\.5f?\\s*\\*\\s*GetLODShadows\\s*\\([^;]+dhDepthTex[^;]+\\)\\s*;"
+    );
 
     private static final String VERT_INIT_CALL = "_vert_init();";
     private static final String SENTINEL = "seedgen_applySunShadow";
@@ -344,17 +347,24 @@ public final class IrisSodiumShadowPatcher {
         if (passName == null || fragSrc == null || fragSrc.isEmpty()) {
             return fragSrc;
         }
+        String result = fragSrc;
         if ((passName.startsWith("deferred") || passName.startsWith("composite"))
-                && fragSrc.contains("dhDepthTex")
-                && DH_SCREEN_SPACE_SHADOW_PATTERN.matcher(fragSrc).find()) {
+                && result.contains("dhDepthTex")
+                && DH_SCREEN_SPACE_SHADOW_PATTERN.matcher(result).find()) {
             if (!dhScreenSpaceShadowActive) {
                 dhScreenSpaceShadowActive = true;
                 SeedgenLodMod.LOGGER.info(
                         "Detected native screen-space DH shadows in '{}'; suppressing duplicate DH vertex skyLight darkening",
                         passName);
             }
+            Matcher lodMul = COMPLEMENTARY_DH_LOD_SHADOW_MUL_PATTERN.matcher(result);
+            if (lodMul.find()) {
+                result = lodMul.replaceAll("color.rgb *= 1.0;");
+                SeedgenLodMod.LOGGER.info(
+                        "Neutralized multiplicative DH GetLODShadows in '{}' (shadows routed to dh_terrain shadowMult)",
+                        passName);
+            }
         }
-        String result = fragSrc;
         if (!result.contains(FRAG_SENTINEL)) {
             result = patchCompositeShadowPasses(passName, result);
         }
