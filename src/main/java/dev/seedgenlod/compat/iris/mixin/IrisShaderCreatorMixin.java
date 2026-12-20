@@ -5,7 +5,9 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Patches Iris's non-Sodium {@code TERRAIN_CUTOUT}/{@code TERRAIN_SOLID} {@code ExtendedShader}
@@ -55,8 +57,20 @@ public final class IrisShaderCreatorMixin {
             require = 0
     )
     private static String seedgenlod$patchVanillaTerrainFragment(String fragmentSource) {
-        String passName = SEEDGEN_VANILLA_PASS.get();
+        return IrisSodiumShadowPatcher.patchVanillaTerrainFragmentShader(SEEDGEN_VANILLA_PASS.get(), fragmentSource);
+    }
+
+    @Inject(
+            method = "create",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/irisshaders/iris/pipeline/programs/ShaderCreator$IrisProgramResourceFactory;<init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                    shift = At.Shift.AFTER
+            ),
+            require = 0
+    )
+    private static void seedgenlod$clearVanillaPassName(CallbackInfoReturnable<?> cir) {
         SEEDGEN_VANILLA_PASS.remove();
-        return IrisSodiumShadowPatcher.patchVanillaTerrainFragmentShader(passName, fragmentSource);
     }
 }
+

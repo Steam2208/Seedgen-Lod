@@ -17,6 +17,7 @@ import java.util.regex.Pattern;
  */
 public final class IrisSodiumShadowPatcher {
     private static final Pattern MAIN_PATTERN = Pattern.compile("(?m)^\\s*void\\s+main\\s*\\(");
+    private static final Pattern MAIN_ANYWHERE_PATTERN = Pattern.compile("\\bvoid\\s+main\\s*\\(");
     private static final Pattern SHADOW_SAMPLER_NAME_PATTERN =
             Pattern.compile("\\bsampler2DShadow\\s+([A-Za-z_]\\w*)");
     private static final Pattern SHADOW_2D_ALIAS_PATTERN =
@@ -297,11 +298,16 @@ public final class IrisSodiumShadowPatcher {
                 || src.contains(SENTINEL) || src.contains("v_SeedgenSunVis")) {
             return src;
         }
-        if (!src.contains("iris_Position")) {
-            return src;
-        }
+        boolean hasIrisPos = src.contains("iris_Position");
         Matcher mainMatcher = MAIN_PATTERN.matcher(src);
-        if (!mainMatcher.find()) {
+        boolean hasMain = mainMatcher.find();
+        if (!hasMain) {
+            mainMatcher = MAIN_ANYWHERE_PATTERN.matcher(src);
+            hasMain = mainMatcher.find();
+        }
+        if (!hasIrisPos || !hasMain) {
+            SeedgenLodMod.LOGGER.warn("Skipped Iris vanilla '{}' vertex shader patch (hasIrisPos={}, hasMain={})",
+                    passName, hasIrisPos, hasMain);
             return src;
         }
         int bracePos = src.indexOf('{', mainMatcher.end());
@@ -311,7 +317,8 @@ public final class IrisSodiumShadowPatcher {
         String posExpr = src.contains("iris_ChunkOffset")
                 ? "(iris_Position + iris_ChunkOffset)"
                 : "iris_Position";
-        String caveBlockExpr = src.contains("iris_UV2")
+        boolean hasUv2 = src.contains("iris_UV2");
+        String caveBlockExpr = hasUv2
                 ? "1.0 - u_SeedgenCaveFactor * (1.0 - smoothstep(48.0, 192.0, float(iris_UV2.y)))"
                 : "clamp(1.0 - u_SeedgenCaveFactor, 0.0, 1.0)";
         String vanillaVertHelpers = CLIPMAP_SAMPLING_HELPERS + """
@@ -336,6 +343,8 @@ public final class IrisSodiumShadowPatcher {
         out.append(src, mainPos, bracePos + 1);
         out.append("\n    seedgen_applyVanillaSunShadow();");
         out.append(src, bracePos + 1, src.length());
+        SeedgenLodMod.LOGGER.info("Patched Iris vanilla '{}' vertex shader for mountain sun-shadow clipmap (pos={}, uv2={})",
+                passName, posExpr, hasUv2);
         return out.toString();
     }
 
@@ -400,7 +409,9 @@ public final class IrisSodiumShadowPatcher {
         if (mainAfterRewrite.find()) {
             rewritten = rewriteMinShadowDistanceFar(rewritten, mainAfterRewrite.start());
         }
+        String beforeSkyFallback = rewritten;
         rewritten = rewriteComplementarySkyLightFallback(rewritten, "seedgen_fragSunVis()");
+        boolean skyFallbackPatched = !rewritten.equals(beforeSkyFallback);
         int insertPos = findTopPreambleEnd(rewritten);
         if (insertPos < 0) {
             return fragSrc;
@@ -411,7 +422,8 @@ public final class IrisSodiumShadowPatcher {
         if (!"translucent".equals(passName)) {
             sodiumShadowFragActive = true;
         }
-        SeedgenLodMod.LOGGER.info("Patched Iris Sodium '{}' fragment shader shadowmap lookups", passName);
+        SeedgenLodMod.LOGGER.info("Patched Iris Sodium '{}' fragment shader shadowmap lookups (skyLightFallback={})",
+                passName, skyFallbackPatched);
         return injected;
     }
 
