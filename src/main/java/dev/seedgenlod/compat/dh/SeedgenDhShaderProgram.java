@@ -333,15 +333,24 @@ public final class SeedgenDhShaderProgram {
     private static final Pattern BLISS_DH_SHADOW_OVERDRAW_PATTERN = Pattern.compile(
             "overdrawCull\\s*=\\s*1\\.0\\s*-\\s*clamp\\s*\\(\\s*1\\.0\\s*-\\s*length\\s*\\([^)]+\\)\\s*/\\s*far\\s*,\\s*0\\.0\\s*,\\s*1\\.0\\s*\\)\\s*;"
     );
+    private static final Pattern PHOTON_DH_OVERDRAW_FADE_PATTERN = Pattern.compile(
+            "smoothstep\\s*\\(\\s*dh_fade_start_distance\\s*,\\s*dh_fade_end_distance\\s*,\\s*view_distance\\s*\\)"
+    );
 
     public static String neutralizeDhOverdrawDiscard(String src, boolean isShadowPass, boolean isTranslucent, boolean isFragment) {
         if (src == null || src.isEmpty()) {
             return src;
         }
         if (!isShadowPass && !isTranslucent && isFragment) {
-            Matcher m = BLISS_DH_OVERDRAW_DISCARD_PATTERN.matcher(src);
-            if (m.find()) {
-                return m.replaceAll("false");
+            Matcher bliss = BLISS_DH_OVERDRAW_DISCARD_PATTERN.matcher(src);
+            if (bliss.find()) {
+                return bliss.replaceAll("false");
+            }
+            if (src.contains("DH_OVERDRAW_DISTANCE")) {
+                Matcher photon = PHOTON_DH_OVERDRAW_FADE_PATTERN.matcher(src);
+                if (photon.find()) {
+                    return photon.replaceAll("1.0");
+                }
             }
         } else if (isShadowPass && !isFragment) {
             Matcher m = BLISS_DH_SHADOW_OVERDRAW_PATTERN.matcher(src);

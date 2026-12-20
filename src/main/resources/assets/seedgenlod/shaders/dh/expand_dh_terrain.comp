@@ -93,6 +93,16 @@ bool isVanillaChunkCovered(int cx, int cz) {
     return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
 }
 
+bool isVanillaChunkLoaded(int cx, int cz) {
+    int dx = cx - u_VanillaMaskOrigin.x;
+    int dz = cz - u_VanillaMaskOrigin.y;
+    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
+        return false;
+    }
+    uint bitIdx = uint((dz << 6) | dx);
+    return (u_VanillaLoadedMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
+}
+
 bool isCoarseQuadCoveredByVanilla(ivec3 secOriginI, int scaleXZ, uint face, int iqx, int iqz, int iw, int ih, bool requireAll) {
     if (u_VanillaMaskEnabled == 0 || scaleXZ <= 1) {
         return false;
@@ -107,7 +117,7 @@ bool isCoarseQuadCoveredByVanilla(ivec3 secOriginI, int scaleXZ, uint face, int 
     int cMaxZ = (minWz + spanZ - 1) >> 4;
     for (int cz = cMinZ; cz <= cMaxZ; cz++) {
         for (int cx = cMinX; cx <= cMaxX; cx++) {
-            bool covered = isVanillaChunkCovered(cx, cz);
+            bool covered = isVanillaChunkCovered(cx, cz) || (!requireAll && isVanillaChunkLoaded(cx, cz));
             if (requireAll && !covered) {
                 return false;
             }
@@ -365,17 +375,23 @@ void main() {
             continue;
         }
         uint shape = (word0 >> 26u) & 0x3u;
-        if (isLod0 && u_VanillaMaskEnabled != 0 && (face >= 6u || shape != 0u)
-                && isVanillaChunkCovered(sec.originAndScale.x >> 4, sec.originAndScale.z >> 4)) {
-            continue;
+        if (isLod0 && u_VanillaMaskEnabled != 0) {
+            int lod0Cx = sec.originAndScale.x >> 4;
+            int lod0Cz = sec.originAndScale.z >> 4;
+            if (u_ShadowPass != 0 && (isVanillaChunkCovered(lod0Cx, lod0Cz) || isVanillaChunkLoaded(lod0Cx, lod0Cz))) {
+                continue;
+            }
+            if ((face >= 6u || shape != 0u) && isVanillaChunkCovered(lod0Cx, lod0Cz)) {
+                continue;
+            }
         }
         uint normIdx = dhNormalIndex(face);
 
         if (u_ShadowPass != 0) {
             bool usePos = (face == 0u || face == 2u || face == 5u);
-            uint outQuad = allocOutputQuad(false);
-            if (outQuad == 0xFFFFFFFFu) continue;
             if (shape == 3u) {
+                uint outQuad = allocOutputQuad(false);
+                if (outQuad == 0xFFFFFFFFu) continue;
                 uint sb = subBoxes[quadIdx];
                 float bx0 = float(sb & 0xFu) / 16.0;
                 float bx1 = float(((sb >> 4u) & 0xFu) + 1u) / 16.0;
@@ -402,15 +418,33 @@ void main() {
                     writeDhVertex(false, outQuad * 4u + uint(vtx), worldPos, 0x0Fu, 0xFFFFFFFFu, 2u, normIdx);
                 }
             } else {
-                for (int vtx = 0; vtx < 4; vtx++) {
-                    int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
-                    float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
-                    float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
-                    vec3 localPos = standardCornerLocalPos(
-                            face, qx, qy, qz, cu * w, cv * h, h, 1.0,
-                            false, secOrigin, scaleY, u_SeaLevel, 0u);
-                    vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
-                    writeDhVertex(false, outQuad * 4u + uint(vtx), worldPos, 0x0Fu, 0xFFFFFFFFu, 2u, normIdx);
+                // Subdivide greedy quads on integer voxel boundaries under non-linear shadow distortion
+                // so per-vertex shadow_clip_pos warp never bows triangle depth below flat/sloped ground.
+                int gridStepU = isLod0 ? 2 : max(1, (iw + 7) / 8);
+                int gridStepV = isLod0 ? 2 : max(1, (ih + 7) / 8);
+                int subW = (iw + gridStepU - 1) / gridStepU;
+                int subH = (ih + gridStepV - 1) / gridStepV;
+                uint batchBase = allocOutputQuads(false, uint(subW * subH));
+                if (batchBase == 0xFFFFFFFFu) continue;
+                uint localQ = 0u;
+                for (int ty = 0; ty < subH; ty++) {
+                    int v0 = ty * gridStepV;
+                    int v1 = min(ih, v0 + gridStepV);
+                    for (int tx = 0; tx < subW; tx++) {
+                        int u0 = tx * gridStepU;
+                        int u1 = min(iw, u0 + gridStepU);
+                        uint outQuad = batchBase + localQ++;
+                        for (int vtx = 0; vtx < 4; vtx++) {
+                            int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
+                            float fu = (c == 2 || c == 3) ? float(u1) : float(u0);
+                            float fv = (c == 1 || c == 2) ? float(v1) : float(v0);
+                            vec3 localPos = standardCornerLocalPos(
+                                    face, qx, qy, qz, fu, fv, h, 1.0,
+                                    false, secOrigin, scaleY, u_SeaLevel, 0u);
+                            vec3 worldPos = secOrigin + vec3(localPos.x * scaleXZ, localPos.y * scaleY, localPos.z * scaleXZ);
+                            writeDhVertex(false, outQuad * 4u + uint(vtx), worldPos, 0x0Fu, 0xFFFFFFFFu, 2u, normIdx);
+                        }
+                    }
                 }
             }
             continue;

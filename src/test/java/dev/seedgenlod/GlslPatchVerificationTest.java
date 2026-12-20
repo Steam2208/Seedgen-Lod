@@ -709,6 +709,34 @@ final class GlslPatchVerificationTest {
                 "composite2", blissUnderwaterComposite2);
         assertEquals(true, patchedBlissUnderwater.contains(
                 "if (u_SeedgenShadowEnabled != 0 && isEyeInWater == 0) { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, seedgen_sampleCompositeSunVisibility())); }"));
+
+        // Verify Photon dh_terrain.fsh overdraw fade discard is neutralized without touching dh_water
+        String photonDhTerrain = """
+                #version 400 compatibility
+                #define DH_OVERDRAW_DISTANCE 16.0
+                #define DH_OVERDRAW_FADE_LENGTH 16.0
+                void main() {
+                    float dh_fade_start_distance = max(0.0, far - DH_OVERDRAW_DISTANCE - DH_OVERDRAW_FADE_LENGTH);
+                    float dh_fade_end_distance = max(0.0, far - DH_OVERDRAW_DISTANCE);
+                    float view_distance = length(scene_pos);
+                    float dither = 0.5;
+                    float fade = smoothstep(
+                        dh_fade_start_distance,
+                        dh_fade_end_distance,
+                        view_distance
+                    );
+                    if (dither > fade) {
+                        discard;
+                        return;
+                    }
+                }
+                """;
+        String patchedPhotonDh = dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.neutralizeDhOverdrawDiscard(
+                photonDhTerrain, false, false, true);
+        assertEquals(true, patchedPhotonDh.contains("float fade = 1.0;"));
+        assertFalse(patchedPhotonDh.contains("smoothstep("));
+        assertEquals(photonDhTerrain, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.neutralizeDhOverdrawDiscard(
+                photonDhTerrain, false, true, true));
     }
 
 }

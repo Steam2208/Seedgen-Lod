@@ -276,11 +276,20 @@ final class ShaderResourcesVerificationTest {
         assertEquals(0.5f, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.getClipNearDistance(), 1e-6f,
                 "DH clip distance must drop to 0.5m when vanillaCutoff == 0");
 
-        try (var dhIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp")) {
+        try (var dhIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
+             var dhModelIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_model.comp")) {
             assertNotNull(dhIn, "expand_dh_terrain.comp resource must exist");
+            assertNotNull(dhModelIn, "expand_dh_model.comp resource must exist");
             String dh = new String(dhIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dhModel = new String(dhModelIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(true, dh.contains("u_ShadowPass == 0"),
                     "Shadow pass must reject coarse quads overlapping any covered vanilla chunk");
+            assertEquals(true, dh.contains("isVanillaChunkLoaded") && dh.contains("u_ShadowPass != 0"),
+                    "Shadow pass must reject LOD0 and coarse overlap on built/loaded vanilla chunks without touching camera pass");
+            assertEquals(true, dh.contains("int gridStepU = isLod0 ? 2"),
+                    "Shadow pass must subdivide greedy quads on integer boundaries to avoid shadow distortion self-shadowing");
+            assertEquals(true, dhModel.contains("isVanillaChunkCoveredOrLoaded") && dhModel.contains("u_ShadowPass != 0"),
+                    "Shadow pass must skip LOD0 model quads inside loaded vanilla chunks");
         }
 
         try (var cullIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp")) {

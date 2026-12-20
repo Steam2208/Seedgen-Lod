@@ -56,6 +56,11 @@ layout(std430, binding = 5) buffer IrisDrawBuffer {
 
 uniform ivec3 u_DhRenderOrigin;
 uniform uint u_MaxOpaqueQuads;
+uniform int u_ShadowPass;
+uniform int u_VanillaMaskEnabled;
+uniform ivec2 u_VanillaMaskOrigin;
+uniform uint u_VanillaChunkMask[128];
+uniform uint u_VanillaLoadedMask[128];
 uniform int u_SunShadowEnabled;
 uniform sampler2D u_SunShadowNear;
 uniform sampler2D u_SunShadowFar;
@@ -63,6 +68,17 @@ uniform vec2 u_ShadowNearOrigin;
 uniform vec2 u_ShadowFarOrigin;
 uniform float u_ShadowNearSpan;
 uniform float u_ShadowFarSpan;
+
+bool isVanillaChunkCoveredOrLoaded(int cx, int cz) {
+    int dx = cx - u_VanillaMaskOrigin.x;
+    int dz = cz - u_VanillaMaskOrigin.y;
+    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
+        return false;
+    }
+    uint bitIdx = uint((dz << 6) | dx);
+    uint word = u_VanillaChunkMask[bitIdx >> 5u] | u_VanillaLoadedMask[bitIdx >> 5u];
+    return (word & (1u << (bitIdx & 31u))) != 0u;
+}
 
 float sampleSunVisibility(vec3 worldPos) {
     if (u_SunShadowEnabled == 0) {
@@ -121,6 +137,11 @@ void main() {
     }
 
     DrawArraysIndirectCommand cmd = modelCommands[cmdIdx];
+    SectionMeta cmdSec = sections[cmd.baseInstance];
+    if (u_ShadowPass != 0 && u_VanillaMaskEnabled != 0 && (cmdSec.originAndScale.w & 0xFF) == 1
+            && isVanillaChunkCoveredOrLoaded(cmdSec.originAndScale.x >> 4, cmdSec.originAndScale.z >> 4)) {
+        return;
+    }
     uint quadCount = cmd.count / 6u;
     uint firstQuad = cmd.first / 6u;
 
