@@ -385,6 +385,8 @@ final class LodColumnIngestor {
             return;
         }
         int minPopulatedSy = Integer.MAX_VALUE;
+        int minTouchedSy = Integer.MAX_VALUE;
+        int maxTouchedSy = Integer.MIN_VALUE;
         for (AutonomousWorldGenEngine.GeneratedSectionData secData : col.sections()) {
             long key = LodWorldPyramid.packKey(level, col.sx(), secData.sy(), col.sz());
             LodSection sec = pyramid.getOrCreateInternalSection(key, level, col.sx(), secData.sy(), col.sz());
@@ -404,27 +406,36 @@ final class LodColumnIngestor {
                     }
                 }
             }
+            int sy = secData.sy();
+            if (sy < minTouchedSy) minTouchedSy = sy;
+            if (sy > maxTouchedSy) maxTouchedSy = sy;
             if (changed && !col.surfaceOnlyPass()) {
-                pyramid.markSectionMeshDirty(key);
-                pyramid.markNeighborMeshesDirty(level, col.sx(), secData.sy(), col.sz());
+                if (!sec.isEmpty()) {
+                    pyramid.markSectionMeshDirty(key);
+                }
+                pyramid.markNeighborMeshesDirty(level, col.sx(), sy, col.sz());
                 pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(level, col.sx(), 0, col.sz()));
             } else if (changed) {
-                pyramid.markSectionMeshDirty(key);
-                pyramid.markNeighborMeshesDirty(level, col.sx(), secData.sy(), col.sz());
+                if (!sec.isEmpty()) {
+                    pyramid.markSectionMeshDirty(key);
+                }
+                pyramid.markNeighborMeshesDirty(level, col.sx(), sy, col.sz());
             }
             if (level == 0) {
-                int sy = secData.sy();
                 if (!sec.isEmpty() && sy < minPopulatedSy) {
                     minPopulatedSy = sy;
                 }
-                if (!col.surfaceOnlyPass()) {
+                if (!col.surfaceOnlyPass() && (!sec.isEmpty() || sec.hasBlockLights())) {
                     propagator.propagateUpward(0, col.sx(), sy, col.sz(), sec);
                 }
-            } else if (!sec.isEmpty()) {
-                propagator.propagateCoarseUpward(level, col.sx(), secData.sy(), col.sz(), sec);
+            } else if (!sec.isEmpty() || sec.hasBlockLights()) {
+                propagator.propagateCoarseUpward(level, col.sx(), sy, col.sz(), sec);
             }
         }
         if (level == 0) {
+            if (minTouchedSy <= maxTouchedSy) {
+                pyramid.propagateBlockLightForColumn(0, col.sx(), col.sz(), minTouchedSy, maxTouchedSy, !col.surfaceOnlyPass());
+            }
             if (!col.surfaceOnlyPass() && minPopulatedSy != Integer.MAX_VALUE) {
                 propagator.clearStaleParentSkyQuadrants(col.sx(), col.sz(), minPopulatedSy);
             }
@@ -517,6 +528,7 @@ final class LodColumnIngestor {
             LodSection lod0 = pyramid.getOrCreateInternalSection(key0, 0, chunkX, sy, chunkZ);
             long[] caveCoverMask = pyramid.computeCaveCoveredColumnMask(0, chunkX, sy, chunkZ);
             boolean changed = false;
+            boolean anyEmissive = false;
             synchronized (lod0) {
                 for (RegionWorldGenLevel.OverhangBlock block : entry.getValue()) {
                     long atlasUv = BlockVisualResolver.resolveAtlasUv(block.state());
@@ -532,6 +544,9 @@ final class LodColumnIngestor {
                             && ((caveCoverMask[col >>> 6] & (1L << (col & 63))) != 0L)
                             && LodSection.isTerrainOrWoodOpaqueTag((color >>> 24) & 0xFF)) {
                         color = (LodSection.TAG_CAVE_OPAQUE << 24) | (color & 0x00FFFFFF);
+                    }
+                    if (LodSection.isEmissiveTag((color >>> 24) & 0xFF) || block.state().getLightEmission() > 0) {
+                        anyEmissive = true;
                     }
                     int subBox = BlockVisualResolver.resolveSubBox(block.state());
                     int bId = BlockPalette.usesCustomModel(block.state()) ? pal.toInternalId(block.state()) : 0;
@@ -550,8 +565,12 @@ final class LodColumnIngestor {
                 }
                 pyramid.markSectionMeshDirty(key0);
                 pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
-                if (!Config.FAST_SURFACE_MODE.get()) {
+                boolean propagateUp = !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get();
+                if (propagateUp) {
                     propagator.propagateUpward(0, chunkX, sy, chunkZ, lod0);
+                }
+                if (anyEmissive) {
+                    pyramid.propagateBlockLightForSection(0, chunkX, sy, chunkZ, propagateUp);
                 }
             }
         }
@@ -566,7 +585,7 @@ final class LodColumnIngestor {
             boolean fromRealClientChunk
     ) {
         LodSection existing = pyramid.getInternalSection(key0);
-        if (existing == null || existing.isEmpty()) {
+        if (existing == null || (existing.isEmpty() && !existing.hasBlockLights())) {
             return false;
         }
         synchronized (existing) {
@@ -577,6 +596,46 @@ final class LodColumnIngestor {
             }
         }
         markChangedAndPropagate(key0, chunkX, sy, chunkZ, lod0ColKey, fromRealClientChunk, existing);
+        return true;
+    }
+
+    private boolean applyAirBlockLightOnIngest(
+            long key0,
+            int chunkX,
+            int sy,
+            int chunkZ,
+            long lod0ColKey,
+            boolean fromRealClientChunk,
+            byte[] blockLights
+    ) {
+        LodSection existing = pyramid.getInternalSection(key0);
+        if (existing != null && existing.isEmpty() && existing.matchesBlockLights(blockLights)) {
+            return false;
+        }
+        boolean hadGeometry = existing != null && !existing.isEmpty();
+        LodSection lod0 = existing != null ? existing
+                : pyramid.getOrCreateInternalSection(key0, 0, chunkX, sy, chunkZ);
+        synchronized (lod0) {
+            if (!lod0.isEmpty()) {
+                lod0.clearVoxels();
+            }
+            lod0.setBlockLightGrid(blockLights);
+            lod0.setSkyLightGrid(null);
+            if (fromRealClientChunk) {
+                lod0.setOriginFlags(LodSection.ORIGIN_AUTHORED);
+                lod0.incrementRevision();
+            } else {
+                lod0.setOriginFlags(LodSection.ORIGIN_SEEDGEN);
+            }
+        }
+        if (hadGeometry) {
+            pyramid.markSectionMeshDirty(key0);
+        }
+        pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
+        pyramid.markDirtyDiskColumn(lod0ColKey);
+        if (fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get()) {
+            propagator.propagateUpward(0, chunkX, sy, chunkZ, lod0);
+        }
         return true;
     }
 
@@ -785,6 +844,8 @@ final class LodColumnIngestor {
         Arrays.fill(passedCaveRoof, false);
         long lod0ColKey = LodWorldPyramid.packKey(0, pos.x, 0, pos.z);
         BlockPalette palette = WorldBakeManager.getOrBakePalette();
+        int minTouchedSy = Integer.MAX_VALUE;
+        int maxTouchedSy = Integer.MIN_VALUE;
 
         for (int i = chunkSections.length - 1; i >= 0; i--) {
             LevelChunkSection chunkSection = chunkSections[i];
@@ -800,7 +861,29 @@ final class LodColumnIngestor {
                         passedCaveRoof[col] = true;
                     }
                 }
-                if (clearSectionOnIngest(key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk)) {
+                DataLayer airBlockLight = (blockLightSections != null && i < blockLightSections.length)
+                        ? blockLightSections[i] : null;
+                boolean anyAirBl = false;
+                if (airBlockLight != null) {
+                    for (int y = 0; y < 16; y++) {
+                        int yOff = y << 8;
+                        for (int z = 0; z < 16; z++) {
+                            int zOff = yOff | (z << 4);
+                            for (int x = 0; x < 16; x++) {
+                                int bl = airBlockLight.get(x, y, z);
+                                blockLightBuffer[zOff | x] = (byte) bl;
+                                if (bl > 0) anyAirBl = true;
+                            }
+                        }
+                    }
+                }
+                if (anyAirBl) {
+                    if (sy < minTouchedSy) minTouchedSy = sy;
+                    if (sy > maxTouchedSy) maxTouchedSy = sy;
+                    if (applyAirBlockLightOnIngest(key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk, blockLightBuffer)) {
+                        anySectionChanged = true;
+                    }
+                } else if (clearSectionOnIngest(key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk)) {
                     anySectionChanged = true;
                 }
                 continue;
@@ -940,13 +1023,21 @@ final class LodColumnIngestor {
             }
 
             if (!anyVisible) {
-                if (clearSectionOnIngest(key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk)) {
+                if (anyBlockLight) {
+                    if (sy < minTouchedSy) minTouchedSy = sy;
+                    if (sy > maxTouchedSy) maxTouchedSy = sy;
+                    if (applyAirBlockLightOnIngest(key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk, blockLightBuffer)) {
+                        anySectionChanged = true;
+                    }
+                } else if (clearSectionOnIngest(key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk)) {
                     anySectionChanged = true;
                 }
                 continue;
             }
 
             anyVisibleInChunk = true;
+            if (sy < minTouchedSy) minTouchedSy = sy;
+            if (sy > maxTouchedSy) maxTouchedSy = sy;
             if (applyPopulatedSectionOnIngest(
                     key0, pos.x, sy, pos.z, lod0ColKey, fromRealClientChunk,
                     buffer, uvBuffer, subBoxBuffer, anyModel ? blockIdBuffer : null,
@@ -957,6 +1048,10 @@ final class LodColumnIngestor {
         }
         if (anyVisibleInChunk && skyLightSections == null) {
             recomputeSectionColumnSkyLight(pos.x, pos.z);
+        }
+        if (minTouchedSy <= maxTouchedSy) {
+            boolean propagateUp = fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get();
+            pyramid.propagateBlockLightForColumn(0, pos.x, pos.z, minTouchedSy, maxTouchedSy, propagateUp);
         }
         if (anySectionChanged && (fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get())) {
             int minPopulatedSy = Integer.MAX_VALUE;

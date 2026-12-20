@@ -548,6 +548,19 @@ final class DetailLodChunkGenerator {
                 if (secY > maxVisibleSecY) maxVisibleSecY = secY;
                 resultSections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
                         secY, colors, uvs, subBoxes, blockIds, secLights, null));
+            } else if (secLights != null) {
+                resultSections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
+                        secY, colors, uvs, null, null, secLights, null));
+            }
+        }
+        if (lightSections != null) {
+            for (Int2ObjectOpenHashMap.Entry<byte[]> entry : lightSections.int2ObjectEntrySet()) {
+                int secY = entry.getIntKey();
+                if (!blockSections.containsKey(secY)) {
+                    resultSections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
+                            secY, new int[LodSection.VOLUME], new long[LodSection.VOLUME],
+                            null, null, entry.getValue(), null));
+                }
             }
         }
         if (!resultSections.isEmpty()) {
@@ -854,6 +867,8 @@ final class DetailLodChunkGenerator {
         int[] dxs = {1, -1, 0, 0, 0, 0};
         int[] dys = {0, 0, 1, -1, 0, 0};
         int[] dzs = {0, 0, 0, 0, 1, -1};
+        int minLightSecY = AutonomousWorldGenEngine.SECTION_SY_MIN - 1;
+        int maxLightSecY = (engine.terrain.getMaxY() >> 4) + 1;
         int head = 0;
         while (head < queue.size()) {
             int packed = queue.getInt(head++);
@@ -883,12 +898,12 @@ final class DetailLodChunkGenerator {
                     nSecY = secY + 1;
                     ny = 0;
                 }
-                int[] nIds = blockSections.get(nSecY);
-                if (nIds == null) {
+                if (nSecY < minLightSecY || nSecY > maxLightSecY) {
                     continue;
                 }
+                int[] nIds = blockSections.get(nSecY);
                 int nIdx = LodSection.index(nx, ny, nz);
-                int nId = nIds[nIdx];
+                int nId = nIds != null ? nIds[nIdx] : BlockPalette.AIR_ID;
                 boolean blocksLight = (nId != BlockPalette.AIR_ID) && isOccludingBlock(nId);
                 byte[] nSecL = lights.get(nSecY);
                 if (nSecL == null) {
