@@ -1,6 +1,7 @@
 package dev.seedgenlod.worldgen.scheduling;
 
 import dev.seedgenlod.Config;
+import dev.seedgenlod.lod.LodDetailPreset;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.world.level.ChunkPos;
@@ -29,6 +30,18 @@ public final class SpiralChunkQueue {
         return RING_MAX_CHUNKS[ring];
     }
 
+    public static int getRingMaxChunks(int ring, float detailScale) {
+        if (ring < 0 || ring >= RINGS) {
+            return Integer.MAX_VALUE;
+        }
+        int base = RING_MAX_CHUNKS[ring];
+        if (base == Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        int minChunks = 8 << Math.min(ring, 4);
+        return LodDetailPreset.scaleRadiusChunks(base, detailScale, minChunks);
+    }
+
     private static final float VIEW_CONE_SAFETY_CHUNKS = 6.0f; // Always keep 96m 360-deg ring hot for quick 180 turns
     private static final float VIEW_CONE_MIN_COS = 0.10f;        // ~84-deg half-cone ahead (~168-deg active front)
 
@@ -45,6 +58,7 @@ public final class SpiralChunkQueue {
     private int centerChunkX;
     private int centerChunkZ;
     private int radiusChunks;
+    private float detailScale = 1.0f;
     private int minAltitudeLod = 0;
     private boolean spyglassPriorityMode = false;
     private boolean viewConeEnabled = true;
@@ -112,7 +126,7 @@ public final class SpiralChunkQueue {
                 if (drift >= recenterThreshold) {
                     initRing(r, newCenterX, newCenterZ);
                     if (r == 4) {
-                        enqueueRingPerimeterInto(coarsePending, 4, 0, Math.min(clampedRadius, RING_MAX_CHUNKS[4]));
+                        enqueueRingPerimeterInto(coarsePending, 4, 0, Math.min(clampedRadius, getRingMaxChunks(4, detailScale)));
                     }
                 }
             }
@@ -121,13 +135,40 @@ public final class SpiralChunkQueue {
             // Refine approaching rings around player in coarsest-to-finest push order (LOD0 ends up at queue head)
             if (nSizedMode) {
                 for (int r = 3; r >= Math.max(1, minAltitudeLod); r--) {
-                    enqueueNearRingPerimeter(r, 0, Math.min(clampedRadius, RING_MAX_CHUNKS[r]));
+                    enqueueNearRingPerimeter(r, 0, Math.min(clampedRadius, getRingMaxChunks(r, detailScale)));
                 }
             }
             if (minAltitudeLod == 0) {
-                enqueueNearRingPerimeter(0, 0, Math.min(clampedRadius, RING_MAX_CHUNKS[0]));
+                enqueueNearRingPerimeter(0, 0, Math.min(clampedRadius, getRingMaxChunks(0, detailScale)));
             }
         }
+    }
+
+    public synchronized void setDetailScale(float newDetailScale) {
+        float clamped = Math.max(0.1f, newDetailScale);
+        if (Math.abs(clamped - this.detailScale) < 1e-3f) {
+            return;
+        }
+        float prev = this.detailScale;
+        this.detailScale = clamped;
+        if (!initialized) {
+            return;
+        }
+        for (int r = 0; r < RINGS; r++) {
+            int scale = 1 << r;
+            int maxChunksForRing = Math.min(radiusChunks, getRingMaxChunks(r, clamped));
+            this.ringMaxSectionRadius[r] = (int) Math.max(1L, ((long) maxChunksForRing + scale - 1L) / scale + 1L);
+            if (clamped > prev) {
+                this.ringDone[r] = false;
+            }
+        }
+        if (clamped < prev) {
+            pruneOutOfRangeFinePending(radiusChunks);
+        }
+    }
+
+    public synchronized float getDetailScale() {
+        return detailScale;
     }
 
     /**
@@ -298,7 +339,7 @@ public final class SpiralChunkQueue {
             int chX = sx * scale + (scale >> 1);
             int chZ = sz * scale + (scale >> 1);
             int dist = Math.max(Math.abs(chX - centerChunkX), Math.abs(chZ - centerChunkZ));
-            int maxC = Math.min(clampedRadius, RING_MAX_CHUNKS[level]);
+            int maxC = Math.min(clampedRadius, getRingMaxChunks(level, detailScale));
             int tolerance = Math.max(8, scale);
             if (dist > maxC + tolerance) {
                 it.remove();
@@ -501,7 +542,7 @@ public final class SpiralChunkQueue {
         this.ringCenterSx[ring] = Math.floorDiv(originX, scale);
         this.ringCenterSz[ring] = Math.floorDiv(originZ, scale);
 
-        int maxChunksForRing = Math.min(radiusChunks, RING_MAX_CHUNKS[ring]);
+        int maxChunksForRing = Math.min(radiusChunks, getRingMaxChunks(ring, detailScale));
         this.ringMaxSectionRadius[ring] = (int) Math.max(1L, ((long) maxChunksForRing + scale - 1L) / scale + 1L);
 
         this.cursorX[ring] = 0;
@@ -557,7 +598,7 @@ public final class SpiralChunkQueue {
                         Math.abs(sectionCenterChunkZ - ringOriginChunkZ[ringToStep])
                 );
                 int minC = RING_MIN_CHUNKS[ringToStep];
-                int maxC = Math.min(radiusChunks, RING_MAX_CHUNKS[ringToStep]);
+                int maxC = Math.min(radiusChunks, getRingMaxChunks(ringToStep, detailScale));
                 if (chunkDist >= minC && chunkDist <= maxC) {
                     long taskKey = LodWorldPyramid.packKey(ringToStep, sx, 0, sz);
                     if (knownTasks.add(taskKey)) {
@@ -593,7 +634,7 @@ public final class SpiralChunkQueue {
                         Math.abs(sectionCenterChunkZ - ringOriginChunkZ[ringToStep])
                 );
                 int minC = RING_MIN_CHUNKS[ringToStep];
-                int maxC = Math.min(radiusChunks, RING_MAX_CHUNKS[ringToStep]);
+                int maxC = Math.min(radiusChunks, getRingMaxChunks(ringToStep, detailScale));
                 if (chunkDist >= minC && chunkDist <= maxC) {
                     long taskKey = LodWorldPyramid.packKey(ringToStep, sx, 0, sz);
                     if (knownTasks.add(taskKey)) {

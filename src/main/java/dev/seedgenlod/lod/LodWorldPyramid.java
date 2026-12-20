@@ -612,6 +612,16 @@ public final class LodWorldPyramid implements AutoCloseable {
             double dirX, double dirY, double dirZ,
             double minDistBlocks, double maxDistBlocks
     ) {
+        return raycastTarget(camX, camY, camZ, dirX, dirY, dirZ, minDistBlocks, maxDistBlocks, 1.0f);
+    }
+
+    @Nullable
+    public RaycastTarget raycastTarget(
+            double camX, double camY, double camZ,
+            double dirX, double dirY, double dirZ,
+            double minDistBlocks, double maxDistBlocks,
+            float detailScale
+    ) {
         double len = Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
         if (len < 1e-6) {
             return null;
@@ -620,6 +630,7 @@ public final class LodWorldPyramid implements AutoCloseable {
         double dx = dirX * invLen;
         double dy = dirY * invLen;
         double dz = dirZ * invLen;
+        double scale = Math.max(0.1, detailScale);
 
         double t = Math.max(0.0, minDistBlocks);
         while (t <= maxDistBlocks) {
@@ -632,13 +643,13 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
             double cheb = Math.max(Math.abs(wx - camX), Math.abs(wz - camZ));
             int level;
-            if (cheb < 256.0) level = 0;
-            else if (cheb < 640.0) level = 1;
-            else if (cheb < 1408.0) level = 2;
-            else if (cheb < 3072.0) level = 3;
-            else if (cheb < 6656.0) level = 4;
-            else if (cheb < 14336.0) level = 5;
-            else if (cheb < 30720.0) level = 6;
+            if (cheb < 256.0 * scale) level = 0;
+            else if (cheb < 640.0 * scale) level = 1;
+            else if (cheb < 1408.0 * scale) level = 2;
+            else if (cheb < 3072.0 * scale) level = 3;
+            else if (cheb < 6656.0 * scale) level = 4;
+            else if (cheb < 14336.0 * scale) level = 5;
+            else if (cheb < 30720.0 * scale) level = 6;
             else level = 7;
 
             int sXZ = scaleXZ(level);
@@ -908,6 +919,23 @@ public final class LodWorldPyramid implements AutoCloseable {
             int focusChunkX,
             int focusChunkZ,
             int focusKeepChunks) {
+        return evictDistantFineLods(
+                playerChunkX, playerChunkZ, lod0KeepChunks, requireCleanParent, isParentGpuReady,
+                altitudeAboveGround, altitudeThreshold, focusChunkX, focusChunkZ, focusKeepChunks, 1.0f);
+    }
+
+    public it.unimi.dsi.fastutil.longs.LongOpenHashSet evictDistantFineLods(
+            int playerChunkX,
+            int playerChunkZ,
+            int lod0KeepChunks,
+            boolean requireCleanParent,
+            @Nullable java.util.function.LongPredicate isParentGpuReady,
+            double altitudeAboveGround,
+            double altitudeThreshold,
+            int focusChunkX,
+            int focusChunkZ,
+            int focusKeepChunks,
+            float detailScale) {
         lifecycleLock.readLock().lock();
         try {
             if (closed) {
@@ -915,10 +943,31 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
             return evictDistantFineLodsLocked(
                     playerChunkX, playerChunkZ, lod0KeepChunks, requireCleanParent, isParentGpuReady,
-                    altitudeAboveGround, altitudeThreshold, focusChunkX, focusChunkZ, focusKeepChunks);
+                    altitudeAboveGround, altitudeThreshold, focusChunkX, focusChunkZ, focusKeepChunks, detailScale);
         } finally {
             lifecycleLock.readLock().unlock();
         }
+    }
+
+    public static int[] computeFineKeepRadii(
+            int lod0KeepChunks,
+            double altitudeAboveGround,
+            double altitudeThreshold,
+            float detailScale
+    ) {
+        float safeDetailScale = Math.max(0.1f, detailScale);
+        int baseKeep0 = LodDetailPreset.scaleRadiusChunks(36, safeDetailScale, 12);
+        int keep0 = Math.max(lod0KeepChunks, baseKeep0);
+        int keep1 = Math.max(keep0 + 16, LodDetailPreset.scaleRadiusChunks(60, safeDetailScale, 24));
+        int keep2 = Math.max(keep1 + 24, LodDetailPreset.scaleRadiusChunks(112, safeDetailScale, 48));
+        int keep3 = Math.max(keep2 + 32, LodDetailPreset.scaleRadiusChunks(192, safeDetailScale, 80));
+        if (altitudeAboveGround > altitudeThreshold) {
+            double excess = altitudeAboveGround - altitudeThreshold;
+            double shrink = 1.0 / (1.0 + excess / 140.0);
+            keep0 = Math.max(6, (int) Math.round(keep0 * shrink));
+            keep1 = Math.max(16, (int) Math.round(keep1 * Math.max(0.28, shrink)));
+        }
+        return new int[]{keep0, keep1, keep2, keep3};
     }
 
     private it.unimi.dsi.fastutil.longs.LongOpenHashSet evictDistantFineLodsLocked(
@@ -931,17 +980,11 @@ public final class LodWorldPyramid implements AutoCloseable {
             double altitudeThreshold,
             int focusChunkX,
             int focusChunkZ,
-            int focusKeepChunks) {
+            int focusKeepChunks,
+            float detailScale) {
         it.unimi.dsi.fastutil.longs.LongOpenHashSet evictedColumns = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-        int keep0 = Math.max(lod0KeepChunks, 36);
-        int keep1 = 60;
-        if (altitudeAboveGround > altitudeThreshold) {
-            double excess = altitudeAboveGround - altitudeThreshold;
-            double shrink = 1.0 / (1.0 + excess / 140.0);
-            keep0 = Math.max(6, (int) Math.round(keep0 * shrink));
-            keep1 = Math.max(16, (int) Math.round(keep1 * Math.max(0.28, shrink)));
-        }
-        int[] keepRadiusByLevel = {keep0, keep1, 112, 192};
+        int[] keepRadiusByLevel = computeFineKeepRadii(
+                lod0KeepChunks, altitudeAboveGround, altitudeThreshold, detailScale);
         Map<Long, List<LodSection>> candidateCols = new HashMap<>();
         it.unimi.dsi.fastutil.longs.LongOpenHashSet blockedCols = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
 
