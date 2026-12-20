@@ -229,8 +229,10 @@ public final class ExpandedQuadArena {
     private static int createSharedQuadIndexBuffer(int maxQuads) {
         int ebo = GL15C.glGenBuffers();
         long indexBytes = (long) maxQuads * 6L * 4L;
-        GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, ebo);
-        GL15C.glBufferData(GL15C.GL_ELEMENT_ARRAY_BUFFER, indexBytes, GL15C.GL_STATIC_DRAW);
+        // Upload via GL_COPY_WRITE_BUFFER instead of GL_ELEMENT_ARRAY_BUFFER so we never clobber
+        // the EBO binding of whatever VAO Minecraft/Iris/BufferUploader currently has bound.
+        GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, ebo);
+        GL15C.glBufferData(GL31C.GL_COPY_WRITE_BUFFER, indexBytes, GL15C.GL_STATIC_DRAW);
 
         final int chunkQuads = 65_536;
         IntBuffer batch = MemoryUtil.memAllocInt(chunkQuads * 6);
@@ -245,12 +247,12 @@ public final class ExpandedQuadArena {
                          .put(base + 2).put(base + 3).put(base);
                 }
                 batch.flip();
-                GL15C.glBufferSubData(GL15C.GL_ELEMENT_ARRAY_BUFFER, (long) offsetQuads * 6L * 4L, batch);
+                GL15C.glBufferSubData(GL31C.GL_COPY_WRITE_BUFFER, (long) offsetQuads * 6L * 4L, batch);
                 offsetQuads += count;
             }
         } finally {
             MemoryUtil.memFree(batch);
-            GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, 0);
+            GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0);
         }
         return ebo;
     }
