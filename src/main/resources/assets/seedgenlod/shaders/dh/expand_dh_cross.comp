@@ -250,28 +250,27 @@ void main() {
 
         float sunVis = (u_ShadowPass == 0 && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
         uint effSkyAtten = (sunVis < 0.995)
-                ? min(14u, skyAtten + uint(round((1.0 - sunVis) * 3.8)))
+                ? min(14u, skyAtten + uint(round((1.0 - sunVis) * 6.0)))
                 : skyAtten;
         uint packedLight = ((max(1u, effSkyAtten >= 14u ? 1u : (15u - effSkyAtten)) * 16u) << 16u)
                          | (blockLight * 16u);
 
-        float shade = isEmissive ? 0.98 : 0.95;
+        float shade = isEmissive ? 0.98 : 0.92;
+        if (!isEmissive && sunVis < 0.995) {
+            shade *= mix(0.65, 1.0, sunVis);
+        }
         if (!isEmissive && blockLight == 0u && skyAtten >= 10u) {
             shade *= mix(1.0, 0.90, smoothstep(9.0, 14.0, float(skyAtten)));
         }
-        float r = clamp((float((color >> 16u) & 0xFFu) / 255.0) * shade, 0.0, 1.0);
-        float g = clamp((float((color >> 8u)  & 0xFFu) / 255.0) * shade, 0.0, 1.0);
-        float b = clamp((float(color          & 0xFFu) / 255.0) * shade, 0.0, 1.0);
-        uint packedColor = uint(round(r * 255.0))
-                         | (uint(round(g * 255.0)) << 8u)
-                         | (uint(round(b * 255.0)) << 16u)
-                         | (255u << 24u);
+        float baseR = (float((color >> 16u) & 0xFFu) / 255.0) * shade;
+        float baseG = (float((color >> 8u)  & 0xFFu) / 255.0) * shade;
+        float baseB = (float(color          & 0xFFu) / 255.0) * shade;
 
+        // Omit foliage mc_Entity (e.g. Complementary 10005 / subsurfaceMode=1) so backlit LOD0
+        // grass does not blow out to pure white SSS or bypass directional shading on slopes.
         uint mcEntity = 0xFFFFFFFFu;
         if (isEmissive && u_EmissiveEntityId >= 0) {
             mcEntity = (uint(u_EmissiveEntityId) & 0xFFFFu) | 0xFFFF0000u;
-        } else if (u_FoliageEntityId >= 0) {
-            mcEntity = (uint(u_FoliageEntityId) & 0xFFFFu) | 0xFFFF0000u;
         }
 
         vec2 p0;
@@ -291,6 +290,11 @@ void main() {
             int c = NEG_MAP[vtx];
             float u = (c == 2 || c == 3) ? 1.0 : 0.0;
             float v = (c == 1 || c == 2) ? 1.0 : 0.0;
+            float baseAo = isEmissive ? 1.0 : mix(0.76, 1.0, v);
+            uint packedColor = uint(round(clamp(baseR * baseAo, 0.0, 1.0) * 255.0))
+                             | (uint(round(clamp(baseG * baseAo, 0.0, 1.0) * 255.0)) << 8u)
+                             | (uint(round(clamp(baseB * baseAo, 0.0, 1.0) * 255.0)) << 16u)
+                             | (255u << 24u);
             vec2 xz = mix(p0, p1, u);
             vec3 relPos = secOrigin + vec3(qx + xz.x, qy + v, qz + xz.y) - u_CameraPos;
             vec2 tileUV = clamp(vec2(u, 1.0 - v), vec2(0.015), vec2(0.985));

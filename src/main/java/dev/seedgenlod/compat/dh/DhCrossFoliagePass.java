@@ -77,6 +77,7 @@ final class DhCrossFoliagePass {
     private int depthFormat = 0;
     private int cachedIrisDepthTex = 0;
     private int zeroCrossStreak = 0;
+    private boolean loggedShadowOnce = false;
     private final Matrix4f shadowProjScratch = new Matrix4f();
     private final Matrix4f shadowModelViewScratch = new Matrix4f();
 
@@ -427,6 +428,11 @@ final class DhCrossFoliagePass {
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, DRAW_CMD_OFFSET);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             GL30C.glBindVertexArray(0);
+            if (!loggedShadowOnce) {
+                loggedShadowOnce = true;
+                SeedgenLodMod.LOGGER.info("Iris DH LOD0 cross-foliage shadow pass active (maxShadowDist={})",
+                        Math.round(maxShadowDist));
+            }
         } finally {
             RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
             GL33C.glBindSampler(0, prevSampler0);
