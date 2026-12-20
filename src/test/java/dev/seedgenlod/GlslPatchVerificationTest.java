@@ -715,7 +715,7 @@ final class GlslPatchVerificationTest {
         assertEquals(true, patchedBlissUnderwater.contains(
                 "float LM_shadowMapFallback = ((min(max(lightmap.y - 0.8f, 0.0f) * 25, 1.0f)) * seedgen_sampleCompositeSunVisibility());"));
 
-        // Verify Complementary deferred1 GetLODShadows suppresses duplicate DH vertex skyLight darkening without mutating GLSL
+        // Verify Complementary deferred1 GetLODShadows neutralizes multiplicative 0.5x ambient darkening and suppresses DH vertex skyLight shadows
         dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
         assertEquals(false, IrisCompat.shouldSuppressDhVertexSkyLightShadow());
         String complementaryDeferred1 = """
@@ -731,9 +731,35 @@ final class GlslPatchVerificationTest {
                     gl_FragData[0] = color;
                 }
                 """;
-        assertEquals(complementaryDeferred1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
-                "deferred1", complementaryDeferred1));
+        String patchedCompDeferred1 = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred1", complementaryDeferred1);
+        assertEquals(true, patchedCompDeferred1.contains("color.rgb *= 1.0;"));
+        assertFalse(patchedCompDeferred1.contains("0.5 + 0.5 * GetLODShadows"));
         assertEquals(true, IrisCompat.shouldSuppressDhVertexSkyLightShadow());
+
+        // Verify Complementary dh_terrain fragment shader routes clipmap sun shadows into shadowMult before DoLighting
+        String complementaryDhTerrain = """
+                #version 130
+                in vec3 playerPos;
+                void DoLighting(inout vec4 color, inout vec3 shadowMult, vec3 pp) {}
+                void main() {
+                    vec4 color = vec4(1.0);
+                    vec3 shadowMult = vec3(1.0);
+                    vec3 playerPosAlt = playerPos;
+                    DoLighting(color, shadowMult, playerPos);
+                    gl_FragData[0] = color;
+                }
+                """;
+        String patchedCompDhTerrain = dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.patchDhTerrainShadows(
+                complementaryDhTerrain, false, false, true);
+        assertEquals(true, patchedCompDhTerrain.contains("float seedgen_sampleDhSunVisibility(vec3 worldPos)"));
+        assertEquals(true, patchedCompDhTerrain.contains("shadowMult *= vec3(seedgen_sampleDhSunVisibility(playerPosAlt + u_SeedgenCamPos));"));
+        assertEquals(patchedCompDhTerrain, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.patchDhTerrainShadows(
+                patchedCompDhTerrain, false, false, true));
+        assertEquals(complementaryDhTerrain, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.patchDhTerrainShadows(
+                complementaryDhTerrain, false, true, true));
+        assertEquals(complementaryDhTerrain, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.patchDhTerrainShadows(
+                complementaryDhTerrain, true, false, true));
 
         // Verify Sildur-style composite (godrays only, no shadowtex and no GetLODShadows) keeps DH vertex skyLight shadows enabled
         dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
