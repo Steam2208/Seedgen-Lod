@@ -270,7 +270,7 @@ public final class LodGreedyMesher {
         boolean any = false;
         for (int face = 0; face < 6; face++) {
             LodSection adj = face < neighbors.length ? neighbors[face] : null;
-            if (adj == null || adj.isEmpty() || !adj.hasBlockLights()) {
+            if (adj == null || !adj.hasBlockLights()) {
                 planes[face] = null;
                 continue;
             }
