@@ -291,6 +291,14 @@ public final class LodWorldPyramid implements AutoCloseable {
         }
     }
 
+    int propagateBlockLightForColumn(int level, int sx, int sz, int minSy, int maxSy, boolean propagateUp) {
+        return LodBlockLightSolver.propagateAroundColumn(this, propagator, level, sx, sz, minSy, maxSy, propagateUp);
+    }
+
+    int propagateBlockLightForSection(int level, int sx, int sy, int sz, boolean propagateUp) {
+        return LodBlockLightSolver.propagateAroundSection(this, propagator, level, sx, sy, sz, propagateUp);
+    }
+
     public static int unpackLevel(long key) {
         return (int) ((key >>> 60) & 0xFL);
     }
@@ -757,8 +765,12 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
             List<LodSection> loaded = loadedCol.sections();
             List<LodSection> activeSections = new ArrayList<>(loaded.size());
+            int loadedMinSy = Integer.MAX_VALUE;
+            int loadedMaxSy = Integer.MIN_VALUE;
             for (LodSection sec : loaded) {
                 sec.clearDirtyDisk();
+                if (sec.sy < loadedMinSy) loadedMinSy = sec.sy;
+                if (sec.sy > loadedMaxSy) loadedMaxSy = sec.sy;
                 long key = packKey(sec.lodLevel, sec.sx, sec.sy, sec.sz);
                 LodSection existing = sections.putIfAbsent(key, sec);
                 if (existing != null) {
@@ -790,8 +802,14 @@ public final class LodWorldPyramid implements AutoCloseable {
                 }
                 activeSections.add(sec);
                 recordSectionSy(sec.lodLevel, sec.sx, sec.sy, sec.sz);
-                markSectionMeshDirty(key);
+                if (!sec.isEmpty()) {
+                    markSectionMeshDirty(key);
+                }
                 markNeighborMeshesDirty(sec.lodLevel, sec.sx, sec.sy, sec.sz);
+            }
+            if (loadedMinSy <= loadedMaxSy) {
+                boolean propagateUp = (lodLevel == 0);
+                propagateBlockLightForColumn(lodLevel, sx, sz, loadedMinSy, loadedMaxSy, propagateUp);
             }
             if (lodLevel == 0) {
                 long centerKey = ChunkPos.asLong(sx, sz);
@@ -802,7 +820,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                 int psz = Math.floorDiv(sz, 2);
                 if (!hasRefinedQuadrant(1, psx, psz, sx, sz)) {
                     for (LodSection sec : activeSections) {
-                        if (!sec.isEmpty()) {
+                        if (!sec.isEmpty() || sec.hasBlockLights()) {
                             propagator.propagateUpward(0, sx, sec.sy, sz, sec);
                         }
                     }
@@ -814,7 +832,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                 int psz = Math.floorDiv(sz, 2);
                 if (!hasQuadrantContent(pLevel, psx, psz, sx, sz)) {
                     for (LodSection sec : activeSections) {
-                        if (!sec.isEmpty()) {
+                        if (!sec.isEmpty() || sec.hasBlockLights()) {
                             propagator.propagateCoarseUpward(lodLevel, sx, sec.sy, sz, sec);
                         }
                     }
@@ -1380,7 +1398,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                     if (sec == null) {
                         continue;
                     }
-                    if (sec.isEmpty()) {
+                    if (sec.isEmpty() && !sec.hasBlockLights()) {
                         sec.clearDirtyDisk();
                     } else {
                         sec.commitDenseToSvdag();
