@@ -1,5 +1,6 @@
 package dev.seedgenlod;
 
+import dev.seedgenlod.lod.LodDetailPreset;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 /**
@@ -11,6 +12,10 @@ public final class Config {
     public static final ModConfigSpec.IntValue LOD_DISTANCE_CHUNKS = BUILDER
             .comment("Maximum LOD render distance in chunks.")
             .defineInRange("lodDistanceChunks", 512, 32, 32768);
+
+    public static final ModConfigSpec.EnumValue<LodDetailPreset> LOD_DETAIL_QUALITY = BUILDER
+            .comment("Preset controlling LOD detail dropoff distance (how wide each LOD ring stays before stepping down).")
+            .defineEnum("lodDetailQuality", LodDetailPreset.MEDIUM);
 
     public static final ModConfigSpec.BooleanValue SEEDGEN_ENABLED = BUILDER
             .comment("Enable client-side seed-based terrain generation for unloaded LODs.")
@@ -85,6 +90,14 @@ public final class Config {
             .define("debugF3Overlay", true);
 
     public static final ModConfigSpec SPEC = BUILDER.build();
+
+    public static LodDetailPreset getActiveDetailPreset() {
+        if (!SPEC.isLoaded()) {
+            return LodDetailPreset.MEDIUM;
+        }
+        LodDetailPreset preset = LOD_DETAIL_QUALITY.get();
+        return preset != null ? preset : LodDetailPreset.MEDIUM;
+    }
 
     private Config() {
     }
