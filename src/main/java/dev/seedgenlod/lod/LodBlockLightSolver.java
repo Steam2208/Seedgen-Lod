@@ -407,3 +407,4 @@ public final class LodBlockLightSolver {
         return updated;
     }
 }
+
