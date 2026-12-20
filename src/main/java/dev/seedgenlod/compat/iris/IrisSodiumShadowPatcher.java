@@ -53,6 +53,9 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern COMPLEMENTARY_DH_LOD_SHADOW_MUL_PATTERN = Pattern.compile(
             "color\\.rgb\\s*\\*=\\s*0\\.5f?\\s*\\+\\s*0\\.5f?\\s*\\*\\s*GetLODShadows\\s*\\([^;]+dhDepthTex[^;]+\\)\\s*;"
     );
+    private static final Pattern COMPLEMENTARY_DO_LIGHTING_CALL_PATTERN = Pattern.compile(
+            "(?m)^([ \\t]*)DoLighting\\s*\\(\\s*color\\s*,\\s*shadowMult\\s*,"
+    );
 
     private static final String VERT_INIT_CALL = "_vert_init();";
     private static final String SENTINEL = "seedgen_applySunShadow";
@@ -155,6 +158,44 @@ public final class IrisSodiumShadowPatcher {
             }
             """;
 
+    private static final String VANILLA_TERRAIN_FRAGMENT_HELPERS = CLIPMAP_SAMPLING_HELPERS + """
+            uniform int u_SeedgenNearLodShadows;
+            uniform float u_SeedgenCaveFactor;
+            in vec3 v_SeedgenRelPos;
+            in float v_SeedgenCaveBlock;
+            float seedgen_cachedVanillaSunVis = -1.0;
+
+            float seedgen_fragSunVis() {
+                if (seedgen_cachedVanillaSunVis >= 0.0) {
+                    return seedgen_cachedVanillaSunVis;
+                }
+                if (u_SeedgenShadowEnabled == 0 && u_SeedgenCaveFactor <= 0.001) {
+                    seedgen_cachedVanillaSunVis = 1.0;
+                    return 1.0;
+                }
+                float caveGate = clamp(v_SeedgenCaveBlock, 0.0, 1.0);
+                if (u_SeedgenShadowEnabled == 0) {
+                    seedgen_cachedVanillaSunVis = caveGate;
+                    return seedgen_cachedVanillaSunVis;
+                }
+                vec3 seedgenWorldPos = v_SeedgenRelPos + u_SeedgenCamPos;
+                seedgen_cachedVanillaSunVis = clamp(seedgen_sampleSunVisibility(seedgenWorldPos) * caveGate, 0.0, 1.0);
+                return seedgen_cachedVanillaSunVis;
+            }
+
+            float seedgen_applyShadowSample(float s, float gate) {
+                return s * gate;
+            }
+
+            vec4 seedgen_applyShadowSample(vec4 s, float gate) {
+                return s * gate;
+            }
+
+            vec4 seedgen_applyShadowFetch(vec4 s, float gate) {
+                return mix(vec4(0.01), s, gate);
+            }
+            """;
+
     private static final String DISTANT_WATER_SHADOW_HELPER = """
             float seedgen_sampleDistantWaterSunVis(vec3 worldPos) {
                 float vis = seedgen_sampleSunVisibility(worldPos);
@@ -240,6 +281,7 @@ public final class IrisSodiumShadowPatcher {
 
     private static volatile boolean sodiumHookActive = false;
     private static volatile boolean sodiumShadowFragActive = false;
+    private static volatile boolean vanillaTerrainShadowFragActive = false;
     private static volatile boolean compositeShadowHookActive = false;
     private static volatile boolean compositeDhShadowHookActive = false;
     private static volatile boolean dhScreenSpaceShadowActive = false;
@@ -255,8 +297,13 @@ public final class IrisSodiumShadowPatcher {
         return sodiumHookActive;
     }
 
+    public static boolean isVanillaTerrainShadowFragActive() {
+        return vanillaTerrainShadowFragActive;
+    }
+
     public static void resetPipelineHooks() {
         sodiumShadowFragActive = false;
+        vanillaTerrainShadowFragActive = false;
         compositeShadowHookActive = false;
         compositeDhShadowHookActive = false;
         dhScreenSpaceShadowActive = false;
@@ -289,74 +336,125 @@ public final class IrisSodiumShadowPatcher {
     }
 
     /**
-     * Patches Iris's non-Sodium {@code TERRAIN_CUTOUT}/{@code TERRAIN_SOLID} vertex shader
-     * (used by {@code DhCrossFoliagePass} for LOD0 grass/flowers/models) so forward-lit
-     * shaderpacks sample the mountain sun-shadow clipmap identically to Sodium and DH terrain.
+     * Coordinated vertex+fragment patch for Iris's non-Sodium {@code TERRAIN_CUTOUT}/{@code TERRAIN_SOLID}
+     * programs (used by {@code DhCrossFoliagePass} and {@code IrisLodRenderer}). Passes camera-relative
+     * world position from the vertex shader and samples the mountain sun-shadow clipmap in the fragment
+     * shader (matching {@code dh_terrain} 1:1 with zero vertex texture fetches). Skips both stages on
+     * deferred shaderpacks where sun shadows are applied later in composite/deferred passes.
+     *
+     * @return {@code String[]{patchedVert, patchedFrag}}
      */
-    public static String patchVanillaTerrainVertexShader(String passName, String src) {
-        if (!shouldPatchVanillaTerrainPassName(passName) || src == null || src.isEmpty()
-                || src.contains(SENTINEL) || src.contains("v_SeedgenSunVis")) {
-            return src;
+    public static String[] patchVanillaTerrainShaders(String passName, String vertSrc, String fragSrc) {
+        if (!shouldPatchVanillaTerrainPassName(passName)
+                || vertSrc == null || vertSrc.isEmpty()
+                || fragSrc == null || fragSrc.isEmpty()
+                || vertSrc.contains("v_SeedgenRelPos")
+                || vertSrc.contains(SENTINEL)
+                || fragSrc.contains(FRAG_SENTINEL)
+                || fragSrc.contains("seedgen_fragSunVis")) {
+            return new String[]{vertSrc, fragSrc};
         }
-        boolean hasIrisPos = src.contains("iris_Position");
-        Matcher mainMatcher = MAIN_PATTERN.matcher(src);
-        boolean hasMain = mainMatcher.find();
-        if (!hasMain) {
-            mainMatcher = MAIN_ANYWHERE_PATTERN.matcher(src);
-            hasMain = mainMatcher.find();
+
+        Matcher fragMainMatcher = MAIN_PATTERN.matcher(fragSrc);
+        if (!fragMainMatcher.find()) {
+            fragMainMatcher = MAIN_ANYWHERE_PATTERN.matcher(fragSrc);
+            if (!fragMainMatcher.find()) {
+                return new String[]{vertSrc, fragSrc};
+            }
         }
-        if (!hasIrisPos || !hasMain) {
-            SeedgenLodMod.LOGGER.warn("Skipped Iris vanilla '{}' vertex shader patch (hasIrisPos={}, hasMain={})",
-                    passName, hasIrisPos, hasMain);
-            return src;
+        int fragMainPos = fragMainMatcher.start();
+        Matcher doLightingMatcher = COMPLEMENTARY_DO_LIGHTING_CALL_PATTERN.matcher(fragSrc);
+        doLightingMatcher.region(fragMainPos, fragSrc.length());
+        boolean hasDoLighting = doLightingMatcher.find();
+
+        if (!hasDoLighting && !hasShadowSampler(fragSrc)) {
+            return new String[]{vertSrc, fragSrc};
         }
-        int bracePos = src.indexOf('{', mainMatcher.end());
-        if (bracePos < 0) {
-            return src;
+
+        boolean hasIrisPos = vertSrc.contains("iris_Position");
+        Matcher vertMainMatcher = MAIN_PATTERN.matcher(vertSrc);
+        boolean hasVertMain = vertMainMatcher.find();
+        if (!hasVertMain) {
+            vertMainMatcher = MAIN_ANYWHERE_PATTERN.matcher(vertSrc);
+            hasVertMain = vertMainMatcher.find();
         }
-        String posExpr = src.contains("iris_ChunkOffset")
+        if (!hasIrisPos || !hasVertMain) {
+            SeedgenLodMod.LOGGER.warn("Skipped Iris vanilla '{}' shader patch (hasIrisPos={}, hasVertMain={})",
+                    passName, hasIrisPos, hasVertMain);
+            return new String[]{vertSrc, fragSrc};
+        }
+        int vertBracePos = vertSrc.indexOf('{', vertMainMatcher.end());
+        if (vertBracePos < 0) {
+            return new String[]{vertSrc, fragSrc};
+        }
+
+        String rewrittenFrag;
+        String mode;
+        if (hasDoLighting) {
+            String indent = doLightingMatcher.group(1);
+            StringBuilder fb = new StringBuilder(fragSrc.length() + 64);
+            fb.append(fragSrc, 0, doLightingMatcher.start());
+            fb.append(indent).append("shadowMult *= vec3(seedgen_fragSunVis());\n");
+            fb.append(fragSrc, doLightingMatcher.start(), fragSrc.length());
+            rewrittenFrag = fb.toString();
+            Matcher mainAfter = MAIN_PATTERN.matcher(rewrittenFrag);
+            if (mainAfter.find()) {
+                rewrittenFrag = rewriteMinShadowDistanceFar(rewrittenFrag, mainAfter.start());
+            }
+            mode = "doLighting";
+        } else {
+            Set<String> shadowSamplers = collectShadowSamplerNames(fragSrc);
+            rewrittenFrag = rewriteShadowSamplerCalls(fragSrc, shadowSamplers, "seedgen_fragSunVis()");
+            if (rewrittenFrag.equals(fragSrc)) {
+                return new String[]{vertSrc, fragSrc};
+            }
+            Matcher mainAfter = MAIN_PATTERN.matcher(rewrittenFrag);
+            if (mainAfter.find()) {
+                rewrittenFrag = rewriteMinShadowDistanceFar(rewrittenFrag, mainAfter.start());
+            }
+            rewrittenFrag = rewriteComplementarySkyLightFallback(rewrittenFrag, "seedgen_fragSunVis()");
+            mode = "shadowSampler";
+        }
+
+        int fragInsertPos = findTopPreambleEnd(rewrittenFrag);
+        if (fragInsertPos < 0) {
+            return new String[]{vertSrc, fragSrc};
+        }
+        String patchedFrag = rewrittenFrag.substring(0, fragInsertPos)
+                + "\n" + VANILLA_TERRAIN_FRAGMENT_HELPERS + "\n"
+                + rewrittenFrag.substring(fragInsertPos);
+
+        String posExpr = vertSrc.contains("iris_ChunkOffset")
                 ? "(iris_Position + iris_ChunkOffset)"
                 : "iris_Position";
-        boolean hasUv2 = src.contains("iris_UV2");
+        boolean hasUv2 = vertSrc.contains("iris_UV2");
         String caveBlockExpr = hasUv2
                 ? "1.0 - u_SeedgenCaveFactor * (1.0 - smoothstep(48.0, 192.0, float(iris_UV2.y)))"
                 : "clamp(1.0 - u_SeedgenCaveFactor, 0.0, 1.0)";
-        String vanillaVertHelpers = CLIPMAP_SAMPLING_HELPERS + """
+        String vanillaVertHelpers = """
                 uniform float u_SeedgenCaveFactor;
-                out float v_SeedgenSunVis;
+                out vec3 v_SeedgenRelPos;
+                out float v_SeedgenCaveBlock;
 
-                void seedgen_applyVanillaSunShadow() {
-                    float caveBlock = %CAVE_BLOCK%;
-                    if (u_SeedgenShadowEnabled == 0) {
-                        v_SeedgenSunVis = caveBlock;
-                        return;
-                    }
-                    vec3 seedgenWorldPos = %POS_EXPR% + u_SeedgenCamPos;
-                    v_SeedgenSunVis = seedgen_sampleSunVisibility(seedgenWorldPos) * caveBlock;
+                void seedgen_passVanillaWorldPos() {
+                    v_SeedgenRelPos = %POS_EXPR%;
+                    v_SeedgenCaveBlock = %CAVE_BLOCK%;
                 }
                 """.replace("%POS_EXPR%", posExpr).replace("%CAVE_BLOCK%", caveBlockExpr);
 
-        int mainPos = mainMatcher.start();
-        StringBuilder out = new StringBuilder(src.length() + vanillaVertHelpers.length() + 48);
-        out.append(src, 0, mainPos);
-        out.append('\n').append(vanillaVertHelpers).append('\n');
-        out.append(src, mainPos, bracePos + 1);
-        out.append("\n    seedgen_applyVanillaSunShadow();");
-        out.append(src, bracePos + 1, src.length());
-        SeedgenLodMod.LOGGER.info("Patched Iris vanilla '{}' vertex shader for mountain sun-shadow clipmap (pos={}, uv2={})",
-                passName, posExpr, hasUv2);
-        return out.toString();
-    }
+        int vertMainPos = vertMainMatcher.start();
+        StringBuilder vertOut = new StringBuilder(vertSrc.length() + vanillaVertHelpers.length() + 48);
+        vertOut.append(vertSrc, 0, vertMainPos);
+        vertOut.append('\n').append(vanillaVertHelpers).append('\n');
+        vertOut.append(vertSrc, vertMainPos, vertBracePos + 1);
+        vertOut.append("\n    seedgen_passVanillaWorldPos();");
+        vertOut.append(vertSrc, vertBracePos + 1, vertSrc.length());
 
-    /**
-     * Patches Iris's non-Sodium {@code TERRAIN_CUTOUT}/{@code TERRAIN_SOLID} fragment shader
-     * shadowmap lookups and skylight shadow fallback (forward-lit packs like Complementary).
-     */
-    public static String patchVanillaTerrainFragmentShader(String passName, String fragSrc) {
-        if (!shouldPatchVanillaTerrainPassName(passName)) {
-            return fragSrc;
-        }
-        return patchSodiumFragmentShader("vanilla_" + passName, fragSrc);
+        vanillaTerrainShadowFragActive = true;
+        SeedgenLodMod.LOGGER.info(
+                "Patched Iris vanilla '{}' shaders for fragment-stage mountain sun-shadow clipmap (mode={}, pos={}, uv2={})",
+                passName, mode, posExpr, hasUv2);
+        return new String[]{vertOut.toString(), patchedFrag};
     }
 
     public static String patchVertexShader(String src) {
