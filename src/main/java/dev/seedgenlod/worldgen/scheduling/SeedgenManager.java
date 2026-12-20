@@ -821,10 +821,14 @@ public final class SeedgenManager {
                 AutonomousWorldGenEngine.GeneratedLodColumn col;
                 boolean isViewportDemand = demandDirectFeatureKeys.remove(taskKey);
                 if (lodLevel == 0) {
+                    float detailScale = Config.getActiveDetailPreset().distanceScale();
+                    int directFeaturesRadiusChunks = Math.max(
+                            vanillaRenderDist + 4,
+                            dev.seedgenlod.lod.LodDetailPreset.scaleRadiusChunks(20, detailScale, 12));
                     if (undergroundMode) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES;
                     } else if (isDetailUpgradePass || spyglassActive || isViewportDemand
-                            || distChunks <= 20 || Config.FAST_SURFACE_MODE.get()) {
+                            || distChunks <= directFeaturesRadiusChunks || Config.FAST_SURFACE_MODE.get()) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_FEATURES;
                     } else {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
