@@ -356,7 +356,9 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         GL20C.glUniform2f(expandTerrainShader.getUniformLocation("u_SolidUv"), solidU, solidV);
         FrustumHiZStage.uploadVanillaChunkMask(expandTerrainShader, vanillaCoverage);
 
-        int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandTerrainShader, sunShadowClipmap, 1, 2);
+        TerrainSunShadowClipmap vertexClipmap =
+                IrisCompat.isVanillaTerrainShadowFragActive() ? null : sunShadowClipmap;
+        int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandTerrainShader, vertexClipmap, 1, 2);
 
         GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getDrawCounterSsbo());
         GL43C.glDispatchComputeIndirect(4L);

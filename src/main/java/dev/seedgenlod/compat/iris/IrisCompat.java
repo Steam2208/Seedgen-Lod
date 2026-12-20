@@ -137,4 +137,8 @@ public final class IrisCompat implements ModCompat {
     public static boolean shouldSuppressDhVertexSkyLightShadow() {
         return IrisSodiumShadowPatcher.shouldSuppressDhVertexSkyLightShadow();
     }
+
+    public static boolean isVanillaTerrainShadowFragActive() {
+        return IrisSodiumShadowPatcher.isVanillaTerrainShadowFragActive();
+    }
 }
