@@ -100,7 +100,8 @@ void main() {
     uint lodLevel = (word0 >> 23u) & 0x7u;
     uint shape = (word0 >> 26u) & 0x3u;
     uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
-    bool isEmissive = (alphaByte == 0xFCu) || (alphaByte == 0xFDu) || ((alphaByte >= 0xD9u) && (alphaByte <= 0xDCu));
+    bool isLava = (alphaByte == 0xFCu);
+    bool isEmissive = isLava || (alphaByte == 0xFDu) || ((alphaByte >= 0xD9u) && (alphaByte <= 0xDCu));
     bool isLitNeighbor = (alphaByte >= 0xE1u && alphaByte <= 0xEFu);
     uint blockLight = isEmissive ? 15u : (isLitNeighbor ? (alphaByte & 0xFu) : 0u);
     v_SkyLightCoord = (skyAtten >= 14u)
@@ -223,7 +224,7 @@ void main() {
     v_AtlasSize = vec2(float(quad.w & 0xFFFFu), float(quad.w >> 16u)) / 65535.0;
 
     float a = (alphaByte == 0xFAu) ? 0.68 : ((alphaByte >= 0xD1u) ? 1.0 : float(alphaByte) / 255.0);
-    float effShade = isEmissive ? 1.0 : shade;
+    float effShade = isLava ? 1.0 : shade;
     float r = (float((color >> 16u) & 0xFFu) / 255.0) * effShade;
     float g = (float((color >> 8u)  & 0xFFu) / 255.0) * effShade;
     float b = (float(color          & 0xFFu) / 255.0) * effShade;

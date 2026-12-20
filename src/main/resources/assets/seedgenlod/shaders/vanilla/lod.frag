@@ -247,7 +247,7 @@ void main() {
         : clamp((v_SkyLightCoord * 16.0 - 0.5) / 15.0, 0.105, 1.0);
     lightNorm = max(lightNorm, blockLightNorm);
     vec3 skyLight = (u_HasLightMap != 0)
-        ? max(texture(u_LightMap, vec2(v_BlockLightCoord, v_SkyLightCoord)).rgb, vec3(isEmissive ? 0.92 : 0.095))
+        ? max(texture(u_LightMap, vec2(v_BlockLightCoord, v_SkyLightCoord)).rgb, vec3(0.095))
         : vec3(max(u_SkyBrightness * lightNorm, blockLightNorm));
     baseColor.rgb *= skyLight;
 
