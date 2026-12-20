@@ -230,8 +230,11 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, dhCross.contains("face < 6u"));
             assertEquals(true, dhCross.contains("u_VanillaLoadedMask"));
             assertEquals(true, dhCross.contains("u_MinCrossDist"));
-            assertEquals(false, dhCross.contains("else if (u_FoliageEntityId >= 0)"),
-                    "DH cross-foliage must not assign backlit SSS foliage mc_Entity on LOD0 grass");
+            assertEquals(true, dhCross.contains("u_FoliageEntityId"));
+            assertEquals(true, dhCross.contains("cross(tanVec, vec3(0.0, 1.0, 0.0))"),
+                    "DH cross-foliage must emit true geometric front-face normals to prevent backlit GGX blowout");
+            assertEquals(false, dhCross.contains("packSigned4(vec4(0.0, 1.0, 0.0, 0.0))"),
+                    "DH cross-foliage must never fake upward (0,1,0) normals on vertical cross quads");
             assertEquals(true, dhCross.contains("baseAo"));
             assertEquals(true, dhCross.contains("sampleSunVisibility"));
             assertEquals(true, dhCross.contains("uniform int u_ShadowPass;")
