@@ -2132,4 +2132,97 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void blockLightPropagatesAcrossChunkEdgesCornersAndAirBridgeSections(@TempDir Path tempDir) {
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x007A7A7A;
+        int glowstone = (LodSection.TAG_EMISSIVE_OPAQUE << 24) | 0x00FFEEAA;
+
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir)) {
+            try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+                pyramid.setStorage(storage);
+
+                // Column (1, 0) arrives FIRST with a stone wall at sy=5 (x=2, y=1, z=8) and floor at sy=4
+                int[] wallSec4 = new int[LodSection.VOLUME];
+                long[] wallUvs4 = new long[LodSection.VOLUME];
+                wallSec4[LodSection.index(2, 0, 8)] = stone;
+                int[] wallSec5 = new int[LodSection.VOLUME];
+                long[] wallUvs5 = new long[LodSection.VOLUME];
+                wallSec5[LodSection.index(2, 1, 8)] = stone;
+                pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                        0, 1, 0, List.of(
+                                new AutonomousWorldGenEngine.GeneratedSectionData(4, wallSec4, wallUvs4),
+                                new AutonomousWorldGenEngine.GeneratedSectionData(5, wallSec5, wallUvs5)
+                        )
+                ));
+
+                // Column (0, 0) arrives SECOND with an emissive block at (14, 14, 8) in sy=4 (2 blocks from +X and +Y borders)
+                // Notice sy=5 in column (0, 0) has NO solid blocks (pure air bridge!).
+                int[] lampSec4 = new int[LodSection.VOLUME];
+                long[] lampUvs4 = new long[LodSection.VOLUME];
+                lampSec4[LodSection.index(14, 14, 8)] = glowstone;
+                pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                        0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, lampSec4, lampUvs4))
+                ));
+
+                // Air-bridge section (0, 0, 5, 0) must carry propagated blockLight while staying geometry-empty
+                LodSection airBridge = pyramid.getSection(0, 0, 5, 0);
+                assertNotNull(airBridge, "Air section above light source must hold cross-section blockLight");
+                assertEquals(true, airBridge.isEmpty(), "Air-bridge section must remain geometry-empty");
+                assertEquals(true, airBridge.hasBlockLights());
+                assertEquals(13, airBridge.getBlockLight(14, 0, 8),
+                        "Light at (14, 16, 8) = 2 steps above glowstone(14, 14, 8) must be 13");
+
+                // Diagonal section (0, 1, 5, 0) must receive light around the section edge/corner:
+                // Manhattan distance from (14, 14, 8) to (17, 17, 8) [local (1, 1, 8)] is 3 + 3 = 6 -> light = 9
+                LodSection diagWall = pyramid.getSection(0, 1, 5, 0);
+                assertNotNull(diagWall);
+                assertEquals(true, diagWall.hasBlockLights());
+                assertEquals(9, diagWall.getBlockLight(1, 1, 8),
+                        "Diagonal section (sx+1, sy+1) must receive continuous blockLight without cube seam cutoff");
+
+                // Meshing diagonal wall (with its air-bridge neighbor on -X) must emit lit -X face (blockLight == 9)
+                LodSection[] neighbors = new LodSection[] {
+                        pyramid.getSection(0, 2, 5, 0),
+                        pyramid.getSection(0, 0, 5, 0),
+                        pyramid.getSection(0, 1, 6, 0),
+                        pyramid.getSection(0, 1, 4, 0),
+                        pyramid.getSection(0, 1, 5, 1),
+                        pyramid.getSection(0, 1, 5, -1)
+                };
+                LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(diagWall, neighbors);
+                int maxNegXBlockLight = 0;
+                int[] quads = mesh.packedQuads();
+                for (int i = 0; i < quads.length; i += 4) {
+                    int face = (quads[i] >>> 20) & 0x7;
+                    int alpha = (quads[i + 1] >>> 24) & 0xFF;
+                    if (face == LodGreedyMesher.FACE_NEG_X && alpha >= 0xE1 && alpha <= 0xEF) {
+                        maxNegXBlockLight = Math.max(maxNegXBlockLight, alpha & 0xF);
+                    }
+                }
+                assertEquals(9, maxNegXBlockLight, "Diagonal wall face must be lit continuously across section corner");
+
+                // Flush to disk and reload in a brand-new pyramid: blockLights (including air-bridge) must persist
+                pyramid.flushDirtyToDisk();
+                pyramid.setStorage(null);
+            }
+
+            try (LodRegionStorage reopen = new LodRegionStorage(tempDir);
+                 LodWorldPyramid reloadedPyramid = new LodWorldPyramid()) {
+                reloadedPyramid.setStorage(reopen);
+                assertEquals(true, reloadedPyramid.tryLoadColumnFromDisk(0, 0, 0));
+                assertEquals(true, reloadedPyramid.tryLoadColumnFromDisk(0, 1, 0));
+
+                LodSection reloadedAir = reloadedPyramid.getSection(0, 0, 5, 0);
+                assertNotNull(reloadedAir, "Air-bridge blockLight section must survive disk round-trip");
+                assertEquals(true, reloadedAir.isEmpty());
+                assertEquals(13, reloadedAir.getBlockLight(14, 0, 8));
+
+                LodSection reloadedDiag = reloadedPyramid.getSection(0, 1, 5, 0);
+                assertNotNull(reloadedDiag);
+                assertEquals(9, reloadedDiag.getBlockLight(1, 1, 8),
+                        "Reloaded diagonal section must preserve persisted blockLights");
+            }
+        }
+    }
+
 }
