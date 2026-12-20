@@ -34,6 +34,9 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern BLISS_FALLBACK_DECL_PATTERN = Pattern.compile(
             "\\bfloat\\s+LM_shadowMapFallback\\s*=\\s*([^;]+);"
     );
+    private static final Pattern COMPLEMENTARY_SKYLIGHT_FALLBACK_PATTERN = Pattern.compile(
+            "\\bfloat\\s+skyLightShadowMult\\s*=\\s*([^;]+);"
+    );
     private static final Pattern MIN_SHADOW_FAR_PATTERN = Pattern.compile(
             "\\bmin\\s*\\(\\s*shadowDistance\\s*,\\s*far\\s*\\)"
     );
@@ -329,6 +332,7 @@ public final class IrisSodiumShadowPatcher {
         if (mainAfterRewrite.find()) {
             rewritten = rewriteMinShadowDistanceFar(rewritten, mainAfterRewrite.start());
         }
+        rewritten = rewriteComplementarySkyLightFallback(rewritten, "seedgen_fragSunVis()");
         int insertPos = findTopPreambleEnd(rewritten);
         if (insertPos < 0) {
             return fragSrc;
@@ -802,6 +806,24 @@ public final class IrisSodiumShadowPatcher {
                     + result.substring(fbMatcher.end());
         }
         return result;
+    }
+
+    private static String rewriteComplementarySkyLightFallback(String src, String gateExpr) {
+        Matcher matcher = COMPLEMENTARY_SKYLIGHT_FALLBACK_PATTERN.matcher(src);
+        if (!matcher.find()) {
+            return src;
+        }
+        StringBuilder out = new StringBuilder(src.length() + 64);
+        int lastEnd = 0;
+        matcher.reset();
+        while (matcher.find()) {
+            String rhs = matcher.group(1).trim();
+            out.append(src, lastEnd, matcher.start());
+            out.append("float skyLightShadowMult = ((").append(rhs).append(") * ").append(gateExpr).append(");");
+            lastEnd = matcher.end();
+        }
+        out.append(src, lastEnd, src.length());
+        return out.toString();
     }
 
     private static boolean[] buildCommentMask(String src) {

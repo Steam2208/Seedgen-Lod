@@ -150,6 +150,10 @@ final class GlslPatchVerificationTest {
                 float GetShadow(vec3 sp) {
                     return vec4(texture(shadowtex0, sp)).x * vec4(texture(shadowtex1, sp)).x;
                 }
+                void DoLighting(inout vec3 color, float lightmapY2) {
+                    float skyLightShadowMult = pow2(pow2(lightmapY2));
+                    color *= skyLightShadowMult;
+                }
                 void main() {
                     float s = GetShadow(vec3(0.5));
                 }
@@ -157,6 +161,7 @@ final class GlslPatchVerificationTest {
         String patchedCompFrag = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchSodiumFragmentShader(compFrag);
         assertEquals(true, patchedCompFrag.contains("seedgen_applyShadowSample(texture(shadowtex0, sp), seedgen_fragSunVis())"));
         assertEquals(true, patchedCompFrag.contains("seedgen_applyShadowSample(texture(shadowtex1, sp), seedgen_fragSunVis())"));
+        assertEquals(true, patchedCompFrag.contains("float skyLightShadowMult = ((pow2(pow2(lightmapY2))) * seedgen_fragSunVis());"));
         assertEquals(true, patchedCompFrag.indexOf("#extension GL_ARB_texture_query_lod") < patchedCompFrag.indexOf("uniform int u_SeedgenShadowEnabled;"));
         assertEquals(patchedCompFrag, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchSodiumFragmentShader(patchedCompFrag));
         assertEquals(1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
