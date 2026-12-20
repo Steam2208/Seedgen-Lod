@@ -51,13 +51,13 @@ void main() {
         discard;
     }
 
-    bool isEmissive = v_BlockLightCoord > 0.5;
+    float blockLightNorm = clamp((v_BlockLightCoord * 16.0 - 0.5) / 15.0, 0.0, 1.0);
     float lightNorm = (v_SkyLightCoord <= (0.6 / 16.0))
         ? 0.105
         : clamp((v_SkyLightCoord * 16.0 - 0.5) / 15.0, 0.105, 1.0);
     vec3 skyLight = (u_HasLightMap != 0)
-        ? max(texture(u_LightMap, vec2(v_BlockLightCoord, v_SkyLightCoord)).rgb, vec3(isEmissive ? 0.92 : 0.095))
-        : vec3(isEmissive ? 1.0 : (u_SkyBrightness * lightNorm));
+        ? max(texture(u_LightMap, vec2(v_BlockLightCoord, v_SkyLightCoord)).rgb, vec3(0.095))
+        : vec3(max(u_SkyBrightness * lightNorm, blockLightNorm));
     vec3 rgb = v_Color.rgb * texel.rgb * skyLight;
     float fogFactor = clamp((v_Dist - u_FogStart) / max(1.0, u_FogEnd - u_FogStart), 0.0, 1.0);
     ivec2 fc = ivec2(gl_FragCoord.xy) & 3;

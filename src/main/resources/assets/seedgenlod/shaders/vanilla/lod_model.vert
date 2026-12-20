@@ -76,7 +76,7 @@ void main() {
     uint c = mq.meta.x;
     bool isEmissive = ((mq.meta.z & 0x1000u) != 0u);
     uint blockLight = isEmissive ? 15u : (mq.meta.z & 0xFu);
-    float effShade = isEmissive ? 1.0 : shade;
+    float effShade = shade;
     uint skyAtten = min((mq.meta.z >> 8u) & 0xFu, 14u);
     v_SkyLightCoord = (skyAtten >= 14u)
         ? (0.5 / 16.0)
