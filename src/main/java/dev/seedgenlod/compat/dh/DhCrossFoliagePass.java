@@ -48,6 +48,7 @@ final class DhCrossFoliagePass {
     private static final long DRAW_CMD_OFFSET = 16L;
 
     private LodShaderProgram expandCrossShader;
+    private LodShaderProgram expandCutoutModelShader;
     private LodShaderProgram depthMergeShader;
 
     private int crossVbo = 0;
@@ -78,6 +79,7 @@ final class DhCrossFoliagePass {
 
     void init(int sharedEbo) {
         expandCrossShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_cross.comp");
+        expandCutoutModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_cutout_model.comp");
         depthMergeShader = LodShaderProgram.createGraphics(
                 "/assets/seedgenlod/shaders/common/fullscreen.vert",
                 "/assets/seedgenlod/shaders/dh/dh_cross_depth_merge.frag");
@@ -119,6 +121,7 @@ final class DhCrossFoliagePass {
             float minCrossDist,
             float loadedExcludeDist,
             float maxCrossDist,
+            boolean includeCrossPlants,
             @Nullable TerrainSunShadowClipmap sunShadowClipmap,
             @Nullable VanillaChunkCoverage vanillaCoverage
     ) {
@@ -135,33 +138,65 @@ final class DhCrossFoliagePass {
         GL15C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, zeroDrawBuffer);
 
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 0, arena.getSectionMetaSsbo());
-        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, arena.getIndirectCmdSsbo());
-        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, arena.getDrawCounterSsbo());
-        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, arena.getQuadSsbo());
-        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 4, arena.getSubBoxSsbo());
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 5, crossVbo);
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 6, crossDrawSsbo);
 
+        int[] savedShadowTex = null;
+        if (includeCrossPlants) {
+            GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, arena.getIndirectCmdSsbo());
+            GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, arena.getDrawCounterSsbo());
+            GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, arena.getQuadSsbo());
+            GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 4, arena.getSubBoxSsbo());
+
+            expandCrossShader.bind();
+            GL20C.glUniform3f(expandCrossShader.getUniformLocation("u_CameraPos"),
+                    (float) camPos.x, (float) camPos.y, (float) camPos.z);
+            GL30C.glUniform1ui(expandCrossShader.getUniformLocation("u_MaxCrossQuads"), crossQuadCapacity);
+            GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MinCrossDist"), minCrossDist);
+            GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_LoadedExcludeDist"), loadedExcludeDist);
+            GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MaxCrossDist"), maxCrossDist);
+            GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_Finalize"), 0);
+            GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_FoliageEntityId"), IrisCompat.getFoliageBlockEntityId());
+            GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_EmissiveEntityId"), IrisCompat.getEmissiveBlockEntityId());
+            FrustumHiZStage.uploadVanillaChunkMask(expandCrossShader, vanillaCoverage);
+
+            savedShadowTex = ShadowResources.bindClipmapUniforms(expandCrossShader, sunShadowClipmap, 1, 2);
+
+            GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getDrawCounterSsbo());
+            GL43C.glDispatchComputeIndirect(4L);
+            GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+        }
+
+        if (expandCutoutModelShader != null) {
+            GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, arena.getModelIndirectCmdSsbo());
+            GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, arena.getModelDrawCounterSsbo());
+            GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, arena.getModelQuadSsbo());
+
+            expandCutoutModelShader.bind();
+            GL20C.glUniform3f(expandCutoutModelShader.getUniformLocation("u_CameraPos"),
+                    (float) camPos.x, (float) camPos.y, (float) camPos.z);
+            GL30C.glUniform1ui(expandCutoutModelShader.getUniformLocation("u_MaxCrossQuads"), crossQuadCapacity);
+            GL20C.glUniform1f(expandCutoutModelShader.getUniformLocation("u_LoadedExcludeDist"), loadedExcludeDist);
+            GL20C.glUniform1f(expandCutoutModelShader.getUniformLocation("u_MaxCrossDist"), maxCrossDist);
+            GL20C.glUniform1i(expandCutoutModelShader.getUniformLocation("u_EmissiveEntityId"), IrisCompat.getEmissiveBlockEntityId());
+            FrustumHiZStage.uploadVanillaChunkMask(expandCutoutModelShader, vanillaCoverage);
+            if (savedShadowTex == null) {
+                savedShadowTex = ShadowResources.bindClipmapUniforms(expandCutoutModelShader, sunShadowClipmap, 1, 2);
+            } else {
+                ShadowResources.uploadClipmapUniforms(expandCutoutModelShader, sunShadowClipmap, 1, 2);
+            }
+
+            GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getModelDrawCounterSsbo());
+            GL43C.glDispatchComputeIndirect(4L);
+            GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+        }
+
+        if (savedShadowTex != null) {
+            ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
+        }
+
         expandCrossShader.bind();
-        GL20C.glUniform3f(expandCrossShader.getUniformLocation("u_CameraPos"),
-                (float) camPos.x, (float) camPos.y, (float) camPos.z);
         GL30C.glUniform1ui(expandCrossShader.getUniformLocation("u_MaxCrossQuads"), crossQuadCapacity);
-        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MinCrossDist"), minCrossDist);
-        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_LoadedExcludeDist"), loadedExcludeDist);
-        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MaxCrossDist"), maxCrossDist);
-        GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_Finalize"), 0);
-        GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_FoliageEntityId"), IrisCompat.getFoliageBlockEntityId());
-        GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_EmissiveEntityId"), IrisCompat.getEmissiveBlockEntityId());
-        FrustumHiZStage.uploadVanillaChunkMask(expandCrossShader, vanillaCoverage);
-
-        int[] savedShadowTex = ShadowResources.bindClipmapUniforms(expandCrossShader, sunShadowClipmap, 1, 2);
-
-        GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getDrawCounterSsbo());
-        GL43C.glDispatchComputeIndirect(4L);
-        GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
-
-        ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
-
         GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_Finalize"), 1);
         GL43C.glDispatchCompute(1, 1, 1);
 
@@ -458,6 +493,7 @@ final class DhCrossFoliagePass {
         if (zeroDrawBuffer != null) { MemoryUtil.memFree(zeroDrawBuffer); zeroDrawBuffer = null; }
         if (readbackScratch != null) { MemoryUtil.memFree(readbackScratch); readbackScratch = null; }
         if (expandCrossShader != null) { expandCrossShader.destroy(); expandCrossShader = null; }
+        if (expandCutoutModelShader != null) { expandCutoutModelShader.destroy(); expandCutoutModelShader = null; }
         if (depthMergeShader != null) { depthMergeShader.destroy(); depthMergeShader = null; }
         if (crossVao != 0) { GL30C.glDeleteVertexArrays(crossVao); crossVao = 0; }
         if (crossVbo != 0) { GL15C.glDeleteBuffers(crossVbo); crossVbo = 0; }

@@ -201,8 +201,8 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         dhHeight = h;
 
         GlStateSnapshot saved = GlStateSnapshot.capture();
-        boolean renderCross = crossFoliagePass != null
-                && (!Config.SPEC.isLoaded() || Config.RENDER_SMALL_PLANTS.get());
+        boolean hasCutoutPass = crossFoliagePass != null;
+        boolean includeCrossPlants = !Config.SPEC.isLoaded() || Config.RENDER_SMALL_PLANTS.get();
         int vanillaDistChunks = mc.options != null ? Math.max(2, mc.options.getEffectiveRenderDistance()) : 8;
         float loadedExcludeDist = Math.max(24.0f, (vanillaDistChunks - 1.25f) * 16.0f);
         float minCrossDist = 16.0f;
@@ -211,11 +211,11 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
             TerrainSunShadowClipmap dhVertexShadowClipmap =
                     IrisCompat.shouldSuppressDhVertexSkyLightShadow() ? null : sunShadowClipmap;
-            expandDhQuads(arena, expandedArena, dhVertexShadowClipmap, vanillaCoverage, false);
-            if (renderCross) {
+            expandDhQuads(arena, expandedArena, dhVertexShadowClipmap, vanillaCoverage, false, !hasCutoutPass);
+            if (hasCutoutPass) {
                 crossFoliagePass.expand(
                         arena, expandedArena.getSharedEbo(), camPos,
-                        minCrossDist, loadedExcludeDist, maxCrossDist,
+                        minCrossDist, loadedExcludeDist, maxCrossDist, includeCrossPlants,
                         dhVertexShadowClipmap, vanillaCoverage);
             }
             if (profiler != null) profiler.endPass();
@@ -225,7 +225,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                     modelView, camPos, dhOriginX, dhOriginY, dhOriginZ,
                     dhVaoOpaque, expandedArena.getDrawSsbo(), ExpandedQuadArena.OPAQUE_CMD_OFFSET, w, h, irisDepthTex
             );
-            if (rendered && renderCross && irisDepthTex > 0 && saved.drawFbo() > 0) {
+            if (rendered && hasCutoutPass && irisDepthTex > 0 && saved.drawFbo() > 0) {
                 int dhDepthTex = SeedgenDhCompatBridge.getDepthTexId();
                 if (dhDepthTex > 0) {
                     crossFoliagePass.render(
@@ -327,7 +327,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             dhOriginY = shOriginY;
             dhOriginZ = shOriginZ;
             frameCamPos = camPos;
-            expandDhQuads(arena, expandedArena, null, vanillaCoverage, true);
+            expandDhQuads(arena, expandedArena, null, vanillaCoverage, true, true);
             SeedgenDhCompatBridge.renderShadowPassDirect(
                     shadowProj, shadowModelView, camPos,
                     shOriginX, shOriginY, shOriginZ,
@@ -356,7 +356,8 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             ExpandedQuadArena expandedArena,
             @Nullable TerrainSunShadowClipmap sunShadowClipmap,
             @Nullable VanillaChunkCoverage vanillaCoverage,
-            boolean shadowPass
+            boolean shadowPass,
+            boolean includeModelsInDh
     ) {
         if (!shadowPass) {
             expandedArena.pollAsyncCapacityFeedback();
@@ -395,27 +396,29 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         GL43C.glDispatchComputeIndirect(4L);
         GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
 
-        // Pass B: Expand Baked/Curved ModelQuads into DH vertices (reusing bound shadow clipmap textures)
-        expandedArena.bindModelExpandBuffers(arena);
+        // Pass B: Expand Baked/Curved ModelQuads into DH vertices only in shadow pass or when cutout pass is unavailable
+        if (includeModelsInDh) {
+            expandedArena.bindModelExpandBuffers(arena);
 
-        expandDhModelShader.bind();
-        GL30C.glUniform3i(expandDhModelShader.getUniformLocation("u_DhRenderOrigin"),
-                dhOriginX, dhOriginY, dhOriginZ);
-        GL30C.glUniform1ui(expandDhModelShader.getUniformLocation("u_MaxOpaqueQuads"), expandedArena.getOpaqueQuadCapacity());
-        int modelShadowLoc = expandDhModelShader.getUniformLocation("u_ShadowPass");
-        if (modelShadowLoc >= 0) {
-            GL20C.glUniform1i(modelShadowLoc, shadowPass ? 1 : 0);
-        }
-        FrustumHiZStage.uploadVanillaChunkMask(expandDhModelShader, shadowPass ? vanillaCoverage : null);
-        if (shadowPass) {
-            GL20C.glUniform1i(expandDhModelShader.getUniformLocation("u_SunShadowEnabled"), 0);
-        } else {
-            ShadowResources.uploadClipmapUniforms(expandDhModelShader, sunShadowClipmap, 1, 2);
-        }
+            expandDhModelShader.bind();
+            GL30C.glUniform3i(expandDhModelShader.getUniformLocation("u_DhRenderOrigin"),
+                    dhOriginX, dhOriginY, dhOriginZ);
+            GL30C.glUniform1ui(expandDhModelShader.getUniformLocation("u_MaxOpaqueQuads"), expandedArena.getOpaqueQuadCapacity());
+            int modelShadowLoc = expandDhModelShader.getUniformLocation("u_ShadowPass");
+            if (modelShadowLoc >= 0) {
+                GL20C.glUniform1i(modelShadowLoc, shadowPass ? 1 : 0);
+            }
+            FrustumHiZStage.uploadVanillaChunkMask(expandDhModelShader, shadowPass ? vanillaCoverage : null);
+            if (shadowPass) {
+                GL20C.glUniform1i(expandDhModelShader.getUniformLocation("u_SunShadowEnabled"), 0);
+            } else {
+                ShadowResources.uploadClipmapUniforms(expandDhModelShader, sunShadowClipmap, 1, 2);
+            }
 
-        GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getModelDrawCounterSsbo());
-        GL43C.glDispatchComputeIndirect(4L);
-        GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+            GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getModelDrawCounterSsbo());
+            GL43C.glDispatchComputeIndirect(4L);
+            GL42C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+        }
 
         if (savedShadowTex != null) {
             ShadowResources.restoreClipmapTextures(savedShadowTex, 1, 2);
