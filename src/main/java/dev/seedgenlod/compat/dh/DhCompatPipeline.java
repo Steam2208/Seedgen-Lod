@@ -213,10 +213,13 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                     IrisCompat.shouldSuppressDhVertexSkyLightShadow() ? null : sunShadowClipmap;
             expandDhQuads(arena, expandedArena, dhVertexShadowClipmap, vanillaCoverage, false, !hasCutoutPass);
             if (hasCutoutPass) {
+                TerrainSunShadowClipmap crossVertexShadowClipmap =
+                        (dhVertexShadowClipmap == null || IrisCompat.isVanillaTerrainShadowFragActive())
+                                ? null : sunShadowClipmap;
                 crossFoliagePass.expand(
                         arena, expandedArena.getSharedEbo(), camPos,
                         minCrossDist, loadedExcludeDist, maxCrossDist, includeCrossPlants,
-                        dhVertexShadowClipmap, vanillaCoverage);
+                        crossVertexShadowClipmap, vanillaCoverage);
             }
             if (profiler != null) profiler.endPass();
 

@@ -300,7 +300,7 @@ void main() {
                              | (255u << 24u);
             vec2 xz = mix(p0, p1, u);
             vec3 relPos = secOrigin + vec3(qx + xz.x, qy + v, qz + xz.y) - u_CameraPos;
-            vec2 tileUV = clamp(vec2(u, 1.0 - v), vec2(0.015), vec2(0.985));
+            vec2 tileUV = clamp(vec2(u, 1.0 - v), vec2(0.035), vec2(0.965));
             writeTerrainVertex(outQuad * 4u + uint(vtx), relPos, packedColor,
                     atlasMin + tileUV * atlasSize, packedLight, packedN, mcEntity, midTex, packedT);
         }
