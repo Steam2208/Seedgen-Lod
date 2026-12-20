@@ -232,8 +232,12 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, dhCross.contains("u_MinCrossDist"));
             assertEquals(true, dhCross.contains("u_FoliageEntityId"));
             assertEquals(true, dhCross.contains("sampleSunVisibility"));
+            assertEquals(true, dhCross.contains("uniform int u_ShadowPass;")
+                    && dhCross.contains("if (u_ShadowPass != 0 && back != 0u)"),
+                    "DH cross-foliage expand shader must support shadow-pass single-sided expansion");
             assertEquals(true, dhCrossDepth.contains("u_CombinedMaskDepth"));
             assertEquals(true, dhCrossDepth.contains("u_PostCrossDepth"));
+            assertNotNull(IrisCompat.class.getDeclaredMethod("getShadowTerrainCutoutShader"));
         }
 
         assertEquals(false, dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.isDhModLoaded());
