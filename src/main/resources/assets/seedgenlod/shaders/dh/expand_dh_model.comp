@@ -146,12 +146,21 @@ void main() {
     uint firstQuad = cmd.first / 6u;
 
     for (uint q = gl_LocalInvocationID.x; q < quadCount; q += 64u) {
+        ModelQuad mq = modelQuads[firstQuad + q];
+        if (u_ShadowPass != 0) {
+            float minY = min(min(mq.p0u0.y, mq.p1u1.y), min(mq.p2u2.y, mq.p3u3.y));
+            float maxY = max(max(mq.p0u0.y, mq.p1u1.y), max(mq.p2u2.y, mq.p3u3.y));
+            float baseY = floor(minY + 1e-4);
+            if ((maxY - baseY) < 0.25) {
+                continue;
+            }
+        }
+
         uint outQuad = atomicAdd(opaqueQuads, 1u);
         if (outQuad >= u_MaxOpaqueQuads) {
             continue;
         }
 
-        ModelQuad mq = modelQuads[firstQuad + q];
         SectionMeta sec = sections[mq.meta.y];
         vec3 secOrigin = vec3(sec.originAndScale.xyz);
 
