@@ -7,6 +7,7 @@
   "client": [
     "IrisCameraUniformsMixin",
     "IrisSodiumProgramsMixin",
+    "IrisShaderCreatorMixin",
     "IrisCommonUniformsMixin",
     "IrisSamplersPipelineMixin",
     "IrisCompositeRendererMixin",
