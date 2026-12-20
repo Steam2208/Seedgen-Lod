@@ -392,6 +392,8 @@ final class GlslPatchVerificationTest {
         assertEquals(true, patchedBlissComposite2.contains("float LM_shadowMapFallback = ((min(max(lightmapY - 0.8f, 0.0f) * 25, 1.0f)) * seedgen_sampleCompositeSunVisibility());"));
         assertEquals(1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt());
 
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        assertEquals(false, IrisCompat.shouldSuppressDhVertexSkyLightShadow());
         String blissLightmapComposite2 = """
                 #version 330 core
                 uniform sampler2D depthtex1;
@@ -409,12 +411,13 @@ final class GlslPatchVerificationTest {
                 """;
         String patchedBlissLightmap = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
                 "composite2", blissLightmapComposite2);
-        assertEquals(true, patchedBlissLightmap.contains(
-                "if (u_SeedgenShadowEnabled != 0) { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, seedgen_sampleCompositeSunVisibility())); }"));
+        assertFalse(patchedBlissLightmap.contains("0.763f"));
+        assertFalse(patchedBlissLightmap.contains("lightmap.y = min("));
         assertEquals(true, patchedBlissLightmap.contains(
                 "float LM_shadowMapFallback = ((min(max(lightmap.y - 0.8f, 0.0f) * 25, 1.0f)) * seedgen_sampleCompositeSunVisibility());"));
         assertEquals(true, patchedBlissLightmap.contains(
                 "vec3 Direct_SSS = (SubsurfaceScattering_sun(vec3(1.0f), 0.0f, 1.0f, 0.5f, 0.0f, 0.0f) * seedgen_sampleCompositeSunVisibility());"));
+        assertEquals(true, IrisCompat.shouldSuppressDhVertexSkyLightShadow());
 
         // Bliss composite VPS blocker search pass must NOT be treated as a surface pass
         String blissCompositeBlocker = """
@@ -690,7 +693,7 @@ final class GlslPatchVerificationTest {
         assertEquals(true, outC1.contains("(light_color * cloud_shadows * seedgen_dhWaterSunVis)"));
         assertEquals(true, outC1.contains("* light_color * cloud_shadows * seedgen_dhWaterSunVis * fog_visibility;"));
 
-        // Verify Bliss composite2 guards lightmap.y clamping to above-water only when isEyeInWater is declared
+        // Verify Bliss composite2 preserves lightmap.y (no underwater or above-water ambient dimming)
         String blissUnderwaterComposite2 = """
                 #version 330 core
                 uniform sampler2D depthtex1;
@@ -707,8 +710,63 @@ final class GlslPatchVerificationTest {
                 """;
         String patchedBlissUnderwater = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
                 "composite2", blissUnderwaterComposite2);
+        assertFalse(patchedBlissUnderwater.contains("0.763f"));
+        assertFalse(patchedBlissUnderwater.contains("lightmap.y = min("));
         assertEquals(true, patchedBlissUnderwater.contains(
-                "if (u_SeedgenShadowEnabled != 0 && isEyeInWater == 0) { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, seedgen_sampleCompositeSunVisibility())); }"));
+                "float LM_shadowMapFallback = ((min(max(lightmap.y - 0.8f, 0.0f) * 25, 1.0f)) * seedgen_sampleCompositeSunVisibility());"));
+
+        // Verify Complementary deferred1 GetLODShadows suppresses duplicate DH vertex skyLight darkening without mutating GLSL
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        assertEquals(false, IrisCompat.shouldSuppressDhVertexSkyLightShadow());
+        String complementaryDeferred1 = """
+                #version 330 compatibility
+                uniform sampler2D depthtex0;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjection;
+                uniform mat4 dhProjectionInverse;
+                float GetLODShadows(vec3 vp, vec3 nvp, sampler2D dt, mat4 p, mat4 pi, float d) { return 1.0; }
+                void main() {
+                    vec4 color = vec4(1.0);
+                    color.rgb *= 0.5 + 0.5 * GetLODShadows(vec3(0.0), vec3(0.0), dhDepthTex, dhProjection, dhProjectionInverse, 0.5);
+                    gl_FragData[0] = color;
+                }
+                """;
+        assertEquals(complementaryDeferred1, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred1", complementaryDeferred1));
+        assertEquals(true, IrisCompat.shouldSuppressDhVertexSkyLightShadow());
+
+        // Verify Sildur-style composite (godrays only, no shadowtex and no GetLODShadows) keeps DH vertex skyLight shadows enabled
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        String sildurComposite = """
+                #version 120
+                uniform sampler2D depthtex0;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjectionInverse;
+                void main() {
+                    float d = texture2D(dhDepthTex, vec2(0.5)).x;
+                    gl_FragData[0] = vec4(d);
+                }
+                """;
+        assertEquals(sildurComposite, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite", sildurComposite));
+        assertEquals(false, IrisCompat.shouldSuppressDhVertexSkyLightShadow());
+
+        // Verify Photon deferred4 deferred DH lighting pass suppresses DH vertex skyLight darkening
+        String photonDhCheck = """
+                #version 400 compatibility
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjectionInverse;
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                void main() {
+                    float a = texture(shadowtex0, vec2(0.5)).x;
+                    float b = shadow2D(shadowtex1, vec3(0.5)).x;
+                    gl_FragColor = vec4(a * b);
+                }
+                """;
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader("deferred4", photonDhCheck);
+        assertEquals(true, IrisCompat.shouldSuppressDhVertexSkyLightShadow());
 
         // Verify Photon dh_terrain.fsh overdraw fade discard is neutralized without touching dh_water
         String photonDhTerrain = """
