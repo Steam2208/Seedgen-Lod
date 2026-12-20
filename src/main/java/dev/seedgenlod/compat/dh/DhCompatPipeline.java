@@ -313,6 +313,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         Vec3 prevCam = frameCamPos;
 
         int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
         int prevProg = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
         int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
@@ -333,12 +334,19 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                     shOriginX, shOriginY, shOriginZ,
                     dhVaoOpaque, expandedArena.getDrawSsbo(), ExpandedQuadArena.OPAQUE_CMD_OFFSET
             );
+            if (crossFoliagePass != null && (!Config.SPEC.isLoaded() || Config.RENDER_SMALL_PLANTS.get())) {
+                crossFoliagePass.renderShadow(
+                        arena, expandedArena.getSharedEbo(),
+                        shadowProj, shadowModelView, camPos,
+                        lodHorizon, vanillaCoverage);
+            }
         } finally {
             dhOriginX = prevOriginX;
             dhOriginY = prevOriginY;
             dhOriginZ = prevOriginZ;
             frameCamPos = prevCam;
             GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+            GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, prevReadFbo);
             GL20C.glUseProgram(prevProg);
             GL30C.glBindVertexArray(prevVao);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
