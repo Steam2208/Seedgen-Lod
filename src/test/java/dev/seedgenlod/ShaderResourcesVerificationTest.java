@@ -375,4 +375,23 @@ final class ShaderResourcesVerificationTest {
         assertEquals(true, dev.seedgenlod.render.common.LodGpuProfiler.CpuPhase.TRANSLUCENT.ordinal() >= 0);
     }
 
+    @Test
+    void dhCutoutModelShaderPreservesFloatPositionsAtlasUvsAndSkipsFlatShadows() throws Exception {
+        try (var cutoutIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_cutout_model.comp");
+             var dhModelIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_model.comp")) {
+            assertNotNull(cutoutIn, "expand_dh_cutout_model.comp must exist");
+            assertNotNull(dhModelIn, "expand_dh_model.comp must exist");
+            String cutout = new String(cutoutIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dhModel = new String(dhModelIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+
+            assertEquals(true, cutout.contains("vec3 relPos = secOrigin + positions[vtx] - u_CameraPos;"),
+                    "Cutout DH model expand must emit floating-point camera-relative positions to avoid floor Z-fighting");
+            assertEquals(true, cutout.contains("uvs[vtx]") && cutout.contains("u_VanillaChunkMask") && cutout.contains("u_MaxCrossDist"));
+            assertEquals(false, cutout.contains("ivec3(round("),
+                    "Cutout DH model expand must never snap model vertices to integer block coordinates");
+            assertEquals(true, dhModel.contains("(maxY - baseY) < 0.25"),
+                    "Shadow-only DH model expand must skip flat ground-cover models like pink petals");
+        }
+    }
+
 }
