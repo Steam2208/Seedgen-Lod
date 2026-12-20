@@ -3,6 +3,7 @@ package dev.seedgenlod.client.ui;
 import dev.seedgenlod.Config;
 import dev.seedgenlod.ServerConfig;
 import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.lod.LodDetailPreset;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Tabbed client/server configuration screen separating General, Shadows & Quality,
@@ -167,6 +169,14 @@ public final class SeedgenConfigScreen extends Screen {
 
     private OptionsTab buildShadowsQualityTab() {
         OptionsTab tab = new OptionsTab(1, Component.translatable("seedgenlod.configuration.tab.shadows_quality"));
+        tab.addEnumStepper(
+                "seedgenlod.configuration.lodDetailQuality",
+                Config.LOD_DETAIL_QUALITY,
+                LodDetailPreset.values(),
+                preset -> Component.translatable(preset.translationKey()),
+                Component.translatable("seedgenlod.configuration.tooltip.lodDetailQuality"),
+                false
+        );
         tab.addBoolean("seedgenlod.configuration.nearLodShadows", Config.NEAR_LOD_SHADOWS,
                 Component.translatable("seedgenlod.configuration.tooltip.nearLodShadows"), false);
         tab.addBoolean("seedgenlod.configuration.terrainSunShadows", Config.TERRAIN_SUN_SHADOWS,
@@ -252,6 +262,31 @@ public final class SeedgenConfigScreen extends Screen {
             pendingEntries.add(pending);
 
             CycleButton<Boolean> btn = CycleButton.onOffBuilder(initial)
+                    .displayOnlyValue()
+                    .create(0, 0, 110, 20, Component.translatable(langKey), (b, val) -> pending.set(val));
+            if (tooltip != null) {
+                btn.setTooltip(Tooltip.create(tooltip));
+            }
+            list.addOption(Component.translatable(langKey), btn);
+        }
+
+        <E extends Enum<E>> void addEnumStepper(
+                String langKey,
+                ModConfigSpec.EnumValue<E> configVal,
+                E[] values,
+                Function<E, Component> labeler,
+                @Nullable Component tooltip,
+                boolean isServer
+        ) {
+            E initial = (isServer ? ServerConfig.SPEC.isLoaded() : Config.SPEC.isLoaded())
+                    ? configVal.get()
+                    : configVal.getDefault();
+            PendingEntry<E> pending = new PendingEntry<>(configVal, initial, isServer);
+            pendingEntries.add(pending);
+
+            CycleButton<E> btn = CycleButton.builder(labeler)
+                    .withValues(values)
+                    .withInitialValue(initial)
                     .displayOnlyValue()
                     .create(0, 0, 110, 20, Component.translatable(langKey), (b, val) -> pending.set(val));
             if (tooltip != null) {
