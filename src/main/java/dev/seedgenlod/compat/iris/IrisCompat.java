@@ -128,4 +128,8 @@ public final class IrisCompat implements ModCompat {
     public static void registerSeedgenShadowSamplers(@Nullable Object samplerHolder) {
         IrisShadowBridge.registerSeedgenShadowSamplers(samplerHolder);
     }
+
+    public static boolean shouldSuppressDhVertexSkyLightShadow() {
+        return IrisSodiumShadowPatcher.shouldSuppressDhVertexSkyLightShadow();
+    }
 }

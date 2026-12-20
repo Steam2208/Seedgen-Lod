@@ -43,8 +43,8 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern WATER_FOG_SIMPLE_CALL_PATTERN = Pattern.compile(
             "(?m)^(\\s*)mat2x3\\s+water_fog\\s*=\\s*water_fog_simple\\s*\\("
     );
-    private static final Pattern EYE_IN_WATER_UNIFORM_PATTERN = Pattern.compile(
-            "\\buniform\\s+int\\s+isEyeInWater\\b"
+    private static final Pattern DH_SCREEN_SPACE_SHADOW_PATTERN = Pattern.compile(
+            "\\bGetLODShadows\\s*\\("
     );
 
     private static final String VERT_INIT_CALL = "_vert_init();";
@@ -234,6 +234,8 @@ public final class IrisSodiumShadowPatcher {
     private static volatile boolean sodiumHookActive = false;
     private static volatile boolean sodiumShadowFragActive = false;
     private static volatile boolean compositeShadowHookActive = false;
+    private static volatile boolean compositeDhShadowHookActive = false;
+    private static volatile boolean dhScreenSpaceShadowActive = false;
 
     private IrisSodiumShadowPatcher() {
     }
@@ -249,10 +251,23 @@ public final class IrisSodiumShadowPatcher {
     public static void resetPipelineHooks() {
         sodiumShadowFragActive = false;
         compositeShadowHookActive = false;
+        compositeDhShadowHookActive = false;
+        dhScreenSpaceShadowActive = false;
     }
 
     public static int getSubtleVertexTintInt() {
         return (sodiumShadowFragActive || compositeShadowHookActive) ? 1 : 0;
+    }
+
+    /**
+     * Returns {@code true} when DH LOD vertex {@code skyLight} should stay unattenuated by the
+     * mountain clipmap: either a deferred/composite lighting pass already gates direct sunlight on
+     * DH pixels via {@code dhDepthTex} (preserving native sky ambient in Bliss, Photon, etc.), or
+     * the shaderpack already applies its own screen-space DH shadows (e.g. Complementary
+     * {@code GetLODShadows}), where lowering vertex {@code skyLight} would double-darken shadows.
+     */
+    public static boolean shouldSuppressDhVertexSkyLightShadow() {
+        return compositeDhShadowHookActive || dhScreenSpaceShadowActive;
     }
 
     public static boolean shouldPatchPassName(String passName) {
@@ -329,6 +344,16 @@ public final class IrisSodiumShadowPatcher {
         if (passName == null || fragSrc == null || fragSrc.isEmpty()) {
             return fragSrc;
         }
+        if ((passName.startsWith("deferred") || passName.startsWith("composite"))
+                && fragSrc.contains("dhDepthTex")
+                && DH_SCREEN_SPACE_SHADOW_PATTERN.matcher(fragSrc).find()) {
+            if (!dhScreenSpaceShadowActive) {
+                dhScreenSpaceShadowActive = true;
+                SeedgenLodMod.LOGGER.info(
+                        "Detected native screen-space DH shadows in '{}'; suppressing duplicate DH vertex skyLight darkening",
+                        passName);
+            }
+        }
         String result = fragSrc;
         if (!result.contains(FRAG_SENTINEL)) {
             result = patchCompositeShadowPasses(passName, result);
@@ -366,10 +391,11 @@ public final class IrisSodiumShadowPatcher {
             return fragSrc;
         }
         int mainPos = mainAfterRewrite.start();
+        boolean hasDhDepthFallback = rewritten.contains("dhDepthTex") && rewritten.contains("dhProjectionInverse");
         if (surfacePass) {
             // Photon skips shadowtex lookups past min(shadowDistance, far); extend distance fade to shadowDistance
             // when near-LOD shadows are active and gate distant SSRT/lightmap shadows with the mountain clipmap.
-            if (rewritten.contains("dhDepthTex") && rewritten.contains("dhProjectionInverse")) {
+            if (hasDhDepthFallback) {
                 rewritten = rewriteMinShadowDistanceFar(rewritten, mainPos);
                 mainAfterRewrite = MAIN_PATTERN.matcher(rewritten);
                 if (!mainAfterRewrite.find()) {
@@ -399,7 +425,11 @@ public final class IrisSodiumShadowPatcher {
 
         if (surfacePass) {
             compositeShadowHookActive = true;
-            SeedgenLodMod.LOGGER.info("Patched Iris composite fragment shader '{}' shadowmap lookups (depth={})", passName, depthSampler);
+            if (hasDhDepthFallback) {
+                compositeDhShadowHookActive = true;
+            }
+            SeedgenLodMod.LOGGER.info("Patched Iris composite fragment shader '{}' shadowmap lookups (depth={}, dhFallback={})",
+                    passName, depthSampler, hasDhDepthFallback);
         } else {
             SeedgenLodMod.LOGGER.info("Patched Iris volumetric/deferred pass '{}' cave godray gate", passName);
         }
@@ -755,17 +785,9 @@ public final class IrisSodiumShadowPatcher {
         fbMatcher.region(mainPos, result.length());
         if (fbMatcher.find()) {
             String rhs = fbMatcher.group(1).trim();
-            // Match DH dhLightMeta (skyLight 15 -> 11 => ~0.763 in Bliss) so Bliss's pow(lightmap.y, 15.0)
-            // open-sky ambient boost does not wash out mountain shadows on vanilla terrain vs adjacent DH LODs.
-            // Skip underwater (isEyeInWater == 1) where Bliss uses lightmap.y for underwater ambient & depth.
-            String eyeWaterGuard = EYE_IN_WATER_UNIFORM_PATTERN.matcher(result).find()
-                    ? " && isEyeInWater == 0"
-                    : "";
-            String lightmapMatch = rhs.contains("lightmap.y")
-                    ? "if (u_SeedgenShadowEnabled != 0" + eyeWaterGuard + ") { lightmap.y = min(lightmap.y, mix(0.763f, 1.0f, " + gateExpr + ")); }\n"
-                    : "";
+            // Gate direct sunlight fallback without lowering lightmap.y so Bliss's pow(lightmap.y, 15.0)
+            // indirect sky ambient matches native shadowmap shadows on both vanilla terrain and DH LODs.
             result = result.substring(0, fbMatcher.start())
-                    + lightmapMatch
                     + "float LM_shadowMapFallback = ((" + rhs + ") * " + gateExpr + ");"
                     + result.substring(fbMatcher.end());
         }
