@@ -861,6 +861,7 @@ final class GlslPatchVerificationTest {
 
     @Test
     void vanillaTerrainCutoutShadersReceiveMountainClipmapShadows() throws Exception {
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
         String vanillaCutoutVert = """
                 #version 330 core
                 in vec3 iris_Position;
@@ -870,38 +871,77 @@ final class GlslPatchVerificationTest {
                     gl_Position = vec4(iris_Position + iris_ChunkOffset, 1.0);
                 }
                 """;
-        String patchedVert = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainVertexShader(
-                "terrain_cutout", vanillaCutoutVert);
-        assertEquals(true, patchedVert.contains("out float v_SeedgenSunVis;"));
-        assertEquals(true, patchedVert.contains("vec3 seedgenWorldPos = (iris_Position + iris_ChunkOffset) + u_SeedgenCamPos;"));
-        assertEquals(true, patchedVert.contains("seedgen_applyVanillaSunShadow();"));
-        assertEquals(patchedVert, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainVertexShader(
-                "terrain_cutout", patchedVert), "Vanilla terrain vertex patch must be idempotent");
-        assertEquals(vanillaCutoutVert, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainVertexShader(
-                "shadow_terrain_cutout", vanillaCutoutVert), "Shadow passes must not be patched");
-        assertEquals(vanillaCutoutVert, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainVertexShader(
-                "entities", vanillaCutoutVert), "Non-terrain passes must not be patched");
-
         String complementaryCutoutFrag = """
                 #version 330 core
                 uniform sampler2DShadow shadowtex0;
-                void DoLighting(inout vec3 shadowMult, float lightmapY2, float shadowMixer) {
+                void DoLighting(inout vec4 color, inout vec3 shadowMult, float lightmapY2, float shadowMixer) {
                     float skyLightShadowMult = pow2(pow2(lightmapY2));
                     float s = shadow2D(shadowtex0, vec3(0.5)).x;
                     shadowMult = mix(vec3(skyLightShadowMult), vec3(s), shadowMixer);
                 }
                 void main() {
+                    vec4 color = vec4(1.0);
                     vec3 shadowMult = vec3(1.0);
-                    DoLighting(shadowMult, 1.0, 0.5);
+                    DoLighting(color, shadowMult, 1.0, 0.5);
                 }
                 """;
-        String patchedFrag = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainFragmentShader(
-                "terrain_cutout", complementaryCutoutFrag);
-        assertEquals(true, patchedFrag.contains("in float v_SeedgenSunVis;"));
-        assertEquals(true, patchedFrag.contains("seedgen_applyShadowSample(shadow2D(shadowtex0, vec3(0.5)), seedgen_fragSunVis())"));
-        assertEquals(true, patchedFrag.contains("float skyLightShadowMult = ((pow2(pow2(lightmapY2))) * seedgen_fragSunVis());"));
-        assertEquals(complementaryCutoutFrag, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainFragmentShader(
-                "shadow_terrain_cutout", complementaryCutoutFrag));
+
+        // Deferred pack (no DoLighting, no shadow sampler): neither stage may be modified.
+        String deferredFrag = """
+                #version 330 core
+                out vec4 fragColor;
+                void main() {
+                    fragColor = vec4(1.0);
+                }
+                """;
+        String[] deferredRes = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainShaders(
+                "terrain_cutout", vanillaCutoutVert, deferredFrag);
+        assertEquals(vanillaCutoutVert, deferredRes[0]);
+        assertEquals(deferredFrag, deferredRes[1]);
+        assertFalse(dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.isVanillaTerrainShadowFragActive());
+
+        // Non-terrain and shadow passes must not be patched.
+        String[] shadowRes = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainShaders(
+                "shadow_terrain_cutout", vanillaCutoutVert, complementaryCutoutFrag);
+        assertEquals(vanillaCutoutVert, shadowRes[0]);
+        assertEquals(complementaryCutoutFrag, shadowRes[1]);
+        String[] entityRes = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainShaders(
+                "entities", vanillaCutoutVert, complementaryCutoutFrag);
+        assertEquals(vanillaCutoutVert, entityRes[0]);
+        assertEquals(complementaryCutoutFrag, entityRes[1]);
+
+        // Complementary-style DoLighting path: clipmap sampled in fragment shader, zero vertex texture fetches.
+        String[] patchedComp = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainShaders(
+                "terrain_cutout", vanillaCutoutVert, complementaryCutoutFrag);
+        assertEquals(true, patchedComp[0].contains("out vec3 v_SeedgenRelPos;"));
+        assertEquals(true, patchedComp[0].contains("out float v_SeedgenCaveBlock;"));
+        assertFalse(patchedComp[0].contains("textureLod("), "Vertex shader must not sample clipmap textures");
+        assertEquals(true, patchedComp[1].contains("in vec3 v_SeedgenRelPos;"));
+        assertEquals(true, patchedComp[1].contains("seedgen_sampleSunVisibility(seedgenWorldPos)"));
+        assertEquals(true, patchedComp[1].contains("shadowMult *= vec3(seedgen_fragSunVis());"));
+        assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.isVanillaTerrainShadowFragActive());
+        assertEquals(0, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.getSubtleVertexTintInt(),
+                "Vanilla terrain patch must not mutate sodiumShadowFragActive");
+
+        String[] patchedTwice = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainShaders(
+                "terrain_cutout", patchedComp[0], patchedComp[1]);
+        assertEquals(patchedComp[0], patchedTwice[0], "Vanilla terrain vertex patch must be idempotent");
+        assertEquals(patchedComp[1], patchedTwice[1], "Vanilla terrain fragment patch must be idempotent");
+
+        // Generic forward shadow2D pack without DoLighting: rewrites shadow2D and skyLightShadowMult in fragment shader.
+        String forwardFrag = """
+                #version 330 core
+                uniform sampler2DShadow shadowtex0;
+                void main() {
+                    float skyLightShadowMult = pow2(1.0);
+                    float s = shadow2D(shadowtex0, vec3(0.5)).x;
+                    gl_FragColor = vec4(skyLightShadowMult * s);
+                }
+                """;
+        String[] patchedFwd = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchVanillaTerrainShaders(
+                "terrain_cutout", vanillaCutoutVert, forwardFrag);
+        assertEquals(true, patchedFwd[1].contains("seedgen_applyShadowSample(shadow2D(shadowtex0, vec3(0.5)), seedgen_fragSunVis())"));
+        assertEquals(true, patchedFwd[1].contains("float skyLightShadowMult = ((pow2(1.0)) * seedgen_fragSunVis());"));
 
         String mixinsJson = Files.readString(Path.of("src/main/resources/seedgenlod.iris.mixins.json"));
         assertEquals(true, mixinsJson.contains("\"IrisShaderCreatorMixin\""));
