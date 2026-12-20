@@ -835,4 +835,35 @@ final class RenderMathVerificationTest {
                 0.0, 300.0, 0.0, 10, 10, 60, 64, 500.0, 500.0, 250.0));
     }
 
+    @Test
+    void shadowFrustumPlanesPreserveOrthoSideBoundsWithoutClippingSunwardNearLods() {
+        // Complementary/Sildur's Iris default: halfPlane=192, near=-100.05, far=156.0
+        Matrix4f shadowProj = new Matrix4f().setOrthoSymmetric(384.0f, 384.0f, -100.05f, 156.0f);
+        Vector4f[] planes = new Vector4f[6];
+        for (int i = 0; i < 6; i++) {
+            planes[i] = new Vector4f();
+        }
+        LodRenderer.extractShadowFrustumPlanes(shadowProj, planes);
+
+        // Sunward LOD0 pine tree at z = +130m (beyond -nearPlane = 100.05m) inside ±192m light column must NOT be culled
+        assertEquals(true, isPointInPlanes(planes, 0.0f, 0.0f, 130.0f));
+        assertEquals(true, isPointInPlanes(planes, 180.0f, -180.0f, 220.0f));
+        assertEquals(true, isPointInPlanes(planes, 0.0f, 0.0f, -220.0f));
+
+        // Sections outside the ±192m orthographic side planes must still be culled
+        assertEquals(false, isPointInPlanes(planes, 220.0f, 0.0f, 0.0f));
+        assertEquals(false, isPointInPlanes(planes, -220.0f, 0.0f, 0.0f));
+        assertEquals(false, isPointInPlanes(planes, 0.0f, 220.0f, 0.0f));
+        assertEquals(false, isPointInPlanes(planes, 0.0f, -220.0f, 0.0f));
+    }
+
+    private static boolean isPointInPlanes(Vector4f[] planes, float x, float y, float z) {
+        for (Vector4f p : planes) {
+            if (p.x * x + p.y * y + p.z * z + p.w < 0.0f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
 }

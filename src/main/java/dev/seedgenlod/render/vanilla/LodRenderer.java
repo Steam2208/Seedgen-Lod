@@ -144,7 +144,7 @@ public final class LodRenderer {
         }
         long dhShStart = System.nanoTime();
         shadowViewProjScratch.set(shadowProj).mul(shadowModelView);
-        extractFrustumPlanes(shadowViewProjScratch, shadowFrustumPlanes);
+        extractShadowFrustumPlanes(shadowViewProjScratch, shadowFrustumPlanes);
         frustumHiZStage.runFrustumCullForPlanes(
                 arena, camPos, vanillaCutoffBlocks, maxShadowDist, maxShadowDist,
                 sectionCount, shadowFrustumPlanes, false, 1.0f, vanillaCoverage, true);
@@ -780,6 +780,22 @@ public final class LodRenderer {
             return true;
         }
         return lightEngine.lightOnInSection(net.minecraft.core.SectionPos.of(pos, 0));
+    }
+
+    /**
+     * Extracts orthographic shadow frustum planes for near-LOD shadow culling.
+     *
+     * <p>Keeps the 4 exact light-space side planes ({@code Left/Right/Bottom/Top} at
+     * {@code ±halfPlaneLength}) and disables the un-scaled near/far Z planes: shaderpacks
+     * using Iris's default {@code shadowNearPlane = -100.05} / {@code shadowFarPlane = +156.0}
+     * (e.g. Complementary, Sildur's) compress {@code gl_Position.z} by {@code 0.2x} in
+     * {@code shadow.vsh} so sunward occluders 100-500 blocks away cast shadows into vanilla
+     * chunks; culling against the un-scaled near plane drops near-ring LODs past 100m.</p>
+     */
+    public static void extractShadowFrustumPlanes(Matrix4f m, Vector4f[] planes) {
+        extractFrustumPlanes(m, planes);
+        planes[4].set(0.0f, 0.0f, 0.0f, 1.0f);
+        planes[5].set(0.0f, 0.0f, 0.0f, 1.0f);
     }
 
     private static void extractFrustumPlanes(Matrix4f m, Vector4f[] planes) {
