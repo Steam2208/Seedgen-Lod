@@ -266,11 +266,11 @@ void main() {
         float baseG = (float((color >> 8u)  & 0xFFu) / 255.0) * shade;
         float baseB = (float(color          & 0xFFu) / 255.0) * shade;
 
-        // Omit foliage mc_Entity (e.g. Complementary 10005 / subsurfaceMode=1) so backlit LOD0
-        // grass does not blow out to pure white SSS or bypass directional shading on slopes.
         uint mcEntity = 0xFFFFFFFFu;
         if (isEmissive && u_EmissiveEntityId >= 0) {
             mcEntity = (uint(u_EmissiveEntityId) & 0xFFFFu) | 0xFFFF0000u;
+        } else if (u_FoliageEntityId >= 0) {
+            mcEntity = (uint(u_FoliageEntityId) & 0xFFFFu) | 0xFFFF0000u;
         }
 
         vec2 p0;
@@ -284,7 +284,10 @@ void main() {
         }
         vec2 midTex = atlasMin + 0.5 * atlasSize;
         vec3 tanVec = normalize(vec3(p1.x - p0.x, 0.0, p1.y - p0.y));
-        uint packedN = packSigned4(vec4(0.0, 1.0, 0.0, 0.0));
+        // True CCW front-face normal for vertical cross quads (matches vanilla block/cross.json).
+        // Using a fake upward (0,1,0) normal causes GGX specular division-by-dotLH^2 blowout when looking toward the sun.
+        vec3 normVec = normalize(cross(tanVec, vec3(0.0, 1.0, 0.0)));
+        uint packedN = packSigned4(vec4(normVec, 0.0));
         uint packedT = packSigned4(vec4(tanVec, 1.0));
         for (int vtx = 0; vtx < 4; vtx++) {
             int c = NEG_MAP[vtx];
