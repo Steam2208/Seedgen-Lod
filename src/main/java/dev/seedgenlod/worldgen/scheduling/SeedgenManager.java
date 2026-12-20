@@ -184,10 +184,12 @@ public final class SeedgenManager {
             activePyramid.setPriorityCenterChunk(playerChunk.x, playerChunk.z);
         }
         int radius = Config.LOD_DISTANCE_CHUNKS.get();
+        float detailScale = Config.getActiveDetailPreset().distanceScale();
         dev.seedgenlod.lod.LodQuadTree qt = this.quadTree;
         double altAboveGround = qt != null ? qt.getLastAltitudeAboveGround() : 0.0;
         double altThreshold = Config.SPEC.isLoaded() ? Config.ALTITUDE_DEGRADE_THRESHOLD.get() : 96.0;
         queue.setMinAltitudeLod(dev.seedgenlod.lod.LodQuadTree.computeMinAltitudeLod(altAboveGround, altThreshold));
+        queue.setDetailScale(detailScale);
         queue.recenterIfMoved(playerChunk.x, playerChunk.z, radius);
 
         boolean spyglassZoom = qt != null && qt.isSpyglassZoomActive();
@@ -351,7 +353,7 @@ public final class SeedgenManager {
                 if (missingHealingQueue.isEmpty()) {
                     int px = playerChunk.x;
                     int pz = playerChunk.z;
-                    int healRadius = Math.min(SpiralChunkQueue.getRingMaxChunks(0), radius);
+                    int healRadius = Math.min(SpiralChunkQueue.getRingMaxChunks(0, detailScale), radius);
                     executor.execute(() -> {
                         if (this.activeGenerator != generator) {
                             return;
@@ -364,7 +366,7 @@ public final class SeedgenManager {
                         if (Config.FAST_SURFACE_MODE.get() || Config.USE_AUTONOMOUS_ENGINE.get()) {
                             for (int healLevel = 1; healLevel <= 6; healLevel++) {
                                 int scale = 1 << healLevel;
-                                int maxR = Math.min(SpiralChunkQueue.getRingMaxChunks(healLevel) / scale,
+                                int maxR = Math.min(SpiralChunkQueue.getRingMaxChunks(healLevel, detailScale) / scale,
                                         Math.max(8, radius / scale));
                                 int limit = (healLevel <= 2) ? 24 : 16;
                                 for (Long mk : pyramid.findMissingNearColumns(
@@ -393,7 +395,9 @@ public final class SeedgenManager {
             if (pyramid != null) {
                 int px = playerChunk.x;
                 int pz = playerChunk.z;
-                int lod0Keep = Math.max(30, mc.options.getEffectiveRenderDistance() + 12);
+                int lod0Keep = Math.max(
+                        dev.seedgenlod.lod.LodDetailPreset.scaleRadiusChunks(30, detailScale, 12),
+                        mc.options.getEffectiveRenderDistance() + 12);
                 dev.seedgenlod.lod.LodQuadTree evictQt = this.quadTree;
                 double evictAlt = evictQt != null ? evictQt.getLastAltitudeAboveGround() : 0.0;
                 int fcx = evictQt != null ? evictQt.getPinnedFocusChunkX() : 0;
@@ -403,7 +407,7 @@ public final class SeedgenManager {
                     var evicted = pyramid.evictDistantFineLods(
                             px, pz, lod0Keep, true,
                             evictQt != null ? evictQt::isColumnGpuReady : null,
-                            evictAlt, altThreshold, fcx, fcz, fRad
+                            evictAlt, altThreshold, fcx, fcz, fRad, detailScale
                     );
                     queue.forgetAll(evicted);
                     var horizonEvicted = pyramid.evictBeyondRenderDistance(px, pz, radius);
@@ -702,6 +706,7 @@ public final class SeedgenManager {
                 this.activeAutonomousEngine = null;
             }
         }
+        this.queue.setDetailScale(Config.getActiveDetailPreset().distanceScale());
         this.queue.reset(playerChunk.x, playerChunk.z, Config.LOD_DISTANCE_CHUNKS.get());
         SeedgenLodMod.LOGGER.info(
                 "Started seedgen session for {} ({}) with seed {}",

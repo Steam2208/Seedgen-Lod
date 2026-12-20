@@ -866,4 +866,90 @@ final class RenderMathVerificationTest {
         return true;
     }
 
+    @Test
+    void lodDetailPresetsScaleSseThresholdsEvictionAndSpiralRingsMonotonically() {
+        var presets = dev.seedgenlod.lod.LodDetailPreset.values();
+        assertEquals(1.0f, dev.seedgenlod.lod.LodDetailPreset.MEDIUM.distanceScale(), 1e-6f);
+        assertEquals(dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.splitSseThreshold(), 1e-5f);
+        assertEquals(dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE,
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.mergeSseThreshold(), 1e-5f);
+        assertEquals(320.0f, dev.seedgenlod.lod.LodQuadTree.computeNaturalLod0DistBlocks(
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.splitSseThreshold()), 1e-4f);
+
+        for (int i = 0; i < presets.length; i++) {
+            var p = presets[i];
+            assertEquals(true, p.splitSseThreshold() > p.mergeSseThreshold(),
+                    "Preset " + p + " must preserve split > merge SSE hysteresis");
+            if (i > 0) {
+                var prev = presets[i - 1];
+                assertEquals(true, p.distanceScale() > prev.distanceScale());
+                assertEquals(true, p.splitSseThreshold() < prev.splitSseThreshold());
+                assertEquals(true, dev.seedgenlod.lod.LodQuadTree.computeNaturalLod0DistBlocks(p.splitSseThreshold())
+                        > dev.seedgenlod.lod.LodQuadTree.computeNaturalLod0DistBlocks(prev.splitSseThreshold()));
+            }
+        }
+
+        // Default MEDIUM keep radii and spiral limits match baseline constants
+        int[] medKeep = LodWorldPyramid.computeFineKeepRadii(30, 0.0, 96.0, 1.0f);
+        assertEquals(36, medKeep[0]);
+        assertEquals(60, medKeep[1]);
+        assertEquals(112, medKeep[2]);
+        assertEquals(192, medKeep[3]);
+
+        int[] ultraKeep = LodWorldPyramid.computeFineKeepRadii(30, 0.0, 96.0,
+                dev.seedgenlod.lod.LodDetailPreset.ULTRA.distanceScale());
+        for (int lvl = 0; lvl < 4; lvl++) {
+            assertEquals(true, ultraKeep[lvl] > medKeep[lvl], "ULTRA keep radius must exceed MEDIUM at level " + lvl);
+        }
+
+        int medRing0 = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMaxChunks(0, 1.0f);
+        int ultraRing0 = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMaxChunks(
+                0, dev.seedgenlod.lod.LodDetailPreset.ULTRA.distanceScale());
+        int lowRing0 = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMaxChunks(
+                0, dev.seedgenlod.lod.LodDetailPreset.VERY_LOW.distanceScale());
+        assertEquals(24, medRing0);
+        assertEquals(48, ultraRing0);
+        assertEquals(true, lowRing0 < medRing0);
+
+        // Verify LodQuadTree actually splits a 360m-away LOD1 column into LOD0 under ULTRA but keeps LOD1 under MEDIUM
+        var qt = new dev.seedgenlod.lod.LodQuadTree();
+        for (int l = 7; l >= 1; l--) {
+            int sx = Math.floorDiv(23, 1 << l);
+            qt.setColumnGpuReady(l, sx, 0, true);
+        }
+        // Populate all 4 children of LOD1 (sx=11, sz=0) -> LOD0 (22..23, 0..1), located at x = 352..384m
+        int lod1Sx = 11;
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                qt.setColumnGpuReady(0, lod1Sx * 2 + dx, dz, true);
+            }
+        }
+        // Also populate sibling LOD1..LOD6 nodes along the path so top-down split reaches LOD1 (11, 0)
+        for (int l = 6; l >= 1; l--) {
+            int psx = Math.floorDiv(lod1Sx, 1 << (l - 1));
+            int parentSx = Math.floorDiv(psx, 2);
+            for (int dz = 0; dz < 2; dz++) {
+                for (int dx = 0; dx < 2; dx++) {
+                    qt.setColumnGpuReady(l, parentSx * 2 + dx, dz, true);
+                }
+            }
+        }
+
+        float focal = dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS;
+        qt.evaluateCut(0.0, 64.0, 8.0, 2048.0f, 0.0f, focal,
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.splitSseThreshold(),
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.mergeSseThreshold(),
+                null, null, Float.POSITIVE_INFINITY, null, null);
+        assertFalse(qt.isColumnCutDraw(LodWorldPyramid.packKey(0, 22, 0, 0)),
+                "At 352m under MEDIUM preset, LOD0 should stay merged into LOD1");
+
+        qt.evaluateCut(0.0, 64.0, 8.0, 2048.0f, 0.0f, focal,
+                dev.seedgenlod.lod.LodDetailPreset.ULTRA.splitSseThreshold(),
+                dev.seedgenlod.lod.LodDetailPreset.ULTRA.mergeSseThreshold(),
+                null, null, Float.POSITIVE_INFINITY, null, null);
+        assertEquals(true, qt.isColumnCutDraw(LodWorldPyramid.packKey(0, 22, 0, 0)),
+                "At 352m under ULTRA preset (2.0x), LOD1 must split down to LOD0");
+    }
+
 }
