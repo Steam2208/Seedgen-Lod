@@ -383,6 +383,38 @@ public final class SeedgenDhShaderProgram {
                 return mix(1.0, sunOcc, inShadowCone) * caveGate;
             }
             """;
+    private static final String DH_TERRAIN_SHADOWMAP_HELPER = """
+            uniform int u_SeedgenNearLodShadows;
+
+            float seedgen_sampleDhNearShadowMap(vec3 playerPosRel, vec3 wGeoNormal, float dist, float ndotl) {
+                if (u_SeedgenNearLodShadows == 0) {
+                    return 1.0;
+                }
+                float shadowLength = shadowDistance * 0.9166667 - dist;
+                if (shadowLength <= 0.0001) {
+                    return 1.0;
+                }
+                float biasScale = (0.28 + 0.0014 * dist) * (2.0 - 0.95 * clamp(ndotl, 0.0, 1.0));
+                vec3 shPos = PlayerToShadow(playerPosRel + wGeoNormal * biasScale);
+                float distb = sqrt(shPos.x * shPos.x + shPos.y * shPos.y);
+                float df = distb * shadowMapBias + (1.0 - shadowMapBias);
+                shPos.xy /= df;
+                shPos.z *= 0.2;
+                shPos = shPos * 0.5 + 0.5;
+                if (shPos.x <= 0.002 || shPos.x >= 0.998 || shPos.y <= 0.002 || shPos.y >= 0.998 || shPos.z <= 0.0 || shPos.z >= 1.0) {
+                    return 1.0;
+                }
+                float off = 0.00065;
+                float sm = shadow2D(shadowtex0, shPos).x;
+                sm += shadow2D(shadowtex0, vec3(shPos.x + off, shPos.y, shPos.z)).x;
+                sm += shadow2D(shadowtex0, vec3(shPos.x - off, shPos.y, shPos.z)).x;
+                sm += shadow2D(shadowtex0, vec3(shPos.x, shPos.y + off, shPos.z)).x;
+                sm += shadow2D(shadowtex0, vec3(shPos.x, shPos.y - off, shPos.z)).x;
+                sm *= 0.2;
+                float smFade = clamp(shadowLength / 16.0, 0.0, 1.0);
+                return mix(1.0, sm, smFade);
+            }
+            """;
 
     public static String patchDhTerrainShadows(String src, boolean isShadowPass, boolean isTranslucent, boolean isFragment) {
         if (src == null || src.isEmpty() || isShadowPass || isTranslucent || !isFragment
@@ -405,15 +437,31 @@ public final class SeedgenDhShaderProgram {
         if (posExpr == null) {
             return src;
         }
+        boolean hasShadowMap = src.contains("shadowtex0")
+                && src.contains("PlayerToShadow")
+                && src.contains("shadowMapBias")
+                && src.contains("shadowDistance")
+                && src.contains("worldGeoNormal")
+                && src.contains("lViewPos")
+                && src.contains("lightVec")
+                && src.contains("normal");
+        String smPosExpr = src.contains("playerPos") ? "playerPos" : posExpr;
         String indent = callMatcher.group(1);
-        String injectCall = indent + "shadowMult *= vec3(seedgen_sampleDhSunVisibility(" + posExpr + " + u_SeedgenCamPos));\n";
-        StringBuilder sb = new StringBuilder(src.length() + DH_TERRAIN_CLIPMAP_HELPER.length() + injectCall.length() + 16);
+        String helpers = hasShadowMap
+                ? (DH_TERRAIN_CLIPMAP_HELPER + "\n" + DH_TERRAIN_SHADOWMAP_HELPER)
+                : DH_TERRAIN_CLIPMAP_HELPER;
+        String injectCall = hasShadowMap
+                ? (indent + "shadowMult *= vec3(min(seedgen_sampleDhSunVisibility(" + posExpr + " + u_SeedgenCamPos), "
+                + "seedgen_sampleDhNearShadowMap(" + smPosExpr + ", worldGeoNormal, lViewPos, dot(normal, lightVec))));\n")
+                : (indent + "shadowMult *= vec3(seedgen_sampleDhSunVisibility(" + posExpr + " + u_SeedgenCamPos));\n");
+        StringBuilder sb = new StringBuilder(src.length() + helpers.length() + injectCall.length() + 16);
         sb.append(src, 0, mainPos);
-        sb.append('\n').append(DH_TERRAIN_CLIPMAP_HELPER).append('\n');
+        sb.append('\n').append(helpers).append('\n');
         sb.append(src, mainPos, callMatcher.start());
         sb.append(injectCall);
         sb.append(src, callMatcher.start(), src.length());
-        SeedgenLodMod.LOGGER.info("Patched Iris DH terrain fragment shader to apply clipmap sun shadows into shadowMult");
+        SeedgenLodMod.LOGGER.info("Patched Iris DH terrain fragment shader to apply clipmap{} sun shadows into shadowMult",
+                hasShadowMap ? " + near shadowmap" : "");
         return sb.toString();
     }
 

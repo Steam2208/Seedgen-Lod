@@ -766,6 +766,37 @@ final class GlslPatchVerificationTest {
         assertEquals(complementaryDhTerrain, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.patchDhTerrainShadows(
                 complementaryDhTerrain, true, false, true));
 
+        // Verify Complementary dh_terrain with shadowtex0 also samples near-LOD shadow map into shadowMult
+        String complementaryDhTerrainWithShadowMap = """
+                #version 130
+                uniform sampler2DShadow shadowtex0;
+                const float shadowDistance = 192.0;
+                const float shadowMapBias = 0.866;
+                in vec3 playerPos;
+                in vec3 normal;
+                vec3 lightVec = vec3(0.0, 1.0, 0.0);
+                vec3 PlayerToShadow(vec3 p) { return p; }
+                void DoLighting(inout vec4 color, inout vec3 shadowMult, vec3 pp) {}
+                void main() {
+                    vec4 color = vec4(1.0);
+                    vec3 shadowMult = vec3(1.0);
+                    vec3 worldGeoNormal = vec3(0.0, 1.0, 0.0);
+                    float lViewPos = length(playerPos);
+                    vec3 playerPosAlt = playerPos;
+                    DoLighting(color, shadowMult, playerPos);
+                    gl_FragData[0] = color;
+                }
+                """;
+        String patchedCompDhSm = dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.patchDhTerrainShadows(
+                complementaryDhTerrainWithShadowMap, false, false, true);
+        assertEquals(true, patchedCompDhSm.contains("float seedgen_sampleDhNearShadowMap("));
+        assertEquals(true, patchedCompDhSm.contains("shadow2D(shadowtex0, shPos).x"));
+        assertEquals(true, patchedCompDhSm.contains(
+                "shadowMult *= vec3(min(seedgen_sampleDhSunVisibility(playerPosAlt + u_SeedgenCamPos), "
+                        + "seedgen_sampleDhNearShadowMap(playerPos, worldGeoNormal, lViewPos, dot(normal, lightVec))));"));
+        assertEquals(patchedCompDhSm, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.patchDhTerrainShadows(
+                patchedCompDhSm, false, false, true));
+
         // Verify Sildur-style composite (godrays only, no shadowtex and no GetLODShadows) keeps DH vertex skyLight shadows enabled
         dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
         String sildurComposite = """
