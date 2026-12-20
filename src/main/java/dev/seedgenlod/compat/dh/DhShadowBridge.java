@@ -10,6 +10,7 @@ import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
+import org.lwjgl.opengl.GL32C;
 import org.lwjgl.opengl.GL40C;
 
 import javax.annotation.Nullable;
@@ -187,6 +188,7 @@ final class DhShadowBridge {
         int prevProg = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
         boolean prevBlend = GL11C.glIsEnabled(GL11C.GL_BLEND);
+        boolean prevDepthClamp = GL11C.glIsEnabled(GL32C.GL_DEPTH_CLAMP);
         boolean prevPolyOffset = GL11C.glIsEnabled(GL11C.GL_POLYGON_OFFSET_FILL);
         float prevPolyFactor = GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_FACTOR);
         float prevPolyUnits = GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_UNITS);
@@ -201,6 +203,7 @@ final class DhShadowBridge {
             GL11C.glEnable(GL11C.GL_DEPTH_TEST);
             GL11C.glDepthFunc(GL11C.GL_LEQUAL);
             GL11C.glDepthMask(true);
+            GL11C.glEnable(GL32C.GL_DEPTH_CLAMP);
             GL11C.glEnable(GL11C.GL_CULL_FACE);
             GL11C.glCullFace(GL11C.GL_BACK);
             // Slight positive bias suppresses border self-shadow acne where coarse LODs meet vanilla blocks
@@ -231,6 +234,9 @@ final class DhShadowBridge {
             GL11C.glPolygonOffset(prevPolyFactor, prevPolyUnits);
             if (!prevPolyOffset) {
                 GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+            }
+            if (!prevDepthClamp) {
+                GL11C.glDisable(GL32C.GL_DEPTH_CLAMP);
             }
             if (prevBlend) {
                 GL11C.glEnable(GL11C.GL_BLEND);
