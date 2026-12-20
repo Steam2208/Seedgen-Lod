@@ -213,10 +213,12 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                     IrisCompat.shouldSuppressDhVertexSkyLightShadow() ? null : sunShadowClipmap;
             expandDhQuads(arena, expandedArena, dhVertexShadowClipmap, vanillaCoverage, false, !hasCutoutPass);
             if (hasCutoutPass) {
+                // Non-Sodium TERRAIN_CUTOUT is not patched by IrisSodiumShadowPatcher or dh_terrain,
+                // so always feed the mountain sun-shadow clipmap into LOD0 cross-foliage expansion.
                 crossFoliagePass.expand(
                         arena, expandedArena.getSharedEbo(), camPos,
                         minCrossDist, loadedExcludeDist, maxCrossDist, includeCrossPlants,
-                        dhVertexShadowClipmap, vanillaCoverage);
+                        sunShadowClipmap, vanillaCoverage);
             }
             if (profiler != null) profiler.endPass();
 
