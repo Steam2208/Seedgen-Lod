@@ -361,7 +361,7 @@ void main() {
         vec2 atlasSize = vec2(float(quad.w & 0xFFFFu), float(quad.w >> 16u)) / 65535.0;
         vec2 midTex = atlasMin + 0.5 * atlasSize;
 
-        float shade = (isEmissive || face >= 6u) ? 0.95 : faceShade(face);
+        float shade = (isLava || face >= 6u) ? 0.95 : faceShade(face);
         if (!isWater && !isEmissive && blockLight == 0u && skyAtten >= 10u) {
             shade *= mix(1.0, 0.90, smoothstep(9.0, 14.0, float(skyAtten)));
         }

@@ -98,7 +98,7 @@ void main() {
         bool isEmissive = ((mq.meta.z & 0x1000u) != 0u);
         uint blockLight = isEmissive ? 15u : (mq.meta.z & 0xFu);
         vec3 n2 = n * n;
-        float shade = isEmissive ? 1.0 : (n2.x * 0.60 + (n.y >= 0.0 ? n2.y * 1.00 : n2.y * 0.50) + n2.z * 0.80);
+        float shade = n2.x * 0.60 + (n.y >= 0.0 ? n2.y * 1.00 : n2.y * 0.50) + n2.z * 0.80;
         uint skyAtten = min((mq.meta.z >> 8u) & 0xFu, 14u);
         uint packedLight = ((max(1u, skyAtten >= 14u ? 1u : (15u - skyAtten)) * 16u) << 16u) | (blockLight * 16u);
         if (!isEmissive && skyAtten >= 10u) {
