@@ -78,6 +78,7 @@ final class DhCrossFoliagePass {
     private int cachedIrisDepthTex = 0;
     private int zeroCrossStreak = 0;
     private boolean loggedShadowOnce = false;
+    private int lastLoggedCutoutProgId = 0;
     private final Matrix4f shadowProjScratch = new Matrix4f();
     private final Matrix4f shadowModelViewScratch = new Matrix4f();
 
@@ -265,6 +266,16 @@ final class DhCrossFoliagePass {
         RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
         cutoutShader.setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, vanillaProj, mc.getWindow());
         cutoutShader.apply();
+        int cutoutProgId = cutoutShader.getId();
+        if (cutoutProgId != lastLoggedCutoutProgId) {
+            lastLoggedCutoutProgId = cutoutProgId;
+            SeedgenLodMod.LOGGER.info(
+                    "Iris DH LOD0 cross-foliage cutout shader uniforms (prog={}, shadowEnabledLoc={}, shadowNearLoc={}, camPosLoc={})",
+                    cutoutProgId,
+                    GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenShadowEnabled"),
+                    GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenShadowNear"),
+                    GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenCamPos"));
+        }
         // Override Iris's vanilla 'far' uniform for LOD0 cross-foliage so shaderpack DH-blending
         // fadeouts (e.g. Complementary #ifdef DH_BLENDING discard near vanilla far) do not clip
         // LOD0 grass in a tight vanilla-radius ring around the player.
