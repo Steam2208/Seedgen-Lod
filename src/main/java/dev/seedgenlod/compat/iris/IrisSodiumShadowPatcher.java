@@ -282,6 +282,74 @@ public final class IrisSodiumShadowPatcher {
                 || "translucent".equals(passName);
     }
 
+    public static boolean shouldPatchVanillaTerrainPassName(String passName) {
+        return "terrain_cutout".equals(passName)
+                || "terrain_solid".equals(passName);
+    }
+
+    /**
+     * Patches Iris's non-Sodium {@code TERRAIN_CUTOUT}/{@code TERRAIN_SOLID} vertex shader
+     * (used by {@code DhCrossFoliagePass} for LOD0 grass/flowers/models) so forward-lit
+     * shaderpacks sample the mountain sun-shadow clipmap identically to Sodium and DH terrain.
+     */
+    public static String patchVanillaTerrainVertexShader(String passName, String src) {
+        if (!shouldPatchVanillaTerrainPassName(passName) || src == null || src.isEmpty()
+                || src.contains(SENTINEL) || src.contains("v_SeedgenSunVis")) {
+            return src;
+        }
+        if (!src.contains("iris_Position")) {
+            return src;
+        }
+        Matcher mainMatcher = MAIN_PATTERN.matcher(src);
+        if (!mainMatcher.find()) {
+            return src;
+        }
+        int bracePos = src.indexOf('{', mainMatcher.end());
+        if (bracePos < 0) {
+            return src;
+        }
+        String posExpr = src.contains("iris_ChunkOffset")
+                ? "(iris_Position + iris_ChunkOffset)"
+                : "iris_Position";
+        String caveBlockExpr = src.contains("iris_UV2")
+                ? "1.0 - u_SeedgenCaveFactor * (1.0 - smoothstep(48.0, 192.0, float(iris_UV2.y)))"
+                : "clamp(1.0 - u_SeedgenCaveFactor, 0.0, 1.0)";
+        String vanillaVertHelpers = CLIPMAP_SAMPLING_HELPERS + """
+                uniform float u_SeedgenCaveFactor;
+                out float v_SeedgenSunVis;
+
+                void seedgen_applyVanillaSunShadow() {
+                    float caveBlock = %CAVE_BLOCK%;
+                    if (u_SeedgenShadowEnabled == 0) {
+                        v_SeedgenSunVis = caveBlock;
+                        return;
+                    }
+                    vec3 seedgenWorldPos = %POS_EXPR% + u_SeedgenCamPos;
+                    v_SeedgenSunVis = seedgen_sampleSunVisibility(seedgenWorldPos) * caveBlock;
+                }
+                """.replace("%POS_EXPR%", posExpr).replace("%CAVE_BLOCK%", caveBlockExpr);
+
+        int mainPos = mainMatcher.start();
+        StringBuilder out = new StringBuilder(src.length() + vanillaVertHelpers.length() + 48);
+        out.append(src, 0, mainPos);
+        out.append('\n').append(vanillaVertHelpers).append('\n');
+        out.append(src, mainPos, bracePos + 1);
+        out.append("\n    seedgen_applyVanillaSunShadow();");
+        out.append(src, bracePos + 1, src.length());
+        return out.toString();
+    }
+
+    /**
+     * Patches Iris's non-Sodium {@code TERRAIN_CUTOUT}/{@code TERRAIN_SOLID} fragment shader
+     * shadowmap lookups and skylight shadow fallback (forward-lit packs like Complementary).
+     */
+    public static String patchVanillaTerrainFragmentShader(String passName, String fragSrc) {
+        if (!shouldPatchVanillaTerrainPassName(passName)) {
+            return fragSrc;
+        }
+        return patchSodiumFragmentShader("vanilla_" + passName, fragSrc);
+    }
+
     public static String patchVertexShader(String src) {
         if (src == null || src.isEmpty() || src.contains(SENTINEL)) {
             return src;
