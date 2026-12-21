@@ -40,6 +40,7 @@ final class DhShadowBridge {
     private static int lastOriginZ = 0;
     private static boolean hasShadowGeometry = false;
     private static boolean shadowFboValidated = false;
+    private static boolean shadowDepthOnly = false;
     private static final java.util.concurrent.atomic.AtomicBoolean loggedShadowOnce =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -86,6 +87,7 @@ final class DhShadowBridge {
     static void clear() {
         hasShadowGeometry = false;
         shadowFboValidated = false;
+        shadowDepthOnly = false;
         loggedShadowOnce.set(false);
         lastOpaqueVao = 0;
         lastDrawSsbo = 0;
@@ -140,8 +142,9 @@ final class DhShadowBridge {
                 dhShadowFramebuffer = createShadowFb.invoke(pendingShadowPipeline, fbSourceToken);
             }
             if (shadowProgram != null && dhShadowFramebuffer != null) {
-                SeedgenLodMod.LOGGER.info("Iris near-LOD shadow bridge initialized (mode={})",
-                        usedFallback ? "adapted_shadow" : "native_dh_shadow");
+                shadowDepthOnly = usedFallback;
+                SeedgenLodMod.LOGGER.info("Iris near-LOD shadow bridge initialized (mode={}, depthOnly={})",
+                        usedFallback ? "adapted_shadow" : "native_dh_shadow", shadowDepthOnly);
             }
         } catch (Throwable t) {
             shadowInitAttempted = true;
@@ -205,7 +208,11 @@ final class DhShadowBridge {
                 shadowFboValidated = true;
             }
             GL11C.glDisable(GL11C.GL_BLEND);
-            GL11C.glColorMask(true, true, true, true);
+            if (shadowDepthOnly) {
+                GL11C.glColorMask(false, false, false, false);
+            } else {
+                GL11C.glColorMask(true, true, true, true);
+            }
             GL11C.glEnable(GL11C.GL_DEPTH_TEST);
             GL11C.glDepthFunc(GL11C.GL_LEQUAL);
             GL11C.glDepthMask(true);
@@ -237,6 +244,9 @@ final class DhShadowBridge {
         } catch (Throwable t) {
             SeedgenLodMod.LOGGER.warn("Error rendering Iris near-LOD shadow pass", t);
         } finally {
+            if (shadowDepthOnly) {
+                GL11C.glColorMask(true, true, true, true);
+            }
             GL11C.glPolygonOffset(prevPolyFactor, prevPolyUnits);
             if (!prevPolyOffset) {
                 GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
