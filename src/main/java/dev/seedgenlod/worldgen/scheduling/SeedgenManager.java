@@ -10,6 +10,7 @@ import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.bake.WorldBakeManager;
 import dev.seedgenlod.compat.common.CompatFlags;
 import dev.seedgenlod.compat.railways.RailwayCompat;
+import dev.seedgenlod.compat.origeon.OrigeonCompat;
 import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
@@ -686,6 +687,12 @@ public final class SeedgenManager {
                                 evaluator,
                                 treePlacer.getFeatureSequence(),
                                 terrainGen.getServerLevel()
+                        ));
+                    }
+                    if (CompatFlags.HAS_ORIGEON) {
+                        engine.setOrigeonCompat(OrigeonCompat.tryCreate(
+                                terrainGen.getRandomState(),
+                                palette
                         ));
                     }
                 }

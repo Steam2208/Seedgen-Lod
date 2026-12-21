@@ -11,6 +11,7 @@ import dev.seedgenlod.bake.BakedTemplate;
 import dev.seedgenlod.visual.BiomeColorMap;
 import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.origeon.OrigeonCompat;
 import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
@@ -126,6 +127,8 @@ public final class AutonomousWorldGenEngine {
     private volatile ExactSeedStructurePlacer exactStructurePlacer;
     @Nullable
     private volatile StreamsReflowingRunner streamsReflowingRunner;
+    @Nullable
+    private volatile OrigeonCompat origeonCompat;
 
     public interface VoxelVisualMapper {
         int resolveColor(int paletteId, int biomeId, int wx, int wz);
@@ -414,6 +417,11 @@ public final class AutonomousWorldGenEngine {
         return streamsReflowingRunner;
     }
 
+    @Nullable
+    public OrigeonCompat getOrigeonCompat() {
+        return origeonCompat;
+    }
+
     public void setExactTreePlacer(@Nullable ExactSeedTreePlacer exactTreePlacer) {
         this.exactTreePlacer = exactTreePlacer;
     }
@@ -424,6 +432,10 @@ public final class AutonomousWorldGenEngine {
 
     public void setStreamsReflowingRunner(@Nullable StreamsReflowingRunner streamsReflowingRunner) {
         this.streamsReflowingRunner = streamsReflowingRunner;
+    }
+
+    public void setOrigeonCompat(@Nullable OrigeonCompat origeonCompat) {
+        this.origeonCompat = origeonCompat;
     }
 
     public String diagnoseSample(int wx, int wz) {
