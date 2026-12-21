@@ -106,6 +106,8 @@ public final class SeedgenDhShaderProgram {
     @Nullable
     private final Object blendOverride;
     private final Object[] bufferBlendOverrides;
+    @Nullable
+    private final DepthPrepassProgram depthPrepass;
 
     private final int modelOffsetUniform;
     private final int worldYOffsetUniform;
@@ -122,6 +124,42 @@ public final class SeedgenDhShaderProgram {
     private final Matrix4f invScratch = new Matrix4f();
     private final Matrix3f normScratch = new Matrix3f();
 
+    private static final class DepthPrepassProgram {
+        final int programId;
+        final Object uniforms;
+        final Object customUniforms;
+        final Object customPassKey;
+        final int modelOffsetUniform;
+        final int worldYOffsetUniform;
+        final int mircoOffsetUniform;
+        final int projectionUniform;
+        final int projectionInverseUniform;
+        final int modelViewUniform;
+        final int modelViewInverseUniform;
+        final int normalMatrix3fUniform;
+        final int clipDistanceUniform;
+
+        DepthPrepassProgram(int programId, Object uniforms, Object customUniforms, Object customPassKey) {
+            this.programId = programId;
+            this.uniforms = uniforms;
+            this.customUniforms = customUniforms;
+            this.customPassKey = customPassKey;
+            this.modelOffsetUniform = GL20C.glGetUniformLocation(programId, "modelOffset");
+            this.worldYOffsetUniform = GL20C.glGetUniformLocation(programId, "worldYOffset");
+            this.mircoOffsetUniform = GL20C.glGetUniformLocation(programId, "mircoOffset");
+            this.projectionUniform = GL20C.glGetUniformLocation(programId, "iris_ProjectionMatrix");
+            this.projectionInverseUniform = GL20C.glGetUniformLocation(programId, "iris_ProjectionMatrixInverse");
+            this.modelViewUniform = GL20C.glGetUniformLocation(programId, "iris_ModelViewMatrix");
+            this.modelViewInverseUniform = GL20C.glGetUniformLocation(programId, "iris_ModelViewMatrixInverse");
+            this.normalMatrix3fUniform = GL20C.glGetUniformLocation(programId, "iris_NormalMatrix");
+            this.clipDistanceUniform = GL20C.glGetUniformLocation(programId, "clipDistance");
+        }
+
+        void destroy() {
+            GL20C.glDeleteProgram(programId);
+        }
+    }
+
     private SeedgenDhShaderProgram(
             int programId,
             Object uniforms,
@@ -129,7 +167,8 @@ public final class SeedgenDhShaderProgram {
             Object samplers,
             Object images,
             @Nullable Object blendOverride,
-            Object[] bufferBlendOverrides
+            Object[] bufferBlendOverrides,
+            @Nullable DepthPrepassProgram depthPrepass
     ) {
         this.programId = programId;
         this.uniforms = uniforms;
@@ -138,6 +177,7 @@ public final class SeedgenDhShaderProgram {
         this.images = images;
         this.blendOverride = blendOverride;
         this.bufferBlendOverrides = bufferBlendOverrides;
+        this.depthPrepass = depthPrepass;
 
         this.modelOffsetUniform = GL20C.glGetUniformLocation(programId, "modelOffset");
         this.worldYOffsetUniform = GL20C.glGetUniformLocation(programId, "worldYOffset");
@@ -336,6 +376,16 @@ public final class SeedgenDhShaderProgram {
     private static final Pattern PHOTON_DH_OVERDRAW_FADE_PATTERN = Pattern.compile(
             "smoothstep\\s*\\(\\s*dh_fade_start_distance\\s*,\\s*dh_fade_end_distance\\s*,\\s*view_distance\\s*\\)"
     );
+    private static final Pattern COMPLEMENTARY_DH_OVERDRAW_ALPHA_PATTERN = Pattern.compile(
+            "color\\s*\\.\\s*a\\s*\\*=\\s*smoothstep\\s*\\(\\s*far\\s*\\*\\s*0\\.\\d+\\s*,\\s*far\\s*\\*\\s*0\\.\\d+\\s*,\\s*lengthCylinder\\s*\\)\\s*;"
+    );
+    private static final Pattern COMPLEMENTARY_DH_OVERDRAW_DISCARD_PATTERN = Pattern.compile(
+            "if\\s*\\(\\s*color\\s*\\.\\s*a\\s*<\\s*min\\s*\\(\\s*dither\\s*,\\s*1\\.0\\s*\\)\\s*\\)\\s*discard\\s*;"
+    );
+    private static final Pattern VERSION_OR_EXTENSION_LINE = Pattern.compile(
+            "(?m)^[ \\t]*#(?:version|extension)\\b[^\\r\\n]*(?:\\r?\\n|$)"
+    );
+    private static final Pattern VERSION_LINE = Pattern.compile("(?m)^[ \\t]*#version\\s+([^\\r\\n]+)$");
     private static final Pattern MAIN_PATTERN = Pattern.compile("(?m)^\\s*void\\s+main\\s*\\(");
     private static final Pattern COMPLEMENTARY_DO_LIGHTING_CALL_PATTERN = Pattern.compile(
             "(?m)^([ \\t]*)DoLighting\\s*\\(\\s*color\\s*,\\s*shadowMult\\s*,"
@@ -486,6 +536,15 @@ public final class SeedgenDhShaderProgram {
                     return photon.replaceAll("1.0");
                 }
             }
+            Matcher compAlpha = COMPLEMENTARY_DH_OVERDRAW_ALPHA_PATTERN.matcher(src);
+            if (compAlpha.find()) {
+                String out = compAlpha.replaceAll("color.a *= 1.0;");
+                Matcher compDiscard = COMPLEMENTARY_DH_OVERDRAW_DISCARD_PATTERN.matcher(out);
+                if (compDiscard.find()) {
+                    out = compDiscard.replaceAll("/* seedgen: overdraw discard neutralized */");
+                }
+                return out;
+            }
         } else if (isShadowPass && !isFragment) {
             Matcher m = BLISS_DH_SHADOW_OVERDRAW_PATTERN.matcher(src);
             if (m.find()) {
@@ -493,6 +552,108 @@ public final class SeedgenDhShaderProgram {
             }
         }
         return src;
+    }
+
+    /**
+     * Heavy forward-lit DH terrain shaders (such as Complementary with DoLighting + cloud shadows)
+     * benefit significantly from a depth-only Z-prepass so overdrawn distant terrain hills run the
+     * fragment shader strictly once per screen pixel.
+     */
+    public static boolean shouldUseDepthPrepass(
+            String rawFrag,
+            boolean isShadowPass,
+            boolean isTranslucent,
+            boolean hasOptionalStages
+    ) {
+        if (isShadowPass || isTranslucent || hasOptionalStages || rawFrag == null || rawFrag.isEmpty()) {
+            return false;
+        }
+        return rawFrag.contains("DoLighting(") || rawFrag.contains("GetCloudShadow(");
+    }
+
+    /**
+     * Inserts {@code invariant gl_Position;} after leading {@code #version}/{@code #extension}
+     * directives so a companion depth-only Z-prepass vertex shader produces bit-identical depth.
+     */
+    public static String injectInvariantPosition(String vertSrc) {
+        if (vertSrc == null || vertSrc.isEmpty() || vertSrc.contains("invariant gl_Position")) {
+            return vertSrc;
+        }
+        Matcher m = VERSION_OR_EXTENSION_LINE.matcher(vertSrc);
+        int insertAt = 0;
+        while (m.find()) {
+            insertAt = m.end();
+        }
+        return vertSrc.substring(0, insertAt) + "invariant gl_Position;\n" + vertSrc.substring(insertAt);
+    }
+
+    private static String buildEmptyDepthFragmentShader(String vertSrc) {
+        Matcher m = VERSION_LINE.matcher(vertSrc);
+        String header = m.find() ? ("#version " + m.group(1).trim()) : "#version 330 core";
+        return header + "\nvoid main() {}\n";
+    }
+
+    @Nullable
+    private static DepthPrepassProgram compileDepthPrepass(
+            Object pipeline,
+            String name,
+            String invariantVertSrc
+    ) {
+        int prepassId = 0;
+        List<Object> created = new ArrayList<>(2);
+        try {
+            prepassId = GL20C.glCreateProgram();
+            GL20C.glBindAttribLocation(prepassId, 0, "vPosition");
+            GL20C.glBindAttribLocation(prepassId, 1, "iris_color");
+            GL20C.glBindAttribLocation(prepassId, 2, "irisExtra");
+
+            attachShader(prepassId, shaderTypeVertex, name + "_zprepass.vsh", invariantVertSrc, created);
+            attachShader(prepassId, shaderTypeFragment, name + "_zprepass.fsh",
+                    buildEmptyDepthFragmentShader(invariantVertSrc), created);
+
+            GL20C.glLinkProgram(prepassId);
+            int linkStatus = GL20C.glGetProgrami(prepassId, GL20C.GL_LINK_STATUS);
+            for (Object sh : created) {
+                glShaderDestroy.invoke(sh);
+            }
+            created.clear();
+            if (linkStatus == GL11C.GL_FALSE) {
+                String info = GL20C.glGetProgramInfoLog(prepassId);
+                SeedgenLodMod.LOGGER.warn("Disabling DH depth prepass for {}: {}", name, info);
+                GL20C.glDeleteProgram(prepassId);
+                return null;
+            }
+
+            Object customUniforms = pipeGetCustomUniforms.invoke(pipeline);
+            Object uniformBuilder = programUniformsBuilder.invoke(null, name + "_zprepass", prepassId);
+            commonAddDynamicUniforms.invoke(null, uniformBuilder, fogModePerVertex);
+            customAssignTo.invoke(customUniforms, uniformBuilder);
+            builtinAddUniforms.invoke(null, uniformBuilder);
+
+            Object passKey = new Object();
+            Object builtUniforms;
+            GL20C.glUseProgram(prepassId);
+            try {
+                customMapHolderToPass.invoke(customUniforms, uniformBuilder, passKey);
+                builtUniforms = programUniformsBuild.invoke(uniformBuilder);
+            } finally {
+                GL20C.glUseProgram(0);
+            }
+            SeedgenLodMod.LOGGER.info("Compiled Iris DH depth Z-prepass for '{}' (programId={})", name, prepassId);
+            return new DepthPrepassProgram(prepassId, builtUniforms, customUniforms, passKey);
+        } catch (Throwable t) {
+            SeedgenLodMod.LOGGER.warn("Failed compiling DH depth Z-prepass for {}", name, t);
+            for (Object sh : created) {
+                try {
+                    glShaderDestroy.invoke(sh);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (prepassId != 0) {
+                GL20C.glDeleteProgram(prepassId);
+            }
+            return null;
+        }
     }
 
     @Nullable
@@ -534,6 +695,14 @@ public final class SeedgenDhShaderProgram {
             String fragSrc = patched.get(typeFragment);
             if (vertSrc == null || fragSrc == null) {
                 return null;
+            }
+
+            boolean wantsDepthPrepass = shouldUseDepthPrepass(
+                    rawFrag, isShadowPass, isTranslucent,
+                    tCtrlSrc != null || tEvalSrc != null || geomSrc != null)
+                    && !vertSrc.contains("gl_PerVertex");
+            if (wantsDepthPrepass) {
+                vertSrc = injectInvariantPosition(vertSrc);
             }
 
             id = GL20C.glCreateProgram();
@@ -616,9 +785,13 @@ public final class SeedgenDhShaderProgram {
                 GL20C.glUseProgram(0);
             }
 
+            DepthPrepassProgram prepass = wantsDepthPrepass
+                    ? compileDepthPrepass(pipeline, name, vertSrc)
+                    : null;
+
             SeedgenDhShaderProgram prog = new SeedgenDhShaderProgram(
                     id, builtUniforms, customUniforms, builtSamplers, builtImages,
-                    blendOpt.orElse(null), bboArray
+                    blendOpt.orElse(null), bboArray, prepass
             );
             // Store passKey? Note: customMapHolderToPass uses IdentityHashMap<Object, ...> on customUniforms.push(passKey);
             // keep passKey in uniform passKey slot below!
@@ -730,6 +903,17 @@ public final class SeedgenDhShaderProgram {
         }
     }
 
+    public static void unbindDepthPrepass() {
+        GL20C.glUseProgram(0);
+        if (!bridgeReady) {
+            return;
+        }
+        try {
+            programUniformsClear.invoke(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void unbind() {
         GL20C.glUseProgram(0);
         if (!bridgeReady) {
@@ -743,7 +927,67 @@ public final class SeedgenDhShaderProgram {
         }
     }
 
+    public boolean hasDepthPrepass() {
+        return depthPrepass != null;
+    }
+
+    public boolean bindDepthPrepassUniforms(
+            Matrix4fc projection,
+            Matrix4fc modelView,
+            float modelOffsetX,
+            float modelOffsetY,
+            float modelOffsetZ,
+            float nearClipDist,
+            int worldYOffset
+    ) {
+        if (depthPrepass == null) {
+            return false;
+        }
+        GL20C.glUseProgram(depthPrepass.programId);
+        try {
+            uploadMat4(depthPrepass.modelViewUniform, modelView);
+            if (depthPrepass.modelViewInverseUniform >= 0) {
+                modelView.invert(invScratch);
+                uploadMat4(depthPrepass.modelViewInverseUniform, invScratch);
+            }
+            uploadMat4(depthPrepass.projectionUniform, projection);
+            if (depthPrepass.projectionInverseUniform >= 0) {
+                projection.invert(invScratch);
+                uploadMat4(depthPrepass.projectionInverseUniform, invScratch);
+            }
+            if (depthPrepass.normalMatrix3fUniform >= 0) {
+                invScratch.set(modelView).invert().transpose3x3(normScratch);
+                mat3Scratch.clear();
+                normScratch.get(mat3Scratch);
+                GL20C.glUniformMatrix3fv(depthPrepass.normalMatrix3fUniform, false, mat3Scratch);
+            }
+            if (depthPrepass.mircoOffsetUniform >= 0) {
+                GL20C.glUniform1f(depthPrepass.mircoOffsetUniform, 0.01f);
+            }
+            if (depthPrepass.worldYOffsetUniform >= 0) {
+                GL20C.glUniform1f(depthPrepass.worldYOffsetUniform, (float) worldYOffset);
+            }
+            if (depthPrepass.clipDistanceUniform >= 0) {
+                GL20C.glUniform1f(depthPrepass.clipDistanceUniform, nearClipDist);
+            }
+            if (depthPrepass.modelOffsetUniform >= 0) {
+                GL20C.glUniform3f(depthPrepass.modelOffsetUniform, modelOffsetX, modelOffsetY, modelOffsetZ);
+            }
+            programUniformsUpdate.invoke(depthPrepass.uniforms);
+            if (depthPrepass.customPassKey != null) {
+                customPush.invoke(depthPrepass.customUniforms, depthPrepass.customPassKey);
+            }
+            return true;
+        } catch (Throwable t) {
+            SeedgenLodMod.LOGGER.warn("Error binding DH depth prepass uniforms", t);
+            return false;
+        }
+    }
+
     public void destroy() {
+        if (depthPrepass != null) {
+            depthPrepass.destroy();
+        }
         GL20C.glDeleteProgram(programId);
         MemoryUtil.memFree(mat4Scratch);
         MemoryUtil.memFree(mat3Scratch);

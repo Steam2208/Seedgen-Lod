@@ -322,14 +322,37 @@ final class DhShaderBridge {
             float offY = (float) (renderOriginY - camPos.y);
             float offZ = (float) (renderOriginZ - camPos.z);
 
-            solidProgram.bindAndFillUniforms(dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY);
             GL30C.glBindVertexArray(vaoId);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
+
+            boolean ranDepthPrepass = false;
+            if (solidProgram.hasDepthPrepass()) {
+                GL11C.glColorMask(false, false, false, false);
+                GL11C.glDepthFunc(GL11C.GL_LEQUAL);
+                GL11C.glDepthMask(true);
+                if (solidProgram.bindDepthPrepassUniforms(
+                        dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY)) {
+                    GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
+                    SeedgenDhShaderProgram.unbindDepthPrepass();
+                    ranDepthPrepass = true;
+                }
+                GL11C.glColorMask(true, true, true, true);
+            }
+
+            if (ranDepthPrepass) {
+                GL11C.glDepthFunc(GL11C.GL_EQUAL);
+                GL11C.glDepthMask(false);
+            }
+            solidProgram.bindAndFillUniforms(dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY);
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
+            if (ranDepthPrepass) {
+                GL11C.glDepthFunc(GL11C.GL_LEQUAL);
+                GL11C.glDepthMask(true);
+            }
             if (loggedOpaqueOnce.compareAndSet(false, true)) {
                 SeedgenLodMod.LOGGER.info(
-                        "Iris DH opaque pass active ({}x{}, fboStatus={}, near={}, far={}, vanillaDepthTex={})",
-                        width, height, status, dhNearPlane, dhFarPlane, vanillaDepthTex
+                        "Iris DH opaque pass active ({}x{}, fboStatus={}, near={}, far={}, vanillaDepthTex={}, zPrepass={})",
+                        width, height, status, dhNearPlane, dhFarPlane, vanillaDepthTex, ranDepthPrepass
                 );
             }
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);

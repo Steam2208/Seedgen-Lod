@@ -485,6 +485,34 @@ final class GlslPatchVerificationTest {
                 blissDhShadowVert, true, false, false);
         assertEquals(true, patchedDhShadowVert.contains("overdrawCull = 1.0;"));
 
+        // Complementary dh_terrain overdraw discard neutralization + Z-prepass eligibility + invariant gl_Position
+        String compDhFrag = """
+                #version 400 compatibility
+                void main() {
+                    float lengthCylinder = max(length(playerPosAlt.xz), abs(playerPosAlt.y));
+                    color.a *= smoothstep(far * 0.4, far * 0.6, lengthCylinder);
+                    if (color.a < min(dither, 1.0)) discard;
+                    DoLighting(color, shadowMult, playerPos, viewPos, lViewPos, geoNormal, normalM, 0.5,
+                               worldGeoNormal, lmCoordM, false, false, false, false, 0, 0.0, 1.0, 0.0);
+                    gl_FragData[0] = color;
+                }
+                """;
+        String patchedCompDhFrag = dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.neutralizeDhOverdrawDiscard(
+                compDhFrag, false, false, true);
+        assertEquals(true, patchedCompDhFrag.contains("color.a *= 1.0;"));
+        assertFalse(patchedCompDhFrag.contains("if (color.a < min(dither, 1.0)) discard;"));
+        assertEquals(true, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.shouldUseDepthPrepass(
+                compDhFrag, false, false, false));
+        assertEquals(false, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.shouldUseDepthPrepass(
+                compDhFrag, false, true, false));
+        assertEquals(false, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.shouldUseDepthPrepass(
+                blissDhFrag, false, false, false));
+        String sampleVert = "#version 400 compatibility\n#extension GL_ARB_explicit_attrib_location : enable\nvoid main() { gl_Position = vec4(0.0); }\n";
+        String invVert = dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.injectInvariantPosition(sampleVert);
+        assertEquals(true, invVert.contains("invariant gl_Position;"));
+        assertEquals(true, invVert.indexOf("#extension") < invVert.indexOf("invariant gl_Position;"));
+        assertEquals(invVert, dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.injectInvariantPosition(invVert));
+
         String cloudOnlyDeferred = """
                 #version 330 compatibility
                 uniform sampler2D depthtex1;
