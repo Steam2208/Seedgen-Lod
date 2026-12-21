@@ -124,7 +124,8 @@ bool isOccludedByPrevHiZ(vec3 minWorld, vec3 maxWorld) {
     float d11 = texelFetch(u_HiZTex, p11, mip).r;
     float occDepth = max(max(d00, d10), max(d01, d11));
 
-    return minZ > occDepth + 0.0004;
+    float depthBias = mix(0.0004, 0.00003, smoothstep(0.95, 0.998, occDepth));
+    return minZ > occDepth + depthBias;
 }
 
 bool isVanillaChunkCovered(int cx, int cz) {

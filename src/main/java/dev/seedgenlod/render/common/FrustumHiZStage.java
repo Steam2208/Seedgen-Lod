@@ -222,7 +222,7 @@ public final class FrustumHiZStage {
             return;
         }
         gpuProfiler.beginPass(LodGpuProfiler.Pass.HIZ);
-        GL42C.glMemoryBarrier(GL42C.GL_ALL_BARRIER_BITS);
+        GL42C.glMemoryBarrier(GL42C.GL_TEXTURE_FETCH_BARRIER_BIT | GL42C.GL_FRAMEBUFFER_BARRIER_BIT);
 
         int prevActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
