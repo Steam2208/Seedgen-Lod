@@ -110,6 +110,7 @@ public final class LodRenderer {
     private float lastCutVanillaCutoff = -1.0f;
     private float lastCutMaxLodDist = -1.0f;
     private boolean lastCutFocusActive = false;
+    private boolean lastCutCaveVertFallback = false;
     private int framesSinceLastCut = 999;
 
     public LodRenderer(LodMeshWorker meshWorker) {
@@ -379,10 +380,17 @@ public final class LodRenderer {
                 : Float.POSITIVE_INFINITY;
         dev.seedgenlod.lod.LodDetailPreset detailPreset = Config.getActiveDetailPreset();
         float detailScale = detailPreset.distanceScale();
+        float safeVanillaVertDist = Math.max(24.0f, (vanillaDistChunks - 1.75f) * 16.0f);
+        boolean caveVerticalFallback = (undergroundCam || camSkyLight < 15)
+                && vanillaDistChunks >= 2
+                && ((camPos.y - mc.level.getMinBuildHeight()) > safeVanillaVertDist
+                        || (groundYBelowCam - camPos.y) > safeVanillaVertDist);
+        float vanillaVertCutoff = caveVerticalFallback ? safeVanillaVertDist : 0.0f;
         boolean needsCutReeval = hadTouchedColumns
                 || Double.isNaN(lastCutCamX)
                 || focusTarget.active()
                 || lastCutFocusActive
+                || caveVerticalFallback != lastCutCaveVertFallback
                 || framesSinceLastCut >= 6
                 || camPos.distanceToSqr(lastCutCamX, lastCutCamY, lastCutCamZ) >= 1.0
                 || (lookVec.x() * lastCutLookX + lookVec.y() * lastCutLookY + lookVec.z() * lastCutLookZ) < 0.9994f
@@ -398,7 +406,7 @@ public final class LodRenderer {
                     frustumPlanes,
                     focusTarget,
                     maxLod0SplitDistBlocks,
-                    vanillaCoverage,
+                    caveVerticalFallback ? null : vanillaCoverage,
                     arena::setColumnCutDraw
             );
             lastCutCamX = camPos.x;
@@ -411,6 +419,7 @@ public final class LodRenderer {
             lastCutVanillaCutoff = vanillaCutoffBlocks;
             lastCutMaxLodDist = maxLodDistBlocks;
             lastCutFocusActive = focusTarget.active();
+            lastCutCaveVertFallback = caveVerticalFallback;
             framesSinceLastCut = 0;
         } else {
             framesSinceLastCut++;
@@ -428,7 +437,7 @@ public final class LodRenderer {
         float modelMaxDist = computeModelMaxDist(
                 vanillaCutoffBlocks, effectiveFocal, focusTarget.active(), focusTarget.zoomFactor(), detailScale);
         frustumHiZStage.runFrustumCull(
-                arena, gpuProfiler, camPos, vanillaCutoffBlocks, maxLodDistBlocks, modelMaxDist,
+                arena, gpuProfiler, camPos, vanillaCutoffBlocks, vanillaVertCutoff, maxLodDistBlocks, modelMaxDist,
                 sectionCount, frustumPlanes, allowHiZ, hiZRenderScale, vanillaCoverage);
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CULL, System.nanoTime() - cpuCullStartNs);
         if (!sunShadowsUpdatedThisFrame) {
@@ -592,6 +601,7 @@ public final class LodRenderer {
         cachedVanillaRadius = 0;
         cachedVanillaLocalReady = false;
         lastCutCamX = Double.NaN;
+        lastCutCaveVertFallback = false;
         framesSinceLastCut = 999;
         gazeFocusTracker.clear();
         touchedColumns.clear();

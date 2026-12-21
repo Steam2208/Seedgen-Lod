@@ -49,6 +49,7 @@ uniform int u_SectionCount;
 uniform vec3 u_CameraPos;
 uniform vec4 u_FrustumPlanes[6];
 uniform float u_VanillaCutoffSq;
+uniform float u_VanillaVertCutoff;
 uniform float u_MaxLodDistSq;
 uniform float u_ModelMaxDist;
 uniform int u_VanillaMaskEnabled;
@@ -161,13 +162,16 @@ bool isSectionCoveredByVanilla(int originX, int originZ, int scaleXZ) {
     return true;
 }
 
-bool shouldDrawLodLevel(uint lodLevel, float scaleXZ, float horizontalDist, float chebDist, uint metaFlags) {
+bool shouldDrawLodLevel(uint lodLevel, float scaleXZ, float horizontalDist, float chebDist, uint metaFlags, bool outsideVanillaVert) {
     if (chebDist > u_MaxLodDistSq) {
         return false;
     }
     // Strict Atomic Tree Cut bit (bit 4 of modelDrawInfo.z), selected by unified Quadtree SSE cut
     if ((metaFlags & 0x10u) == 0u) {
         return false;
+    }
+    if (outsideVanillaVert) {
+        return true;
     }
     if (lodLevel == 0u) {
         return horizontalDist >= u_VanillaCutoffSq;
@@ -202,9 +206,11 @@ void main() {
     vec3 centerRel = (minRel + maxRel) * 0.5;
     float horizontalDist = length(centerRel.xz);
     float chebDist = max(abs(centerRel.x), abs(centerRel.z));
+    float vertGap = max(0.0, max(minRel.y, -maxRel.y));
+    bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && vertGap >= u_VanillaVertCutoff);
 
-    if (isSectionCoveredByVanilla(sec.originAndScale.x, sec.originAndScale.z, iScaleXZ)
-            || !shouldDrawLodLevel(sec.drawInfo.z, scaleXZ, horizontalDist, chebDist, sec.modelDrawInfo.z)) {
+    if ((!outsideVanillaVert && isSectionCoveredByVanilla(sec.originAndScale.x, sec.originAndScale.z, iScaleXZ))
+            || !shouldDrawLodLevel(sec.drawInfo.z, scaleXZ, horizontalDist, chebDist, sec.modelDrawInfo.z, outsideVanillaVert)) {
         atomicAdd(ringCulled, 1u);
         return;
     }
