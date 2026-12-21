@@ -4,6 +4,7 @@ import dev.seedgenlod.Config;
 import dev.seedgenlod.bake.BakedCacheStorage;
 import dev.seedgenlod.bake.BakedTemplate;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.origeon.OrigeonCompat;
 import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodSkyLightSolver;
@@ -43,6 +44,7 @@ final class DetailLodChunkGenerator {
         final int[] colRiverCarvedFloorY = new int[256];
         final boolean[] gradedColumns = new boolean[256];
         final StreamsReflowingRunner.RiverColumnProbe riverProbe = new StreamsReflowingRunner.RiverColumnProbe();
+        final OrigeonCompat.ColumnProbe origeonProbe = new OrigeonCompat.ColumnProbe();
         final Int2ObjectOpenHashMap<int[]> blockSections = new Int2ObjectOpenHashMap<>(16);
         final Int2ObjectOpenHashMap<int[]> biomeSections = new Int2ObjectOpenHashMap<>(16);
         final Int2ObjectOpenHashMap<long[]> caveShellMask = new Int2ObjectOpenHashMap<>(16);
@@ -310,6 +312,11 @@ final class DetailLodChunkGenerator {
             }
         }
 
+        OrigeonCompat origeon = engine.getOrigeonCompat();
+        boolean useOrigeon = origeon != null && origeon.isAvailable();
+        int origeonLavaId = useOrigeon ? origeon.getLavaId() : BlockPalette.AIR_ID;
+        OrigeonCompat.ColumnProbe origeonProbe = scratch.origeonProbe;
+
         for (int lz = 0; lz < 16; lz++) {
             int wz = baseWz + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -324,6 +331,20 @@ final class DetailLodChunkGenerator {
                 int colWaterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
                 if (anyRiverInChunk && surfaceOnly && colRiverWaterTopY[colIdx] > colWaterTopY) {
                     colWaterTopY = colRiverWaterTopY[colIdx];
+                }
+                boolean isOrigeonLava = false;
+                int origeonTerraceTopId = -1;
+                boolean hasOrigeonSample = useOrigeon && origeon.sampleColumn(wx, wz, sy, false, origeonProbe);
+                if (hasOrigeonSample) {
+                    if (origeonProbe.fluidTopY > colWaterTopY) {
+                        colWaterTopY = origeonProbe.fluidTopY;
+                        isOrigeonLava = origeonProbe.isLava;
+                    } else if (origeonProbe.isLava && origeonProbe.fluidTopY > sy && origeonProbe.fluidTopY == colWaterTopY) {
+                        isOrigeonLava = true;
+                    }
+                    if (origeonProbe.isTerraceOverride && origeonProbe.overrideTopBlockId > 0) {
+                        origeonTerraceTopId = origeonProbe.overrideTopBlockId;
+                    }
                 }
                 int columnMaxY = Math.max(sy, colWaterTopY);
 
@@ -340,12 +361,18 @@ final class DetailLodChunkGenerator {
                     int blockId;
                     if (y > sy) {
                         stoneDepthAbove = 0;
-                        boolean freezeWater = (y == colWaterTopY)
-                                && (terrain.shouldSnowAt(wx, colWaterTopY + 1, wz) || surfaceClassifier.isColdBiome(bId, sy));
-                        blockId = freezeWater ? engine.iceId : engine.waterId;
+                        if (isOrigeonLava) {
+                            blockId = origeonLavaId;
+                        } else {
+                            boolean freezeWater = (y == colWaterTopY)
+                                    && (terrain.shouldSnowAt(wx, colWaterTopY + 1, wz) || surfaceClassifier.isColdBiome(bId, sy));
+                            blockId = freezeWater ? engine.iceId : engine.waterId;
+                        }
                     } else if (!allowDeepCaves || isGradedColumn || y < shellMinY) {
                         stoneDepthAbove++;
-                        if (surfaceSession != null) {
+                        if (y == sy && origeonTerraceTopId > 0) {
+                            blockId = origeonTerraceTopId;
+                        } else if (surfaceSession != null) {
                             int ruleId = surfaceSession.sampleBlockId(wx, y, wz, stoneDepthAbove, 64, waterHeight);
                             blockId = ruleId >= 0 ? ruleId : (y == sy ? fallbackTop : (y >= sy - 3 ? fallbackSub : (y < 0 ? engine.deepslateId : engine.stoneId)));
                         } else {
@@ -410,6 +437,23 @@ final class DetailLodChunkGenerator {
                     }
                 }
                 resolvedTopBlocks[colIdx] = resolvedTopBlock;
+                if (hasOrigeonSample && origeonProbe.spanCount > 0
+                        && origeonProbe.spanLo != null && origeonProbe.spanHi != null && origeonProbe.spanKind != null) {
+                    int minSpanY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16;
+                    int maxSpanY = terrain.getMaxY();
+                    for (int s = 0; s < origeonProbe.spanCount; s++) {
+                        int lo = Math.max(minSpanY, origeonProbe.spanLo[s]);
+                        int hiExcl = origeonProbe.spanHi[s];
+                        int hi = Math.min(maxSpanY, hiExcl - 1);
+                        byte kind = origeonProbe.spanKind[s];
+                        for (int y = lo; y <= hi; y++) {
+                            int spanBlockId = origeon.resolveSpanBlockId(kind, y, hiExcl);
+                            if (spanBlockId != BlockPalette.AIR_ID) {
+                                CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, spanBlockId, bId);
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -509,6 +553,7 @@ final class DetailLodChunkGenerator {
                     if (highestSolidY >= seaLevel - 1
                             && (palette == null || !palette.isWaterTinted(highestId))
                             && highestId != engine.waterId && highestId != engine.iceId && highestId != engine.snowLayerId
+                            && highestId != origeonLavaId
                             && terrain.shouldSnowAt(wx, highestSolidY + 1, wz)) {
                         if (CoarseCaveCarver.getVoxel(blockSections, lx, highestSolidY + 1, lz) == BlockPalette.AIR_ID) {
                             CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestSolidY + 1, lz, engine.snowLayerId, bId);

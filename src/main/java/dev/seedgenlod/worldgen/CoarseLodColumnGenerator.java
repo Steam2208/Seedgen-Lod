@@ -2,6 +2,7 @@ package dev.seedgenlod.worldgen;
 
 import dev.seedgenlod.Config;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.origeon.OrigeonCompat;
 import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodSkyLightSolver;
@@ -59,6 +60,11 @@ final class CoarseLodColumnGenerator {
         final int[] stageColors = new int[LodSection.VOLUME];
         final long[] stageUvs = new long[LodSection.VOLUME];
         final StreamsReflowingRunner.RiverColumnProbe riverProbe = new StreamsReflowingRunner.RiverColumnProbe();
+        final OrigeonCompat.ColumnProbe origeonProbe = new OrigeonCompat.ColumnProbe();
+        final boolean[] origeonLavaColumn = new boolean[256];
+        final int[] origeonTopOverride = new int[256];
+        final int[] origeonSubOverride = new int[256];
+        final boolean[] origeonHasSpans = new boolean[256];
     }
 
     private static final ThreadLocal<CoarseGridScratch> GRID_SCRATCH = ThreadLocal.withInitial(CoarseGridScratch::new);
@@ -240,6 +246,60 @@ final class CoarseLodColumnGenerator {
             }
         }
 
+        OrigeonCompat origeon = engine.getOrigeonCompat();
+        boolean useOrigeon = origeon != null && origeon.isAvailable();
+        boolean[] origeonLavaColumn = gs.origeonLavaColumn;
+        int[] origeonTopOverride = gs.origeonTopOverride;
+        int[] origeonSubOverride = gs.origeonSubOverride;
+        boolean[] origeonHasSpans = gs.origeonHasSpans;
+        int maxOrigeonSpanVY = Integer.MIN_VALUE;
+        boolean anyOrigeonSpans = false;
+        if (useOrigeon) {
+            Arrays.fill(origeonLavaColumn, false);
+            Arrays.fill(origeonTopOverride, -1);
+            Arrays.fill(origeonSubOverride, -1);
+            Arrays.fill(origeonHasSpans, false);
+            OrigeonCompat.ColumnProbe oProbe = gs.origeonProbe;
+            boolean includeMacroSoil = (lodLevel >= 2);
+            for (int lz = 0; lz < 16; lz++) {
+                int wz = originWz + lz * scaleXZ + sampleOffset;
+                for (int lx = 0; lx < 16; lx++) {
+                    int wx = originWx + lx * scaleXZ + sampleOffset;
+                    int idx = (lz << 4) | lx;
+                    int sy = surfaceYs[idx];
+                    if (origeon.sampleColumn(wx, wz, sy, includeMacroSoil, oProbe)) {
+                        if (oProbe.fluidTopY > sy) {
+                            int effFluidY = Math.max(colWaterTopBlockY[idx], oProbe.fluidTopY);
+                            int effFluidVY = (scaleY == 1) ? effFluidY : Math.floorDiv(effFluidY, scaleY);
+                            hasWaterColumn[idx] = true;
+                            colWaterTopBlockY[idx] = effFluidY;
+                            colWaterTopVY[idx] = effFluidVY;
+                            if (oProbe.isLava) {
+                                origeonLavaColumn[idx] = true;
+                            }
+                            if (effFluidVY > maxWaterVY) {
+                                maxWaterVY = effFluidVY;
+                            }
+                        }
+                        if (oProbe.overrideTopBlockId > 0) {
+                            origeonTopOverride[idx] = oProbe.overrideTopBlockId;
+                            origeonSubOverride[idx] = oProbe.overrideSubBlockId;
+                        }
+                        if (oProbe.spanCount > 0 && oProbe.spanHi != null) {
+                            origeonHasSpans[idx] = true;
+                            anyOrigeonSpans = true;
+                            for (int s = 0; s < oProbe.spanCount; s++) {
+                                int hiVY = (scaleY == 1) ? (oProbe.spanHi[s] - 1) : Math.floorDiv(oProbe.spanHi[s] - 1, scaleY);
+                                if (hiVY > maxOrigeonSpanVY) {
+                                    maxOrigeonSpanVY = hiVY;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         boolean evalSurfaceRules = (providerGridH == null) && (lodLevel <= 1) && terrain.hasSurfaceRules();
         Long2ObjectOpenHashMap<NoiseGraphCompiler.SurfaceRuleSession> chunkSurfaceSessions =
                 evalSurfaceRules ? new Long2ObjectOpenHashMap<>(16) : null;
@@ -389,7 +449,15 @@ final class CoarseLodColumnGenerator {
                     cliffBlockIds[idx] = coarseCliff;
                 }
 
-                if (h >= seaLevel && terrain.shouldSnowAt(wx, h + 1, wz)) {
+                if (useOrigeon && origeonTopOverride[idx] > 0) {
+                    topBlockIds[idx] = origeonTopOverride[idx];
+                    if (origeonSubOverride[idx] > 0) {
+                        subBlockIds[idx] = origeonSubOverride[idx];
+                        cliffBlockIds[idx] = origeonSubOverride[idx];
+                    }
+                }
+
+                if (h >= seaLevel && !(useOrigeon && origeonLavaColumn[idx]) && terrain.shouldSnowAt(wx, h + 1, wz)) {
                     int tid = topBlockIds[idx];
                     if (scaleY == 1 || (providerTopIds != null && providerTopIds[idx] > 0)
                             || lowerBiomeKey.contains("snowy_taiga")) {
@@ -549,7 +617,7 @@ final class CoarseLodColumnGenerator {
                 : null;
 
         int maxCanopyReach = (lodLevel >= 1 && lodLevel <= 4) ? Math.max(2, 8 / scaleY) : 2;
-        int topReachY = Math.max(maxVoxelY + maxCanopyReach, Math.max(maxWaterVY, maxStructureVY));
+        int topReachY = Math.max(maxVoxelY + maxCanopyReach, Math.max(maxWaterVY, Math.max(maxStructureVY, maxOrigeonSpanVY)));
         int bottomReachY = Math.max(minFloorVY, Math.min(minVoxelY - 3, minColBottomVY));
         if (lod1Overlay != null && lod1Overlay.minReachVY != Integer.MAX_VALUE) {
             bottomReachY = Math.min(bottomReachY, lod1Overlay.minReachVY);
@@ -601,7 +669,8 @@ final class CoarseLodColumnGenerator {
                         rawColMax = colOvMinVY - 1;
                     }
                     int localMax = Math.min(secBaseVY + 15, rawColMax);
-                    boolean freezeWater = hasWater
+                    boolean isOrigeonLava = useOrigeon && origeonLavaColumn[colIdx];
+                    boolean freezeWater = hasWater && !isOrigeonLava
                             && ((effWaterVY >= localMin && effWaterVY <= localMax && effWaterVY > topVY)
                             || (isRiverCell && effWaterVY == topVY))
                             && terrain.shouldSnowAt(wx, effWaterBlockY + 1, wz);
@@ -630,7 +699,9 @@ final class CoarseLodColumnGenerator {
                         int blockId;
                         int subDepth = Math.max(1, 2 / scaleY);
                         if (vy > topVY || (isRiverCell && vy == topVY && effWaterVY >= topVY)) {
-                            blockId = (vy == effWaterVY && freezeWater) ? engine.iceId : engine.waterId;
+                            blockId = isOrigeonLava
+                                    ? origeon.getLavaId()
+                                    : ((vy == effWaterVY && freezeWater) ? engine.iceId : engine.waterId);
                         } else {
                             blockId = (vy == topVY ? topId : (vy >= topVY - subDepth ? subId : cliffId));
                         }
@@ -682,7 +753,18 @@ final class CoarseLodColumnGenerator {
                                 }
                             }
                         }
+                        if (useOrigeon && anyOrigeonSpans && origeonHasSpans[colIdx]
+                                && emitOrigeonSpans(origeon, gs.origeonProbe, visualMapper, wx, wz, syBlock,
+                                        scaleY, secBaseVY, lx, lz, bId, colors, uvs)) {
+                            any = true;
+                        }
                         continue;
+                    }
+
+                    if (useOrigeon && anyOrigeonSpans && origeonHasSpans[colIdx]
+                            && emitOrigeonSpans(origeon, gs.origeonProbe, visualMapper, wx, wz, syBlock,
+                                    scaleY, secBaseVY, lx, lz, bId, colors, uvs)) {
+                        any = true;
                     }
 
                     boolean cellHasStruct = (structureOccupied != null && structureOccupied[colIdx]);
@@ -884,6 +966,60 @@ final class CoarseLodColumnGenerator {
             return probe.carvedSurfaceY;
         }
         return h;
+    }
+
+    private static boolean emitOrigeonSpans(
+            OrigeonCompat origeon,
+            OrigeonCompat.ColumnProbe probe,
+            AutonomousWorldGenEngine.VoxelVisualMapper visualMapper,
+            int wx,
+            int wz,
+            int syBlock,
+            int scaleY,
+            int secBaseVY,
+            int lx,
+            int lz,
+            int biomeId,
+            int[] colors,
+            long[] uvs
+    ) {
+        if (!origeon.sampleColumn(wx, wz, syBlock, false, probe)
+                || probe.spanCount <= 0
+                || probe.spanLo == null || probe.spanHi == null || probe.spanKind == null) {
+            return false;
+        }
+        boolean wrote = false;
+        int secTopVY = secBaseVY + 15;
+        for (int s = 0; s < probe.spanCount; s++) {
+            int rawLo = probe.spanLo[s];
+            int rawHiExcl = probe.spanHi[s];
+            if (rawHiExcl <= rawLo) {
+                continue;
+            }
+            int loVY = (scaleY == 1) ? rawLo : Math.floorDiv(rawLo, scaleY);
+            int hiVY = (scaleY == 1) ? (rawHiExcl - 1) : Math.floorDiv(rawHiExcl - 1, scaleY);
+            int startVY = Math.max(secBaseVY, loVY);
+            int endVY = Math.min(secTopVY, hiVY);
+            if (startVY > endVY) {
+                continue;
+            }
+            byte kind = probe.spanKind[s];
+            for (int vy = startVY; vy <= endVY; vy++) {
+                int sampleY = (scaleY == 1) ? vy : Math.min(rawHiExcl - 1, vy * scaleY + (scaleY >> 1));
+                int blockId = origeon.resolveSpanBlockId(kind, sampleY, rawHiExcl);
+                if (blockId == dev.seedgenlod.visual.BlockPalette.AIR_ID) {
+                    continue;
+                }
+                int c = visualMapper.resolveColor(blockId, biomeId, wx, wz);
+                if (c != 0) {
+                    int vIdx = LodSection.index(lx, vy - secBaseVY, lz);
+                    colors[vIdx] = c;
+                    uvs[vIdx] = visualMapper.resolveAtlasUv(blockId);
+                    wrote = true;
+                }
+            }
+        }
+        return wrote;
     }
 }
 
