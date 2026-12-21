@@ -1028,11 +1028,10 @@ final class LodColumnIngestor {
                                 boolean occNegZ = (z > 0) ? opaqueMask[idx - 16]
                                         : (nOpaqueNegZ != null ? isBorderBitSet(nOpaqueNegZ, yRow | x) : deepUnderground);
                                 if (occPosX && occNegX && occPosZ && occNegZ) {
-                                    boolean strictlyInterior = (x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15);
-                                    // Keep SOLID_INTERIOR_SENTINEL only inside sections that actually contain visible air/caves/surface
-                                    // so 100% buried solid-rock sections emit zero voxels and never build underground chunk walls.
-                                    buffer[idx] = (strictlyInterior && sectionHasAnyNonOpaque)
-                                            ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
+                                    // Mark buried rock uniformly (including section borders) as SOLID_INTERIOR_SENTINEL
+                                    // when the section contains exposed air/caves/surface so adjacent cave walls cull
+                                    // their back-faces without creating border gaps; 100% buried sections stay empty.
+                                    buffer[idx] = sectionHasAnyNonOpaque ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
                                     uvBuffer[idx] = 0L;
                                     subBoxBuffer[idx] = 0;
                                     blockIdBuffer[idx] = 0;
