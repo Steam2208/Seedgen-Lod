@@ -233,6 +233,7 @@ final class SurfaceRuleCompiler {
                         }
                     }
                 }
+                noiseChunk.swapSlices();
             }
         } finally {
             noiseChunk.stopInterpolation();
