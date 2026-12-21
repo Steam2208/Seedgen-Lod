@@ -55,6 +55,8 @@ final class DhShaderBridge {
     private static Object dhTerrainFramebuffer;
     @Nullable
     private static Object dhWaterFramebuffer;
+    private static int validatedOpaqueDepthTex = 0;
+    private static int validatedWaterDepthTex = 0;
     private static final java.util.concurrent.atomic.AtomicBoolean loggedOpaqueOnce =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -288,9 +290,14 @@ final class DhShaderBridge {
         }
         try {
             glFbBindHandle.invoke(dhTerrainFramebuffer);
-            int status = (Integer) glFbGetStatusHandle.invoke(dhTerrainFramebuffer);
-            if (status != GL30C.GL_FRAMEBUFFER_COMPLETE) {
-                return false;
+            int curDepthTex = DhDepthMaskPass.getDepthTexId();
+            int status = GL30C.GL_FRAMEBUFFER_COMPLETE;
+            if (validatedOpaqueDepthTex != curDepthTex) {
+                status = (Integer) glFbGetStatusHandle.invoke(dhTerrainFramebuffer);
+                if (status != GL30C.GL_FRAMEBUFFER_COMPLETE) {
+                    return false;
+                }
+                validatedOpaqueDepthTex = curDepthTex;
             }
 
             GL11C.glViewport(0, 0, width, height);
@@ -360,9 +367,14 @@ final class DhShaderBridge {
         }
         try {
             glFbBindHandle.invoke(dhWaterFramebuffer);
-            int status = (Integer) glFbGetStatusHandle.invoke(dhWaterFramebuffer);
-            if (status != GL30C.GL_FRAMEBUFFER_COMPLETE) {
-                return;
+            int curDepthTex = DhDepthMaskPass.getDepthTexId();
+            int status = GL30C.GL_FRAMEBUFFER_COMPLETE;
+            if (validatedWaterDepthTex != curDepthTex) {
+                status = (Integer) glFbGetStatusHandle.invoke(dhWaterFramebuffer);
+                if (status != GL30C.GL_FRAMEBUFFER_COMPLETE) {
+                    return;
+                }
+                validatedWaterDepthTex = curDepthTex;
             }
 
             GL11C.glViewport(0, 0, width, height);
@@ -422,6 +434,8 @@ final class DhShaderBridge {
         loggedOpaqueOnce.set(false);
         dhTerrainFramebuffer = null;
         dhWaterFramebuffer = null;
+        validatedOpaqueDepthTex = 0;
+        validatedWaterDepthTex = 0;
         DhDepthMaskPass.destroyAll();
     }
 }

@@ -39,6 +39,7 @@ final class DhShadowBridge {
     private static int lastOriginY = 0;
     private static int lastOriginZ = 0;
     private static boolean hasShadowGeometry = false;
+    private static boolean shadowFboValidated = false;
     private static final java.util.concurrent.atomic.AtomicBoolean loggedShadowOnce =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -84,6 +85,7 @@ final class DhShadowBridge {
 
     static void clear() {
         hasShadowGeometry = false;
+        shadowFboValidated = false;
         loggedShadowOnce.set(false);
         lastOpaqueVao = 0;
         lastDrawSsbo = 0;
@@ -194,9 +196,13 @@ final class DhShadowBridge {
         float prevPolyUnits = GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_UNITS);
         try {
             glFbBind.invoke(dhShadowFramebuffer);
-            int status = (Integer) glFbStatus.invoke(dhShadowFramebuffer);
-            if (status != GL30C.GL_FRAMEBUFFER_COMPLETE) {
-                return;
+            int status = GL30C.GL_FRAMEBUFFER_COMPLETE;
+            if (!shadowFboValidated) {
+                status = (Integer) glFbStatus.invoke(dhShadowFramebuffer);
+                if (status != GL30C.GL_FRAMEBUFFER_COMPLETE) {
+                    return;
+                }
+                shadowFboValidated = true;
             }
             GL11C.glDisable(GL11C.GL_BLEND);
             GL11C.glColorMask(true, true, true, true);
