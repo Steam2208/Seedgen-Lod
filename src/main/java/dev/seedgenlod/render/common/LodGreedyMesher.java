@@ -369,10 +369,10 @@ public final class LodGreedyMesher {
                         }
                         int rawColor = color;
                         if (color == LodSection.SOLID_INTERIOR_SENTINEL) {
-                            if (targetTag != 0 || shapeId != 0 || (slice == boundarySlice && adjPlane == null)) {
+                            if (targetTag != 0 || shapeId != 0 || slice == boundarySlice || lodLevel > 0) {
                                 continue;
                             }
-                            // Materialize sentinel as stone if downsampling/overhang ever left an interior face exposed
+                            // Materialize sentinel as stone if overhang ever left an interior LOD0 face exposed
                             color = 0xFF7D7D7D;
                         }
                         int tag = (color >>> 24) & 0xFF;

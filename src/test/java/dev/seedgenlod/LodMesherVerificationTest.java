@@ -688,4 +688,37 @@ final class LodMesherVerificationTest {
         }
     }
 
+    @Test
+    void buriedSentinelNeverEmitsSectionBoundaryOrCoarseWalls() {
+        // LOD0 section with buried SOLID_INTERIOR_SENTINEL on x=15 border facing a non-empty neighbor
+        // whose x=0 border is empty (e.g. sparse seedgen cave section): must emit zero flat boundary walls.
+        LodSection sec = new LodSection(0, 0, -2, 0);
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        Arrays.fill(colors, LodSection.SOLID_INTERIOR_SENTINEL);
+        sec.fillFromArray(colors, uvs, null, null);
+
+        LodSection sparseNeighbor = new LodSection(0, 1, -2, 0);
+        sparseNeighbor.set(8, 8, 8, (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00555555, 10L);
+        LodSection[] neighbors = new LodSection[6];
+        neighbors[LodGreedyMesher.FACE_POS_X] = sparseNeighbor;
+
+        LodGreedyMesher.SectionMeshData lod0Mesh = LodGreedyMesher.mesh(sec, neighbors);
+        assertEquals(0, lod0Mesh.quadCount(),
+                "SOLID_INTERIOR_SENTINEL must never emit flat section-boundary planes even when adjPlane != null");
+
+        // LOD1 section where half the section is SOLID_INTERIOR_SENTINEL and the other half is culled empty (0):
+        LodSection lod1 = new LodSection(1, 0, -1, 0);
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 8; x++) {
+                    lod1.set(x, y, z, LodSection.SOLID_INTERIOR_SENTINEL, 0L);
+                }
+            }
+        }
+        LodGreedyMesher.SectionMeshData lod1Mesh = LodGreedyMesher.mesh(lod1, null);
+        assertEquals(0, lod1Mesh.quadCount(),
+                "Coarse LOD1+ SOLID_INTERIOR_SENTINEL must never materialize internal walls next to culled quadrants");
+    }
+
 }
