@@ -295,7 +295,7 @@ final class ShaderResourcesVerificationTest {
                     "Shadow pass must reject coarse quads overlapping any covered vanilla chunk");
             assertEquals(true, dh.contains("isVanillaChunkLoaded") && dh.contains("u_ShadowPass != 0"),
                     "Shadow pass must reject LOD0 and coarse overlap on built/loaded vanilla chunks without touching camera pass");
-            assertEquals(true, dh.contains("int gridStepU = isLod0 ? 2"),
+            assertEquals(true, dh.contains("gridStepU = isLod0 ? 4"),
                     "Shadow pass must subdivide greedy quads on integer boundaries to avoid shadow distortion self-shadowing");
             assertEquals(true, dhModel.contains("isVanillaChunkCoveredOrLoaded") && dhModel.contains("u_ShadowPass != 0"),
                     "Shadow pass must skip LOD0 model quads inside loaded vanilla chunks");

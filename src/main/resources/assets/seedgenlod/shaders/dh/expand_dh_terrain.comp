@@ -83,6 +83,11 @@ uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
 uniform uint u_VanillaLoadedMask[128];
 
+shared uint wgOpaqueTotal;
+shared uint wgWaterTotal;
+shared uint wgOpaqueBase;
+shared uint wgWaterBase;
+
 bool isVanillaChunkCovered(int cx, int cz) {
     int dx = cx - u_VanillaMaskOrigin.x;
     int dz = cz - u_VanillaMaskOrigin.y;
@@ -343,54 +348,106 @@ void main() {
     float scaleY = float((sec.originAndScale.w >> 8) & 0xFF);
     vec3 secOrigin = vec3(sec.originAndScale.xyz);
     bool isLod0 = (sec.originAndScale.w & 0xFF) == 1 && ((sec.originAndScale.w >> 8) & 0xFF) == 1;
+    uint lid = gl_LocalInvocationID.x;
 
-    for (uint q = gl_LocalInvocationID.x; q < quadCount; q += 64u) {
+    for (uint base = 0u; base < quadCount; base += 64u) {
+        uint q = base + lid;
+        bool active = (q < quadCount);
         uint quadIdx = firstQuad + q;
-        uvec4 quad = quads[quadIdx];
+        uvec4 quad = active ? quads[quadIdx] : uvec4(0u);
         uint word0 = quad.x;
         uint color = quad.y;
         uint alphaByte = (color >> 24u) & 0xFFu;
-        bool isWater = (alphaByte == 0xFAu);
-        bool isLava = (alphaByte == 0xFCu);
-        bool isEmissive = isLava || (alphaByte == 0xFDu) || ((alphaByte >= 0xD9u) && (alphaByte <= 0xDCu));
-        bool isLitNeighbor = (alphaByte >= 0xE1u && alphaByte <= 0xEFu);
-        uint blockLight = isEmissive ? 15u : (isLitNeighbor ? (alphaByte & 0xFu) : 0u);
+        bool isWater = active && (alphaByte == 0xFAu);
+        int iw = int(((word0 >> 12u) & 0xFu) + 1u);
+        int ih = int(((word0 >> 16u) & 0xFu) + 1u);
+        uint face = (word0 >> 20u) & 0x7u;
+        uint shape = (word0 >> 26u) & 0x3u;
+
+        if (active && (face >= 6u || (u_ShadowPass != 0 && isWater))) {
+            // DH shaders render solid vertex-colored quads without sampling u_BlockAtlas,
+            // so skip cross-quad foliage/flowers; shadow depth pass also skips translucent water.
+            active = false;
+        }
+        if (active && !isLod0 && face < 6u && isCoarseQuadCoveredByVanilla(
+                sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih, u_ShadowPass == 0)) {
+            active = false;
+        }
+        if (active && isLod0 && u_VanillaMaskEnabled != 0) {
+            int lod0Cx = sec.originAndScale.x >> 4;
+            int lod0Cz = sec.originAndScale.z >> 4;
+            if (u_ShadowPass != 0 && (isVanillaChunkCovered(lod0Cx, lod0Cz) || isVanillaChunkLoaded(lod0Cx, lod0Cz))) {
+                active = false;
+            }
+            if (active && (face >= 6u || shape != 0u) && isVanillaChunkCovered(lod0Cx, lod0Cz)) {
+                active = false;
+            }
+        }
+
+        int gridStepU = 1;
+        int gridStepV = 1;
+        int subW = 1;
+        int subH = 1;
+        uint emitCount = 0u;
+        if (active) {
+            if (u_ShadowPass != 0) {
+                if (shape != 3u) {
+                    // Subdivide greedy quads on integer voxel boundaries under non-linear shadow distortion
+                    // while keeping vertex count bounded (max 4x4 per 16x16 quad).
+                    gridStepU = isLod0 ? 4 : max(4, (iw + 3) / 4);
+                    gridStepV = isLod0 ? 4 : max(4, (ih + 3) / 4);
+                    subW = (iw + gridStepU - 1) / gridStepU;
+                    subH = (ih + gridStepV - 1) / gridStepV;
+                }
+            } else if (!isLod0 && shape != 3u && isWater && face == 2u && scaleXZ <= 2.5 && (iw >= 8 || ih >= 8)) {
+                subW = (iw >= 8) ? 2 : 1;
+                subH = (ih >= 8) ? 2 : 1;
+            }
+            emitCount = uint(subW * subH);
+        }
+
+        if (lid == 0u) {
+            wgOpaqueTotal = 0u;
+            wgWaterTotal = 0u;
+        }
+        barrier();
+
+        uint localOffset = 0u;
+        if (emitCount > 0u) {
+            if (isWater) {
+                localOffset = atomicAdd(wgWaterTotal, emitCount);
+            } else {
+                localOffset = atomicAdd(wgOpaqueTotal, emitCount);
+            }
+        }
+        barrier();
+
+        if (lid == 0u) {
+            wgOpaqueBase = (wgOpaqueTotal > 0u) ? atomicAdd(opaqueQuads, wgOpaqueTotal) : 0u;
+            wgWaterBase  = (wgWaterTotal  > 0u) ? atomicAdd(waterQuads,  wgWaterTotal)  : 0u;
+        }
+        barrier();
+
+        if (emitCount == 0u) {
+            continue;
+        }
+        uint batchBase = isWater ? (wgWaterBase + localOffset) : (wgOpaqueBase + localOffset);
+        uint cap = isWater ? u_MaxWaterQuads : u_MaxOpaqueQuads;
+        if (batchBase + emitCount > cap) {
+            continue;
+        }
 
         float qx = float(word0 & 0xFu);
         float qy = float((word0 >> 4u) & 0xFu);
         float qz = float((word0 >> 8u) & 0xFu);
-        int iw = int(((word0 >> 12u) & 0xFu) + 1u);
-        int ih = int(((word0 >> 16u) & 0xFu) + 1u);
         float w = float(iw);
         float h = float(ih);
-        uint face = (word0 >> 20u) & 0x7u;
-        if (face >= 6u || (u_ShadowPass != 0 && isWater)) {
-            // DH shaders render solid vertex-colored quads without sampling u_BlockAtlas,
-            // so skip cross-quad foliage/flowers; shadow depth pass also skips translucent water.
-            continue;
-        }
-        if (!isLod0 && face < 6u && isCoarseQuadCoveredByVanilla(
-                sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih, u_ShadowPass == 0)) {
-            continue;
-        }
-        uint shape = (word0 >> 26u) & 0x3u;
-        if (isLod0 && u_VanillaMaskEnabled != 0) {
-            int lod0Cx = sec.originAndScale.x >> 4;
-            int lod0Cz = sec.originAndScale.z >> 4;
-            if (u_ShadowPass != 0 && (isVanillaChunkCovered(lod0Cx, lod0Cz) || isVanillaChunkLoaded(lod0Cx, lod0Cz))) {
-                continue;
-            }
-            if ((face >= 6u || shape != 0u) && isVanillaChunkCovered(lod0Cx, lod0Cz)) {
-                continue;
-            }
-        }
         uint normIdx = dhNormalIndex(face);
 
         if (u_ShadowPass != 0) {
             bool usePos = (face == 0u || face == 2u || face == 5u);
             if (shape == 3u) {
-                uint outQuad = allocOutputQuad(false);
-                if (outQuad == 0xFFFFFFFFu) continue;
+                uint outQuad = batchBase;
                 uint sb = subBoxes[quadIdx];
                 float bx0 = float(sb & 0xFu) / 16.0;
                 float bx1 = float(((sb >> 4u) & 0xFu) + 1u) / 16.0;
@@ -417,14 +474,6 @@ void main() {
                     writeDhVertex(false, outQuad * 4u + uint(vtx), worldPos, 0x0Fu, 0xFFFFFFFFu, 2u, normIdx);
                 }
             } else {
-                // Subdivide greedy quads on integer voxel boundaries under non-linear shadow distortion
-                // so per-vertex shadow_clip_pos warp never bows triangle depth below flat/sloped ground.
-                int gridStepU = isLod0 ? 2 : max(1, (iw + 7) / 8);
-                int gridStepV = isLod0 ? 2 : max(1, (ih + 7) / 8);
-                int subW = (iw + gridStepU - 1) / gridStepU;
-                int subH = (ih + gridStepV - 1) / gridStepV;
-                uint batchBase = allocOutputQuads(false, uint(subW * subH));
-                if (batchBase == 0xFFFFFFFFu) continue;
                 uint localQ = 0u;
                 for (int ty = 0; ty < subH; ty++) {
                     int v0 = ty * gridStepV;
@@ -448,6 +497,11 @@ void main() {
             }
             continue;
         }
+
+        bool isLava = (alphaByte == 0xFCu);
+        bool isEmissive = isLava || (alphaByte == 0xFDu) || ((alphaByte >= 0xD9u) && (alphaByte <= 0xDCu));
+        bool isLitNeighbor = (alphaByte >= 0xE1u && alphaByte <= 0xEFu);
+        uint blockLight = isEmissive ? 15u : (isLitNeighbor ? (alphaByte & 0xFu) : 0u);
 
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
         if (!isLod0 && skyAtten <= 6u) {
@@ -480,22 +534,12 @@ void main() {
             vec4 m3 = textureLod(u_BlockAtlas, midTex, 3.0);
             if (m3.a < 0.96) {
                 isCutoutFoliage = true;
-                vec3 opaqueSum = vec3(0.0);
-                float opaqueWeight = 0.0;
-                const vec2 SAMPLES[4] = vec2[4](
-                    vec2(0.25, 0.25),
-                    vec2(0.75, 0.25),
-                    vec2(0.25, 0.75),
-                    vec2(0.75, 0.75)
-                );
-                for (int si = 0; si < 4; si++) {
-                    vec4 s0 = textureLod(u_BlockAtlas, atlasMin + SAMPLES[si] * atlasSize, 0.0);
-                    if (s0.a >= 0.35) {
-                        opaqueSum += s0.rgb * s0.a;
-                        opaqueWeight += s0.a;
-                    }
-                }
-                texAvg = (opaqueWeight > 0.001) ? (opaqueSum / opaqueWeight) : m3.rgb;
+                vec4 s0 = textureLod(u_BlockAtlas, atlasMin + vec2(0.25, 0.25) * atlasSize, 1.0);
+                vec4 s1 = textureLod(u_BlockAtlas, atlasMin + vec2(0.75, 0.75) * atlasSize, 1.0);
+                float w0 = (s0.a >= 0.30) ? s0.a : 0.0;
+                float w1 = (s1.a >= 0.30) ? s1.a : 0.0;
+                float opaqueWeight = w0 + w1;
+                texAvg = (opaqueWeight > 0.001) ? ((s0.rgb * w0 + s1.rgb * w1) / opaqueWeight) : m3.rgb;
             } else {
                 texAvg = m3.rgb;
             }
@@ -515,8 +559,7 @@ void main() {
                          | (aByteOut << 24u);
 
         if (shape == 3u) {
-            uint outQuad = allocOutputQuad(isWater);
-            if (outQuad == 0xFFFFFFFFu) continue;
+            uint outQuad = batchBase;
             uint sb = subBoxes[quadIdx];
             float bx0 = float(sb & 0xFu) / 16.0;
             float bx1 = float(((sb >> 4u) & 0xFu) + 1u) / 16.0;
@@ -552,45 +595,8 @@ void main() {
             float boxHeight = 1.0;
             uint waterSubBox = isWater ? subBoxes[quadIdx] : 0u;
 
-            if (isLod0 && (iw > 1 || ih > 1)) {
-                // Keep LOD0 micro-grain lightweight: skip subdivision on foliage canopies and cap solid/water to 2x2.
-                int maxSub = isCutoutFoliage ? 1 : 2;
-                int subW = min(iw, maxSub);
-                int subH = min(ih, maxSub);
-                float stepU = w / float(subW);
-                float stepV = h / float(subH);
-                uint batchBase = allocOutputQuads(isWater, uint(subW * subH));
-                if (batchBase == 0xFFFFFFFFu) continue;
-                uint localQ = 0u;
-                for (int ty = 0; ty < subH; ty++) {
-                    for (int tx = 0; tx < subW; tx++) {
-                        uint outQuad = batchBase + localQ++;
-                        vec3 tPos = floor(secOrigin + vec3(qx + float(tx) * stepU, qy + float(ty) * stepV, qz));
-                        vec3 hp = fract(tPos * vec3(0.1031, 0.1030, 0.0973));
-                        hp += dot(hp, hp.yxz + 33.33);
-                        float gVal = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.07;
-                        uint tilePackedColor = uint(round(clamp(rgb.r * gVal, 0.0, 1.0) * 255.0))
-                                             | (uint(round(clamp(rgb.g * gVal, 0.0, 1.0) * 255.0)) << 8u)
-                                             | (uint(round(clamp(rgb.b * gVal, 0.0, 1.0) * 255.0)) << 16u)
-                                             | (aByteOut << 24u);
-                        for (int vtx = 0; vtx < 4; vtx++) {
-                            int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
-                            float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
-                            float cv = (c == 1 || c == 2) ? 1.0 : 0.0;
-                            vec3 localPos = standardCornerLocalPos(
-                                    face, qx, qy, qz, (float(tx) + cu) * stepU, (float(ty) + cv) * stepV, h, boxHeight,
-                                    isWater, secOrigin, scaleY, u_SeaLevel, waterSubBox);
-                            vec3 worldPos = secOrigin + localPos;
-                            float sunVis = (!isWater && !isEmissive && skyAtten < 10u) ? sampleSunVisibility(worldPos) : 1.0;
-                            uint vColor = tilePackedColor;
-                            uint vMeta = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
-                            writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
-                        }
-                    }
-                }
-            } else if (isLod0) {
-                uint outQuad = allocOutputQuad(isWater);
-                if (outQuad == 0xFFFFFFFFu) continue;
+            if (isLod0) {
+                uint outQuad = batchBase;
                 vec3 tPos = floor(secOrigin + vec3(qx, qy, qz));
                 vec3 hp = fract(tPos * vec3(0.1031, 0.1030, 0.0973));
                 hp += dot(hp, hp.yxz + 33.33);
@@ -613,16 +619,8 @@ void main() {
                     writeDhVertex(isWater, outQuad * 4u + uint(vtx), worldPos, vMeta, vColor, dhMatId, normIdx);
                 }
             } else {
-                int subW = 1;
-                int subH = 1;
-                if (isWater && face == 2u && scaleXZ <= 2.5 && (iw >= 8 || ih >= 8)) {
-                    subW = (iw >= 8) ? 2 : 1;
-                    subH = (ih >= 8) ? 2 : 1;
-                }
                 float stepU = w / float(subW);
                 float stepV = h / float(subH);
-                uint batchBase = allocOutputQuads(isWater, uint(subW * subH));
-                if (batchBase == 0xFFFFFFFFu) continue;
                 uint localQ = 0u;
                 for (int tx = 0; tx < subW; tx++) {
                     for (int ty = 0; ty < subH; ty++) {

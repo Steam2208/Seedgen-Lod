@@ -79,6 +79,9 @@ uniform uint u_VanillaLoadedMask[128];
 uniform float u_MinCrossDist;
 uniform float u_LoadedExcludeDist;
 
+shared uint wgCrossTotal;
+shared uint wgCrossBase;
+
 const int NEG_MAP[4] = int[4](0, 3, 2, 1);
 
 bool isVanillaChunkCovered(int cx, int cz) {
@@ -206,36 +209,57 @@ void main() {
 
     uint quadCount = cmd.count / 6u;
     uint firstQuad = cmd.first / 6u;
+    uint lid = gl_LocalInvocationID.x;
 
-    for (uint q = gl_LocalInvocationID.x; q < quadCount; q += 64u) {
+    for (uint base = 0u; base < quadCount; base += 64u) {
+        uint q = base + lid;
+        bool active = (q < quadCount);
         uint quadIdx = firstQuad + q;
-        uvec4 quad = quads[quadIdx];
+        uvec4 quad = active ? quads[quadIdx] : uvec4(0u);
         uint word0 = quad.x;
         uint face = (word0 >> 20u) & 0x7u;
-        if (face < 6u) {
-            continue;
-        }
         uint back = (word0 >> 12u) & 1u;
+        if (active && face < 6u) {
+            active = false;
+        }
         if (u_ShadowPass != 0 && back != 0u) {
-            continue;
+            active = false;
         }
 
         vec2 atlasMin = vec2(float(quad.z & 0xFFFFu), float(quad.z >> 16u)) / 65535.0;
         vec2 atlasSize = vec2(float(quad.w & 0xFFFFu), float(quad.w >> 16u)) / 65535.0;
-        if (atlasSize.x <= 0.0 || atlasSize.y <= 0.0) {
-            continue;
+        if (active && (atlasSize.x <= 0.0 || atlasSize.y <= 0.0)) {
+            active = false;
         }
 
         float qx = float(word0 & 0xFu);
         float qy = float((word0 >> 4u) & 0xFu);
         float qz = float((word0 >> 8u) & 0xFu);
         vec3 worldPos = secOrigin + vec3(qx + 0.5, qy + 0.5, qz + 0.5);
-        float dist3D = length(worldPos - u_CameraPos);
-        if (dist3D > u_MaxCrossDist || (u_ShadowPass == 0 && length(worldPos.xz - u_CameraPos.xz) < u_MinCrossDist)) {
-            continue;
+        if (active) {
+            float dist3D = length(worldPos - u_CameraPos);
+            if (dist3D > u_MaxCrossDist || (u_ShadowPass == 0 && length(worldPos.xz - u_CameraPos.xz) < u_MinCrossDist)) {
+                active = false;
+            }
         }
 
-        uint outQuad = atomicAdd(crossQuads, 1u);
+        if (lid == 0u) {
+            wgCrossTotal = 0u;
+        }
+        barrier();
+
+        uint localIdx = active ? atomicAdd(wgCrossTotal, 1u) : 0u;
+        barrier();
+
+        if (lid == 0u) {
+            wgCrossBase = (wgCrossTotal > 0u) ? atomicAdd(crossQuads, wgCrossTotal) : 0u;
+        }
+        barrier();
+
+        if (!active) {
+            continue;
+        }
+        uint outQuad = wgCrossBase + localIdx;
         if (outQuad >= u_MaxCrossQuads) {
             continue;
         }
