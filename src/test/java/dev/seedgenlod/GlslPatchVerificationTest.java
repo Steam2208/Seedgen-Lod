@@ -947,4 +947,40 @@ final class GlslPatchVerificationTest {
         assertEquals(true, mixinsJson.contains("\"IrisShaderCreatorMixin\""));
     }
 
+    @Test
+    void photonDeferredVpsSssIsGatedByCompositeSunClipmap() {
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        String photonDeferred4 = """
+                #version 400 compatibility
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                uniform mat4 dhProjectionInverse;
+                uniform mat4 gbufferProjectionInverse;
+                uniform mat4 gbufferModelViewInverse;
+                vec3 get_diffuse_lighting(vec3 diffuse, vec3 shadows, vec3 bounced, vec3 sss) {
+                    vec3 lighting = vec3(0.0);
+                    // lighting += diffuse * shadows + bounced + sss;
+                    lighting += diffuse * shadows + bounced + sss;
+                    return lighting;
+                }
+                void main() {
+                    float sh = texture(shadowtex1, vec3(0.5)).x;
+                    float dist = get_screen_space_shadows(vec2(0.5));
+                    vec3 col = get_diffuse_lighting(vec3(1.0), vec3(sh * dist), vec3(0.0), vec3(2.0));
+                    gl_FragColor = vec4(col, 1.0);
+                }
+                """;
+        String patched = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", photonDeferred4);
+        assertEquals(true, patched.contains("lighting += diffuse * shadows + bounced + sss * seedgen_sampleCompositeSunVisibility();"));
+        assertEquals(true, patched.contains("// lighting += diffuse * shadows + bounced + sss;"),
+                "Commented line must stay untouched");
+        assertEquals(true, patched.contains("float seedgen_sampleCompositeSunVisibility() {\n"),
+                "Composite helper must remain cleanly placed before main()");
+        assertEquals(patched, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", patched), "Patch must be idempotent");
+    }
+
 }

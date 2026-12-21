@@ -56,6 +56,9 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern COMPLEMENTARY_DO_LIGHTING_CALL_PATTERN = Pattern.compile(
             "(?m)^([ \\t]*)DoLighting\\s*\\(\\s*color\\s*,\\s*shadowMult\\s*,"
     );
+    private static final Pattern PHOTON_VPS_SSS_ADD_PATTERN = Pattern.compile(
+            "lighting\\s*\\+=\\s*diffuse\\s*\\*\\s*shadows\\s*\\+\\s*bounced\\s*\\+\\s*sss\\s*;"
+    );
 
     private static final String VERT_INIT_CALL = "_vert_init();";
     private static final String SENTINEL = "seedgen_applySunShadow";
@@ -596,6 +599,11 @@ public final class IrisSodiumShadowPatcher {
                 mainPos = mainAfterRewrite.start();
             }
             rewritten = rewriteDistantShadowCalls(rewritten, mainPos, gateFn);
+            Matcher mainAfterDistant = MAIN_PATTERN.matcher(rewritten);
+            if (!mainAfterDistant.find()) {
+                return fragSrc;
+            }
+            mainPos = mainAfterDistant.start();
         }
         int topInsert = findTopPreambleEnd(rewritten);
         if (topInsert < 0) {
@@ -982,6 +990,27 @@ public final class IrisSodiumShadowPatcher {
             result = result.substring(0, fbMatcher.start())
                     + "float LM_shadowMapFallback = ((" + rhs + ") * " + gateExpr + ");"
                     + result.substring(fbMatcher.end());
+        }
+        // Photon's SHADOW_VPS branch adds direct-sun SSS + sheen without multiplying by `shadows`,
+        // causing LOD0 cross-foliage grass/flowers (revealed by spyglass refinement) to glow inside
+        // macro mountain clipmap shadows.
+        boolean[] sssComments = buildCommentMask(result);
+        Matcher sssMatcher = PHOTON_VPS_SSS_ADD_PATTERN.matcher(result);
+        StringBuilder sssOut = null;
+        int sssLastEnd = 0;
+        while (sssMatcher.find()) {
+            if (sssComments[sssMatcher.start()]) {
+                continue;
+            }
+            if (sssOut == null) {
+                sssOut = new StringBuilder(result.length() + 64);
+            }
+            sssOut.append(result, sssLastEnd, sssMatcher.start());
+            sssOut.append("lighting += diffuse * shadows + bounced + sss * ").append(gateExpr).append(';');
+            sssLastEnd = sssMatcher.end();
+        }
+        if (sssOut != null) {
+            result = sssOut.append(result, sssLastEnd, result.length()).toString();
         }
         return result;
     }
