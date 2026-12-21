@@ -50,6 +50,9 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern DH_SCREEN_SPACE_SHADOW_PATTERN = Pattern.compile(
             "\\bGetLODShadows\\s*\\("
     );
+    private static final Pattern PHOTON_VL_SKY_SCATTER_PATTERN = Pattern.compile(
+            "scattering\\s*\\+=\\s*2\\.0\\s*\\*\\s*light_sky\\s*\\*\\s*vec2\\s*\\(\\s*isotropic_phase\\s*\\)\\s*\\*\\s*ambient_color\\s*;"
+    );
     private static final Pattern COMPLEMENTARY_DH_LOD_SHADOW_MUL_PATTERN = Pattern.compile(
             "color\\.rgb\\s*\\*=\\s*0\\.5f?\\s*\\+\\s*0\\.5f?\\s*\\*\\s*GetLODShadows\\s*\\([^;]+dhDepthTex[^;]+\\)\\s*;"
     );
@@ -58,12 +61,6 @@ public final class IrisSodiumShadowPatcher {
     );
     private static final Pattern PHOTON_VPS_SSS_ADD_PATTERN = Pattern.compile(
             "lighting\\s*\\+=\\s*diffuse\\s*\\*\\s*shadows\\s*\\+\\s*bounced\\s*\\+\\s*sss\\s*;"
-    );
-    private static final Pattern PHOTON_TERRAIN_CLOUDS_IF_PATTERN = Pattern.compile(
-            "if\\s*\\(\\s*sqr\\s*\\(\\s*clouds_apparent_distance\\s*\\)\\s*<\\s*length_squared\\s*\\(\\s*position_view\\s*\\)\\s*\\)"
-    );
-    private static final Pattern PHOTON_TRANSLUCENT_CLOUDS_IF_PATTERN = Pattern.compile(
-            "if\\s*\\(\\s*clouds_apparent_distance\\s*<\\s*view_distance\\s*\\)"
     );
 
     private static final String VERT_INIT_CALL = "_vert_init();";
@@ -560,7 +557,6 @@ public final class IrisSodiumShadowPatcher {
             result = patchCompositeShadowPasses(passName, result);
         }
         result = patchDistantWaterComposite(passName, result);
-        result = patchCaveCloudBleed(passName, result);
         return result;
     }
 
@@ -584,6 +580,13 @@ public final class IrisSodiumShadowPatcher {
         Set<String> shadowSamplers = collectShadowSamplerNames(fragSrc);
         String gateFn = surfacePass ? "seedgen_sampleCompositeSunVisibility()" : "seedgen_sampleVolumetricCaveGate()";
         String rewritten = rewriteShadowSamplerCalls(fragSrc, shadowSamplers, gateFn);
+        if (volumetricCavePass) {
+            Matcher vlSkyMatcher = PHOTON_VL_SKY_SCATTER_PATTERN.matcher(rewritten);
+            if (vlSkyMatcher.find()) {
+                rewritten = vlSkyMatcher.replaceAll(
+                        "scattering += 2.0 * light_sky * vec2(isotropic_phase) * ambient_color * " + gateFn + ";");
+            }
+        }
         if (rewritten.equals(fragSrc)) {
             return fragSrc;
         }
@@ -712,46 +715,6 @@ public final class IrisSodiumShadowPatcher {
                 + rewritten.substring(defPos);
         SeedgenLodMod.LOGGER.info("Patched Iris composite pass '{}' distant LOD water shadows", passName);
         return withHelper;
-    }
-
-    /**
-     * Prevents Photon's low-altitude cloud layer ({@code clouds_apparent_distance < view_distance})
-     * from compositing sky clouds directly over distant underground LOD cave walls and pillars.
-     */
-    private static String patchCaveCloudBleed(String passName, String fragSrc) {
-        if ((!passName.startsWith("deferred") && !passName.startsWith("composite"))
-                || !fragSrc.contains("clouds_apparent_distance")) {
-            return fragSrc;
-        }
-        String rewritten = fragSrc;
-        boolean changed = false;
-        Matcher terrainClouds = PHOTON_TERRAIN_CLOUDS_IF_PATTERN.matcher(rewritten);
-        if (terrainClouds.find()) {
-            String lightCheck = rewritten.contains("light_levels") ? " && light_levels.y > 0.25" : "";
-            rewritten = terrainClouds.replaceAll(
-                    "if (sqr(clouds_apparent_distance) < length_squared(position_view) && u_SeedgenCaveFactor < 0.5" + lightCheck + ")");
-            changed = true;
-        }
-        Matcher transClouds = PHOTON_TRANSLUCENT_CLOUDS_IF_PATTERN.matcher(rewritten);
-        if (transClouds.find()) {
-            rewritten = transClouds.replaceAll(
-                    "if (clouds_apparent_distance < view_distance && u_SeedgenCaveFactor < 0.5)");
-            changed = true;
-        }
-        if (!changed) {
-            return fragSrc;
-        }
-        if (!rewritten.contains("u_SeedgenCaveFactor;") && !rewritten.contains("uniform float u_SeedgenCaveFactor")) {
-            int topInsert = findTopPreambleEnd(rewritten);
-            if (topInsert < 0) {
-                return fragSrc;
-            }
-            rewritten = rewritten.substring(0, topInsert)
-                    + "\nuniform float u_SeedgenCaveFactor;\n"
-                    + rewritten.substring(topInsert);
-        }
-        SeedgenLodMod.LOGGER.info("Patched Iris pass '{}' to suppress sky cloud bleed over underground caves", passName);
-        return rewritten;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
