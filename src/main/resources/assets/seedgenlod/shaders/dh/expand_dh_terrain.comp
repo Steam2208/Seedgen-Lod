@@ -352,35 +352,35 @@ void main() {
 
     for (uint base = 0u; base < quadCount; base += 64u) {
         uint q = base + lid;
-        bool active = (q < quadCount);
+        bool isActive = (q < quadCount);
         uint quadIdx = firstQuad + q;
-        uvec4 quad = active ? quads[quadIdx] : uvec4(0u);
+        uvec4 quad = isActive ? quads[quadIdx] : uvec4(0u);
         uint word0 = quad.x;
         uint color = quad.y;
         uint alphaByte = (color >> 24u) & 0xFFu;
-        bool isWater = active && (alphaByte == 0xFAu);
+        bool isWater = isActive && (alphaByte == 0xFAu);
         int iw = int(((word0 >> 12u) & 0xFu) + 1u);
         int ih = int(((word0 >> 16u) & 0xFu) + 1u);
         uint face = (word0 >> 20u) & 0x7u;
         uint shape = (word0 >> 26u) & 0x3u;
 
-        if (active && (face >= 6u || (u_ShadowPass != 0 && isWater))) {
+        if (isActive && (face >= 6u || (u_ShadowPass != 0 && isWater))) {
             // DH shaders render solid vertex-colored quads without sampling u_BlockAtlas,
             // so skip cross-quad foliage/flowers; shadow depth pass also skips translucent water.
-            active = false;
+            isActive = false;
         }
-        if (active && !isLod0 && face < 6u && isCoarseQuadCoveredByVanilla(
+        if (isActive && !isLod0 && face < 6u && isCoarseQuadCoveredByVanilla(
                 sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih, u_ShadowPass == 0)) {
-            active = false;
+            isActive = false;
         }
-        if (active && isLod0 && u_VanillaMaskEnabled != 0) {
+        if (isActive && isLod0 && u_VanillaMaskEnabled != 0) {
             int lod0Cx = sec.originAndScale.x >> 4;
             int lod0Cz = sec.originAndScale.z >> 4;
             if (u_ShadowPass != 0 && (isVanillaChunkCovered(lod0Cx, lod0Cz) || isVanillaChunkLoaded(lod0Cx, lod0Cz))) {
-                active = false;
+                isActive = false;
             }
-            if (active && (face >= 6u || shape != 0u) && isVanillaChunkCovered(lod0Cx, lod0Cz)) {
-                active = false;
+            if (isActive && (face >= 6u || shape != 0u) && isVanillaChunkCovered(lod0Cx, lod0Cz)) {
+                isActive = false;
             }
         }
 
@@ -389,7 +389,7 @@ void main() {
         int subW = 1;
         int subH = 1;
         uint emitCount = 0u;
-        if (active) {
+        if (isActive) {
             if (u_ShadowPass != 0) {
                 if (shape != 3u) {
                     // Subdivide greedy quads on integer voxel boundaries under non-linear shadow distortion
