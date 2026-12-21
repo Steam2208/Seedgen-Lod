@@ -58,6 +58,7 @@ final class CoarseLodColumnGenerator {
 
         final int[] stageColors = new int[LodSection.VOLUME];
         final long[] stageUvs = new long[LodSection.VOLUME];
+        final StreamsReflowingRunner.RiverColumnProbe riverProbe = new StreamsReflowingRunner.RiverColumnProbe();
     }
 
     private static final ThreadLocal<CoarseGridScratch> GRID_SCRATCH = ThreadLocal.withInitial(CoarseGridScratch::new);
@@ -204,6 +205,41 @@ final class CoarseLodColumnGenerator {
             }
         }
 
+        StreamsReflowingRunner streamsBridge = engine.getStreamsReflowingRunner();
+        boolean useRiverEngineCoarse = lodLevel >= 2
+                && streamsBridge != null
+                && streamsBridge.hasRiverEngineBridge();
+        boolean allowRiverPlateBuild = (lodLevel <= 3);
+        if (useRiverEngineCoarse) {
+            StreamsReflowingRunner.RiverColumnProbe probe = gs.riverProbe;
+            for (int lz = 0; lz < 16; lz++) {
+                int wz = originWz + lz * scaleXZ + sampleOffset;
+                for (int lx = 0; lx < 16; lx++) {
+                    int wx = originWx + lx * scaleXZ + sampleOffset;
+                    int idx = (lz << 4) | lx;
+                    int baseSy = surfaceYs[idx];
+                    if (streamsBridge.sampleRiverColumn(wx, wz, baseSy, seaLevel, scaleXZ, allowRiverPlateBuild, probe)) {
+                        int sy = probe.carvedSurfaceY;
+                        surfaceYs[idx] = sy;
+                        if (probe.inChannel && probe.waterTopY >= sy) {
+                            int effWaterBlockY = Math.max(colWaterTopBlockY[idx], probe.waterTopY);
+                            int effWaterVY = (scaleY == 1) ? effWaterBlockY : Math.floorDiv(effWaterBlockY, scaleY);
+                            hasWaterColumn[idx] = true;
+                            colWaterTopBlockY[idx] = effWaterBlockY;
+                            colWaterTopVY[idx] = effWaterVY;
+                            uplandRiver[idx] = true;
+                            if (effWaterVY > maxWaterVY) {
+                                maxWaterVY = effWaterVY;
+                            }
+                        }
+                        int topY = quantizeSurfaceVoxelY(sy, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], uplandRiver[idx]);
+                        if (topY < minVoxelY) minVoxelY = topY;
+                        if (topY > maxVoxelY) maxVoxelY = topY;
+                    }
+                }
+            }
+        }
+
         boolean evalSurfaceRules = (providerGridH == null) && (lodLevel <= 1) && terrain.hasSurfaceRules();
         Long2ObjectOpenHashMap<NoiseGraphCompiler.SurfaceRuleSession> chunkSurfaceSessions =
                 evalSurfaceRules ? new Long2ObjectOpenHashMap<>(16) : null;
@@ -235,21 +271,29 @@ final class CoarseLodColumnGenerator {
                     hRD = providerGridH[rD + (gx + 1)];
                 } else {
                     hL = lx > 0 ? surfaceYs[idx - 1]
-                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz));
+                            : sampleBorderHeight(terrain, useExactChunkCache, wx - scaleXZ, wz, seaLevel, scaleXZ,
+                                    useRiverEngineCoarse ? streamsBridge : null, allowRiverPlateBuild, gs.riverProbe);
                     hR = lx < 15 ? surfaceYs[idx + 1]
-                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz));
+                            : sampleBorderHeight(terrain, useExactChunkCache, wx + scaleXZ, wz, seaLevel, scaleXZ,
+                                    useRiverEngineCoarse ? streamsBridge : null, allowRiverPlateBuild, gs.riverProbe);
                     hU = lz > 0 ? surfaceYs[idx - 16]
-                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx, wz - scaleXZ));
+                            : sampleBorderHeight(terrain, useExactChunkCache, wx, wz - scaleXZ, seaLevel, scaleXZ,
+                                    useRiverEngineCoarse ? streamsBridge : null, allowRiverPlateBuild, gs.riverProbe);
                     hD = lz < 15 ? surfaceYs[idx + 16]
-                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx, wz + scaleXZ));
+                            : sampleBorderHeight(terrain, useExactChunkCache, wx, wz + scaleXZ, seaLevel, scaleXZ,
+                                    useRiverEngineCoarse ? streamsBridge : null, allowRiverPlateBuild, gs.riverProbe);
                     hLU = (lx > 0 && lz > 0) ? surfaceYs[idx - 17]
-                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz - scaleXZ));
+                            : sampleBorderHeight(terrain, useExactChunkCache, wx - scaleXZ, wz - scaleXZ, seaLevel, scaleXZ,
+                                    useRiverEngineCoarse ? streamsBridge : null, allowRiverPlateBuild, gs.riverProbe);
                     hRU = (lx < 15 && lz > 0) ? surfaceYs[idx - 15]
-                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz - scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz - scaleXZ));
+                            : sampleBorderHeight(terrain, useExactChunkCache, wx + scaleXZ, wz - scaleXZ, seaLevel, scaleXZ,
+                                    useRiverEngineCoarse ? streamsBridge : null, allowRiverPlateBuild, gs.riverProbe);
                     hLD = (lx > 0 && lz < 15) ? surfaceYs[idx + 15]
-                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx - scaleXZ, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx - scaleXZ, wz + scaleXZ));
+                            : sampleBorderHeight(terrain, useExactChunkCache, wx - scaleXZ, wz + scaleXZ, seaLevel, scaleXZ,
+                                    useRiverEngineCoarse ? streamsBridge : null, allowRiverPlateBuild, gs.riverProbe);
                     hRD = (lx < 15 && lz < 15) ? surfaceYs[idx + 17]
-                            : (useExactChunkCache ? terrain.sampleSurfaceY(wx + scaleXZ, wz + scaleXZ) : terrain.sampleFastCoarseSurfaceY(wx + scaleXZ, wz + scaleXZ));
+                            : sampleBorderHeight(terrain, useExactChunkCache, wx + scaleXZ, wz + scaleXZ, seaLevel, scaleXZ,
+                                    useRiverEngineCoarse ? streamsBridge : null, allowRiverPlateBuild, gs.riverProbe);
                 }
                 int rawSlope = Math.max(Math.max(Math.abs(h - hL), Math.abs(h - hR)),
                         Math.max(Math.abs(h - hU), Math.abs(h - hD)));
@@ -385,6 +429,27 @@ final class CoarseLodColumnGenerator {
                         engine, treePlacer, structurePlacer, engine.getStreamsReflowingRunner(),
                         sx, sz, seaLevel, topBlockIds, subBlockIds, cliffBlockIds, colTopVys)
                 : null;
+        if (lod1Overlay != null) {
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    int idx = (lz << 4) | lx;
+                    int minOv = lod1Overlay.colMinVY[idx];
+                    if (lx > 0) minOv = Math.min(minOv, lod1Overlay.colMinVY[idx - 1]);
+                    if (lx < 15) minOv = Math.min(minOv, lod1Overlay.colMinVY[idx + 1]);
+                    if (lz > 0) minOv = Math.min(minOv, lod1Overlay.colMinVY[idx - 16]);
+                    if (lz < 15) minOv = Math.min(minOv, lod1Overlay.colMinVY[idx + 16]);
+                    if (minOv != Integer.MAX_VALUE) {
+                        int sealedBottom = Math.max(minFloorVY, minOv - 1);
+                        if (sealedBottom < colBottomVY[idx]) {
+                            colBottomVY[idx] = sealedBottom;
+                            if (sealedBottom < minColBottomVY) {
+                                minColBottomVY = sealedBottom;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (lod1Overlay == null && lodLevel >= 1 && lodLevel <= 3 && structurePlacer != null) {
             int maxWx = originWx + 16 * scaleXZ - 1;
             int maxWz = originWz + 16 * scaleXZ - 1;
@@ -798,6 +863,27 @@ final class CoarseLodColumnGenerator {
             }
         }
         return new AutonomousWorldGenEngine.GeneratedLodColumn(lodLevel, sx, sz, sections);
+    }
+
+    private static int sampleBorderHeight(
+            NoiseGraphCompiler.CompiledTerrainEvaluator terrain,
+            boolean useExactChunkCache,
+            int wx,
+            int wz,
+            int seaLevel,
+            int scaleXZ,
+            @javax.annotation.Nullable StreamsReflowingRunner streamsBridge,
+            boolean allowRiverPlateBuild,
+            StreamsReflowingRunner.RiverColumnProbe probe
+    ) {
+        int h = useExactChunkCache
+                ? terrain.sampleSurfaceY(wx, wz)
+                : terrain.sampleFastCoarseSurfaceY(wx, wz);
+        if (streamsBridge != null
+                && streamsBridge.sampleRiverColumn(wx, wz, h, seaLevel, scaleXZ, allowRiverPlateBuild, probe)) {
+            return probe.carvedSurfaceY;
+        }
+        return h;
     }
 }
 

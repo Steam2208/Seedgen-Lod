@@ -118,10 +118,50 @@ final class Lod1ExactFeatureOverlay {
                         int rawFloorY = Math.min(minSy - 2, coarseTopVys[lodCellIdx] * 2);
                         int floorY = Math.max(minBuildY, rawFloorY & ~1);
                         boxMinFloorY[(bz << 3) | bx] = floorY;
+                    }
+                }
+
+                // Extend LOD1 overlay floor beneath StreamsReflowing riverbeds & banks so carved channels are not clipped
+                if (streamsRunner != null && streamsRunner.hasRiverEngineBridge()) {
+                    StreamsReflowingRunner.RiverColumnProbe probe = new StreamsReflowingRunner.RiverColumnProbe();
+                    for (int lz = 0; lz < 16; lz++) {
+                        int wz = baseWz + lz;
+                        int bz = lz >> 1;
+                        for (int lx = 0; lx < 16; lx++) {
+                            int wx = baseWx + lx;
+                            int bx = lx >> 1;
+                            int colIdx = (lz << 4) | lx;
+                            if (streamsRunner.sampleRiverColumn(wx, wz, chunkSurfaceYs[colIdx], seaLevel, 1, true, probe)) {
+                                int carveFloor = Math.max(minBuildY, (probe.carvedSurfaceY - 2) & ~1);
+                                int boxIdx = (bz << 3) | bx;
+                                if (carveFloor < boxMinFloorY[boxIdx]) {
+                                    boxMinFloorY[boxIdx] = carveFloor;
+                                }
+                            }
+                        }
+                    }
+                    int[] snapshot = boxMinFloorY.clone();
+                    for (int bz = 0; bz < 8; bz++) {
+                        for (int bx = 0; bx < 8; bx++) {
+                            int boxIdx = (bz << 3) | bx;
+                            int f = snapshot[boxIdx];
+                            if (bx > 0) f = Math.min(f, snapshot[boxIdx - 1]);
+                            if (bx < 7) f = Math.min(f, snapshot[boxIdx + 1]);
+                            if (bz > 0) f = Math.min(f, snapshot[boxIdx - 8]);
+                            if (bz < 7) f = Math.min(f, snapshot[boxIdx + 8]);
+                            boxMinFloorY[boxIdx] = f;
+                        }
+                    }
+                }
+
+                for (int bz = 0; bz < 8; bz++) {
+                    for (int bx = 0; bx < 8; bx++) {
+                        int floorY = boxMinFloorY[(bz << 3) | bx];
+                        int c00 = ((bz * 2) << 4) | (bx * 2);
                         colFillFloorY[c00] = floorY;
-                        colFillFloorY[c10] = floorY;
-                        colFillFloorY[c01] = floorY;
-                        colFillFloorY[c11] = floorY;
+                        colFillFloorY[c00 + 1] = floorY;
+                        colFillFloorY[c00 + 16] = floorY;
+                        colFillFloorY[c00 + 17] = floorY;
                     }
                 }
 
