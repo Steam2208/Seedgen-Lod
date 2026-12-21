@@ -1,6 +1,7 @@
 package dev.seedgenlod.lod;
 
 import dev.seedgenlod.Config;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.bake.WorldBakeManager;
 import dev.seedgenlod.compat.create.CreateTrackCompat;
 import dev.seedgenlod.visual.BlockPalette;
@@ -816,6 +817,23 @@ final class LodColumnIngestor {
             @Nullable byte[][][] neighborBorderOpenSky,
             @Nullable DataLayer[] blockLightSections
     ) {
+        ingestSectionsInternal(
+                pos, minSectionY, chunkSections, curveData, fromRealClientChunk,
+                skyLightSections, neighborBorderOpenSky, blockLightSections, null
+        );
+    }
+
+    void ingestSectionsInternal(
+            ChunkPos pos,
+            int minSectionY,
+            LevelChunkSection[] chunkSections,
+            CreateTrackCompat.CurvedTrackData curveData,
+            boolean fromRealClientChunk,
+            @Nullable DataLayer[] skyLightSections,
+            @Nullable byte[][][] neighborBorderOpenSky,
+            @Nullable DataLayer[] blockLightSections,
+            @Nullable long[][][] neighborBorderOpaque
+    ) {
         long chunkKey = pos.toLong();
         if (!fromRealClientChunk && pyramid.isChunkAuthoredInternal(chunkKey)) {
             // Do not overwrite real player-explored/built chunks with seedgen data
@@ -842,6 +860,8 @@ final class LodColumnIngestor {
         Arrays.fill(caveSolidCover, 0);
         Arrays.fill(caveSurfaceRoofY, Integer.MIN_VALUE);
         Arrays.fill(passedCaveRoof, false);
+        boolean[] aboveBottomOpaque = new boolean[256];
+        boolean[] belowTopOpaque = new boolean[256];
         long lod0ColKey = LodWorldPyramid.packKey(0, pos.x, 0, pos.z);
         BlockPalette palette = WorldBakeManager.getOrBakePalette();
         int minTouchedSy = Integer.MAX_VALUE;
@@ -856,6 +876,7 @@ final class LodColumnIngestor {
             long key0 = LodWorldPyramid.packKey(0, pos.x, sy, pos.z);
 
             if (chunkSection == null || chunkSection.hasOnlyAir()) {
+                Arrays.fill(aboveBottomOpaque, false);
                 for (int col = 0; col < 256; col++) {
                     if (caveSolidCover[col] >= 2) {
                         passedCaveRoof[col] = true;
@@ -890,6 +911,7 @@ final class LodColumnIngestor {
             }
 
             // Pass 1: build solid occlusion mask to skip deep buried interior voxels while preserving outer skin
+            boolean sectionHasAnyNonOpaque = false;
             for (int y = 0; y < 16; y++) {
                 int yOffset = y << 8;
                 for (int z = 0; z < 16; z++) {
@@ -898,15 +920,51 @@ final class LodColumnIngestor {
                         int idx = zOffset | x;
                         BlockState state = chunkSection.getBlockState(x, y, z);
                         stateGrid[idx] = state;
-                        opaqueMask[idx] = !state.isAir()
+                        boolean occ = !state.isAir()
                                 && !state.is(BlockTags.LEAVES)
                                 && state.canOcclude()
                                 && BlockPalette.isFullBlockGeometry(state);
+                        opaqueMask[idx] = occ;
+                        if (!occ) {
+                            sectionHasAnyNonOpaque = true;
+                        }
                     }
                 }
             }
 
-            // Pass 2 (top-to-bottom): collapse buried interior blocks and tag underground cave shells
+            // Sample top face (y=15) of section immediately below so buried bottom faces cull cleanly;
+            // bottom-most world section (i == 0) is occluded from below (world floor).
+            if (i == 0) {
+                Arrays.fill(belowTopOpaque, true);
+            } else {
+                LevelChunkSection belowSec = chunkSections[i - 1];
+                if (belowSec == null || belowSec.hasOnlyAir()) {
+                    Arrays.fill(belowTopOpaque, false);
+                } else {
+                    for (int z = 0; z < 16; z++) {
+                        int row = z << 4;
+                        for (int x = 0; x < 16; x++) {
+                            BlockState bs = belowSec.getBlockState(x, 15, z);
+                            belowTopOpaque[row | x] = !bs.isAir()
+                                    && !bs.is(BlockTags.LEAVES)
+                                    && bs.canOcclude()
+                                    && BlockPalette.isFullBlockGeometry(bs);
+                        }
+                    }
+                }
+            }
+
+            long[] nOpaquePosX = (neighborBorderOpaque != null && neighborBorderOpaque[0] != null && i < neighborBorderOpaque[0].length)
+                    ? neighborBorderOpaque[0][i] : null;
+            long[] nOpaqueNegX = (neighborBorderOpaque != null && neighborBorderOpaque[1] != null && i < neighborBorderOpaque[1].length)
+                    ? neighborBorderOpaque[1][i] : null;
+            long[] nOpaquePosZ = (neighborBorderOpaque != null && neighborBorderOpaque[2] != null && i < neighborBorderOpaque[2].length)
+                    ? neighborBorderOpaque[2][i] : null;
+            long[] nOpaqueNegZ = (neighborBorderOpaque != null && neighborBorderOpaque[3] != null && i < neighborBorderOpaque[3].length)
+                    ? neighborBorderOpaque[3][i] : null;
+
+            // Pass 2 (top-to-bottom): cull buried underground solid rock (including section/chunk borders)
+            // so only exposed surface shells, cliffs, and cave walls are stored in the LOD pyramid.
             boolean anyVisible = false;
             boolean anyModel = false;
             boolean anyBlockLight = false;
@@ -918,6 +976,7 @@ final class LodColumnIngestor {
             for (int y = 15; y >= 0; y--) {
                 int yOffset = y << 8;
                 int wy = baseWorldY + y;
+                int yRow = y << 4;
                 for (int z = 0; z < 16; z++) {
                     int zOffset = yOffset | (z << 4);
                     int wz = baseWorldZ + z;
@@ -954,17 +1013,33 @@ final class LodColumnIngestor {
                             if (cellBl > 0) anyBlockLight = true;
                             continue;
                         }
-                        if (x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15
-                                && opaqueMask[idx]
-                                && opaqueMask[idx + 1] && opaqueMask[idx - 1]
-                                && opaqueMask[idx + 16] && opaqueMask[idx - 16]
-                                && opaqueMask[idx + 256] && opaqueMask[idx - 256]) {
-                            buffer[idx] = LodSection.SOLID_INTERIOR_SENTINEL;
-                            uvBuffer[idx] = 0L;
-                            subBoxBuffer[idx] = 0;
-                            blockIdBuffer[idx] = 0;
-                            blockLightBuffer[idx] = 0;
-                            continue;
+                        if (opaqueMask[idx] && emit == 0) {
+                            boolean occUp = (y < 15) ? opaqueMask[idx + 256] : aboveBottomOpaque[col];
+                            boolean occDown = (y > 0) ? opaqueMask[idx - 256] : belowTopOpaque[col];
+                            if (occUp && occDown) {
+                                boolean deepUnderground = caveSurfaceRoofY[col] != Integer.MIN_VALUE
+                                        && wy < caveSurfaceRoofY[col] - NoiseGraphCompiler.SURFACE_SHELL_DEPTH;
+                                boolean occPosX = (x < 15) ? opaqueMask[idx + 1]
+                                        : (nOpaquePosX != null ? isBorderBitSet(nOpaquePosX, yRow | z) : deepUnderground);
+                                boolean occNegX = (x > 0) ? opaqueMask[idx - 1]
+                                        : (nOpaqueNegX != null ? isBorderBitSet(nOpaqueNegX, yRow | z) : deepUnderground);
+                                boolean occPosZ = (z < 15) ? opaqueMask[idx + 16]
+                                        : (nOpaquePosZ != null ? isBorderBitSet(nOpaquePosZ, yRow | x) : deepUnderground);
+                                boolean occNegZ = (z > 0) ? opaqueMask[idx - 16]
+                                        : (nOpaqueNegZ != null ? isBorderBitSet(nOpaqueNegZ, yRow | x) : deepUnderground);
+                                if (occPosX && occNegX && occPosZ && occNegZ) {
+                                    boolean strictlyInterior = (x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15);
+                                    // Keep SOLID_INTERIOR_SENTINEL only inside sections that actually contain visible air/caves/surface
+                                    // so 100% buried solid-rock sections emit zero voxels and never build underground chunk walls.
+                                    buffer[idx] = (strictlyInterior && sectionHasAnyNonOpaque)
+                                            ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
+                                    uvBuffer[idx] = 0L;
+                                    subBoxBuffer[idx] = 0;
+                                    blockIdBuffer[idx] = 0;
+                                    blockLightBuffer[idx] = 0;
+                                    continue;
+                                }
+                            }
                         }
                         Holder<Biome> biomeHolder = chunkSection.getNoiseBiome(x >> 2, y >> 2, z >> 2);
                         Biome biome = biomeHolder != null ? biomeHolder.value() : null;
@@ -1021,6 +1096,9 @@ final class LodColumnIngestor {
                     }
                 }
             }
+
+            // Save this section's bottom slice (y=0) as aboveBottomOpaque for the next lower section (i - 1)
+            System.arraycopy(opaqueMask, 0, aboveBottomOpaque, 0, 256);
 
             if (!anyVisible) {
                 if (anyBlockLight) {
@@ -1100,6 +1178,10 @@ final class LodColumnIngestor {
             }
             applyPendingCurves(pos.x, pos.z, pendingCurveQuads.remove(chunkKey));
         }
+    }
+
+    private static boolean isBorderBitSet(long[] bits, int bitIdx) {
+        return (bits[bitIdx >>> 6] & (1L << (bitIdx & 63))) != 0L;
     }
 
     private void applyPendingCurves(int chunkX, int chunkZ, @Nullable Map<Long, Map<Integer, int[]>> bySource) {

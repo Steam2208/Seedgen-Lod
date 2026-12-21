@@ -3,12 +3,15 @@ package dev.seedgenlod.lod;
 
 
 import dev.seedgenlod.compat.create.CreateTrackCompat;
+import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.worldgen.terrain.SeedTerrainGenerator;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.core.SectionPos;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -41,7 +44,8 @@ public final class LodWorldPyramid implements AutoCloseable {
             CreateTrackCompat.CurvedTrackData curveData,
             @Nullable DataLayer[] skyLightSections,
             @Nullable byte[][][] neighborBorderOpenSky,
-            @Nullable DataLayer[] blockLightSections
+            @Nullable DataLayer[] blockLightSections,
+            @Nullable long[][][] neighborBorderOpaque
     ) {
         public ChunkSnapshot(
                 ChunkPos pos,
@@ -49,7 +53,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                 LevelChunkSection[] sections,
                 CreateTrackCompat.CurvedTrackData curveData
         ) {
-            this(pos, minSectionY, sections, curveData, null, null, null);
+            this(pos, minSectionY, sections, curveData, null, null, null, null);
         }
 
         public ChunkSnapshot(
@@ -59,7 +63,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                 CreateTrackCompat.CurvedTrackData curveData,
                 @Nullable DataLayer[] skyLightSections
         ) {
-            this(pos, minSectionY, sections, curveData, skyLightSections, null, null);
+            this(pos, minSectionY, sections, curveData, skyLightSections, null, null, null);
         }
 
         public ChunkSnapshot(
@@ -70,7 +74,19 @@ public final class LodWorldPyramid implements AutoCloseable {
                 @Nullable DataLayer[] skyLightSections,
                 @Nullable byte[][][] neighborBorderOpenSky
         ) {
-            this(pos, minSectionY, sections, curveData, skyLightSections, neighborBorderOpenSky, null);
+            this(pos, minSectionY, sections, curveData, skyLightSections, neighborBorderOpenSky, null, null);
+        }
+
+        public ChunkSnapshot(
+                ChunkPos pos,
+                int minSectionY,
+                LevelChunkSection[] sections,
+                CreateTrackCompat.CurvedTrackData curveData,
+                @Nullable DataLayer[] skyLightSections,
+                @Nullable byte[][][] neighborBorderOpenSky,
+                @Nullable DataLayer[] blockLightSections
+        ) {
+            this(pos, minSectionY, sections, curveData, skyLightSections, neighborBorderOpenSky, blockLightSections, null);
         }
     }
 
@@ -404,19 +420,72 @@ public final class LodWorldPyramid implements AutoCloseable {
         DataLayer[] skyLightSections = null;
         byte[][][] neighborBorderOpenSky = null;
         DataLayer[] blockLightSections = null;
-        if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk
-                && levelChunk.isLightCorrect()) {
+        long[][][] neighborBorderOpaque = null;
+        if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
             curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
-            skyLightSections = captureLightSections(levelChunk, src.length, LightLayer.SKY);
-            neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, copied);
-            blockLightSections = captureLightSections(levelChunk, src.length, LightLayer.BLOCK);
-        } else if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
-            curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
+            neighborBorderOpaque = captureNeighborBorderOpaque(levelChunk, copied);
+            if (levelChunk.isLightCorrect()) {
+                skyLightSections = captureLightSections(levelChunk, src.length, LightLayer.SKY);
+                neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, copied);
+                blockLightSections = captureLightSections(levelChunk, src.length, LightLayer.BLOCK);
+            }
         }
         return new ChunkSnapshot(
                 chunk.getPos(), chunk.getMinSection(), copied, curveData,
-                skyLightSections, neighborBorderOpenSky, blockLightSections
+                skyLightSections, neighborBorderOpenSky, blockLightSections, neighborBorderOpaque
         );
+    }
+
+    @Nullable
+    private static long[][][] captureNeighborBorderOpaque(
+            net.minecraft.world.level.chunk.LevelChunk levelChunk,
+            LevelChunkSection[] centerSections
+    ) {
+        var level = levelChunk.getLevel();
+        if (level == null) {
+            return null;
+        }
+        ChunkPos pos = levelChunk.getPos();
+        int sectionCount = centerSections.length;
+        int[] dxs = {1, -1, 0, 0};
+        int[] dzs = {0, 0, 1, -1};
+        long[][][] result = new long[4][][];
+        boolean anyDir = false;
+        for (int dir = 0; dir < 4; dir++) {
+            ChunkAccess nChunk = level.getChunkSource().getChunkNow(pos.x + dxs[dir], pos.z + dzs[dir]);
+            if (nChunk == null || (nChunk instanceof net.minecraft.world.level.chunk.LevelChunk nlc && nlc.isEmpty())) {
+                continue;
+            }
+            LevelChunkSection[] nSecs = nChunk.getSections();
+            long[][] dirSlices = new long[sectionCount][];
+            int nFixed = (dir == 0 || dir == 2) ? 0 : 15;
+            for (int i = 0; i < sectionCount; i++) {
+                if (centerSections[i] == null) {
+                    continue;
+                }
+                long[] bits = new long[4];
+                LevelChunkSection nSec = (i < nSecs.length) ? nSecs[i] : null;
+                if (nSec != null && !nSec.hasOnlyAir()) {
+                    for (int y = 0; y < 16; y++) {
+                        int yRow = y << 4;
+                        for (int u = 0; u < 16; u++) {
+                            int nx = (dir < 2) ? nFixed : u;
+                            int nz = (dir < 2) ? u : nFixed;
+                            BlockState ns = nSec.getBlockState(nx, y, nz);
+                            if (!ns.isAir() && !ns.is(BlockTags.LEAVES)
+                                    && ns.canOcclude() && BlockPalette.isFullBlockGeometry(ns)) {
+                                int bit = yRow | u;
+                                bits[bit >>> 6] |= (1L << (bit & 63));
+                            }
+                        }
+                    }
+                }
+                dirSlices[i] = bits;
+            }
+            result[dir] = dirSlices;
+            anyDir = true;
+        }
+        return anyDir ? result : null;
     }
 
     @Nullable
@@ -519,7 +588,8 @@ public final class LodWorldPyramid implements AutoCloseable {
             ingestor.ingestSectionsInternal(
                     snapshot.pos(), snapshot.minSectionY(), snapshot.sections(),
                     snapshot.curveData(), fromRealClientChunk,
-                    snapshot.skyLightSections(), snapshot.neighborBorderOpenSky(), snapshot.blockLightSections()
+                    snapshot.skyLightSections(), snapshot.neighborBorderOpenSky(), snapshot.blockLightSections(),
+                    snapshot.neighborBorderOpaque()
             );
         } finally {
             lifecycleLock.readLock().unlock();
@@ -542,7 +612,8 @@ public final class LodWorldPyramid implements AutoCloseable {
             ingestor.ingestSectionsInternal(
                     snapshot.pos(), snapshot.minSectionY(), snapshot.sections(),
                     snapshot.curveData(), fromRealClientChunk,
-                    snapshot.skyLightSections(), snapshot.neighborBorderOpenSky(), snapshot.blockLightSections()
+                    snapshot.skyLightSections(), snapshot.neighborBorderOpenSky(), snapshot.blockLightSections(),
+                    snapshot.neighborBorderOpaque()
             );
             return true;
         } finally {
@@ -566,8 +637,10 @@ public final class LodWorldPyramid implements AutoCloseable {
             DataLayer[] skyLightSections = null;
             byte[][][] neighborBorderOpenSky = null;
             DataLayer[] blockLightSections = null;
+            long[][][] neighborBorderOpaque = null;
             if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
                 curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
+                neighborBorderOpaque = captureNeighborBorderOpaque(levelChunk, chunk.getSections());
                 if (levelChunk.isLightCorrect()) {
                     skyLightSections = captureLightSections(levelChunk, chunk.getSections().length, LightLayer.SKY);
                     neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, chunk.getSections());
@@ -576,7 +649,8 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
             ingestor.ingestSectionsInternal(
                     chunk.getPos(), chunk.getMinSection(), chunk.getSections(),
-                    curveData, fromRealClientChunk, skyLightSections, neighborBorderOpenSky, blockLightSections
+                    curveData, fromRealClientChunk, skyLightSections, neighborBorderOpenSky, blockLightSections,
+                    neighborBorderOpaque
             );
         } finally {
             lifecycleLock.readLock().unlock();
