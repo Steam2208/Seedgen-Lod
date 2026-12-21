@@ -1,6 +1,7 @@
 package dev.seedgenlod.render.shadow;
 
 import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.render.common.LodGpuProfiler;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
@@ -48,12 +49,27 @@ public final class ShadowPipeline {
             float taaRenderScale,
             float vanillaCutoffBlocks
     ) {
+        updateForFrame(pyramid, level, camPos, shaderActive, configSunShadowsEnabled,
+                sunPathRotation, taaRenderScale, vanillaCutoffBlocks, null);
+    }
+
+    public void updateForFrame(
+            LodWorldPyramid pyramid,
+            @Nullable ClientLevel level,
+            Vec3 camPos,
+            boolean shaderActive,
+            boolean configSunShadowsEnabled,
+            float sunPathRotation,
+            float taaRenderScale,
+            float vanillaCutoffBlocks,
+            @Nullable LodGpuProfiler profiler
+    ) {
         boolean runSunShadows = TerrainSunShadowClipmap.shouldRunSunShadows(shaderActive, configSunShadowsEnabled);
         if (!runSunShadows || level == null) {
             ShadowResources.clearFrameState();
             return;
         }
-        clipmap.update(pyramid, camPos, level, sunPathRotation);
+        clipmap.update(pyramid, camPos, level, sunPathRotation, profiler);
         int camSkyLight = sampleEffectiveSkyLight(level, BlockPos.containing(camPos));
         float caveSuppressFactor = (camSkyLight <= 1)
                 ? 1.0f

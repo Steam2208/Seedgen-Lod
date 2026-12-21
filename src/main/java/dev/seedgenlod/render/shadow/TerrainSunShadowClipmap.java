@@ -1,5 +1,6 @@
 package dev.seedgenlod.render.shadow;
 
+import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodShaderProgram;
 
 import com.mojang.math.Axis;
@@ -61,10 +62,14 @@ public final class TerrainSunShadowClipmap {
     private boolean nearMailboxReady = false;
     private int nearMailboxOx = Integer.MIN_VALUE;
     private int nearMailboxOz = Integer.MIN_VALUE;
+    private float nearMailboxMaxH = EMPTY_HEIGHT;
     private boolean farMailboxReady = false;
     private int farMailboxOx = Integer.MIN_VALUE;
     private int farMailboxOz = Integer.MIN_VALUE;
+    private float farMailboxMaxH = EMPTY_HEIGHT;
     private volatile boolean hasPendingMailbox = false;
+    private float nearMaxHeight = EMPTY_HEIGHT;
+    private float farMaxHeight = EMPTY_HEIGHT;
 
     private int heightNearTex = 0;
     private int heightFarTex = 0;
@@ -223,10 +228,14 @@ public final class TerrainSunShadowClipmap {
             farMailboxReady = false;
             nearMailboxOx = Integer.MIN_VALUE;
             nearMailboxOz = Integer.MIN_VALUE;
+            nearMailboxMaxH = EMPTY_HEIGHT;
             farMailboxOx = Integer.MIN_VALUE;
             farMailboxOz = Integer.MIN_VALUE;
+            farMailboxMaxH = EMPTY_HEIGHT;
             hasPendingMailbox = false;
         }
+        nearMaxHeight = EMPTY_HEIGHT;
+        farMaxHeight = EMPTY_HEIGHT;
         desiredNearX = Integer.MIN_VALUE;
         desiredNearZ = Integer.MIN_VALUE;
         desiredFarX = Integer.MIN_VALUE;
@@ -263,10 +272,20 @@ public final class TerrainSunShadowClipmap {
     public int getFarOriginZ() { return farOriginZ; }
 
     public void update(LodWorldPyramid pyramid, Vec3 camPos, ClientLevel level) {
-        update(pyramid, camPos, level, 0.0f);
+        update(pyramid, camPos, level, 0.0f, null);
     }
 
     public void update(LodWorldPyramid pyramid, Vec3 camPos, ClientLevel level, float sunPathRotation) {
+        update(pyramid, camPos, level, sunPathRotation, null);
+    }
+
+    public void update(
+            LodWorldPyramid pyramid,
+            Vec3 camPos,
+            ClientLevel level,
+            float sunPathRotation,
+            @Nullable LodGpuProfiler profiler
+    ) {
         if (Config.SPEC.isLoaded() && !Config.TERRAIN_SUN_SHADOWS.get()) {
             return;
         }
@@ -326,6 +345,7 @@ public final class TerrainSunShadowClipmap {
                     nearMailboxBuf = swap;
                     uploadedNearOx = nearMailboxOx;
                     uploadedNearOz = nearMailboxOz;
+                    nearMaxHeight = nearMailboxMaxH;
                     nearMailboxReady = false;
                     doUploadNear = true;
                 }
@@ -335,6 +355,7 @@ public final class TerrainSunShadowClipmap {
                     farMailboxBuf = swap;
                     uploadedFarOx = farMailboxOx;
                     uploadedFarOz = farMailboxOz;
+                    farMaxHeight = farMailboxMaxH;
                     farMailboxReady = false;
                     doUploadFar = true;
                 }
@@ -363,10 +384,22 @@ public final class TerrainSunShadowClipmap {
             nearShadowDirty = true;
         }
         if ((nearShadowDirty || farShadowDirty) && (forceImmediateShadow || shadowCooldown <= 0)) {
-            dispatchShadowCompute(sunDir);
-            nearShadowDirty = false;
-            farShadowDirty = false;
-            shadowCooldown = 2;
+            // Amortize steady-state shadow raymarching to 1 cascade per frame to cut GPU spikes in half.
+            boolean runFar = farShadowDirty;
+            boolean runNear = nearShadowDirty && (forceImmediateShadow || !runFar);
+            if (profiler != null) {
+                profiler.beginPass(LodGpuProfiler.Pass.CLIPMAP);
+            }
+            try {
+                dispatchShadowCompute(sunDir, runFar, runNear);
+            } finally {
+                if (profiler != null) {
+                    profiler.endPass();
+                }
+            }
+            if (runFar) farShadowDirty = false;
+            if (runNear) nearShadowDirty = false;
+            shadowCooldown = (nearShadowDirty || farShadowDirty) ? 0 : 3;
         } else if (shadowCooldown > 0) {
             shadowCooldown--;
         }
@@ -465,12 +498,16 @@ public final class TerrainSunShadowClipmap {
             boolean publishNear = nearHeightDirty;
             boolean publishFar = farHeightDirty;
             if ((publishNear || publishFar) && (forcePublish || (nowMs - lastPublishMs) >= 65L)) {
+                float computedNearMax = EMPTY_HEIGHT;
+                float computedFarMax = EMPTY_HEIGHT;
                 if (publishNear) {
                     System.arraycopy(nearHeights, 0, nearBackBuf, 0, nearHeights.length);
+                    computedNearMax = findMaxValidHeight(nearBackBuf);
                     nearHeightDirty = false;
                 }
                 if (publishFar) {
                     System.arraycopy(farHeights, 0, farBackBuf, 0, farHeights.length);
+                    computedFarMax = findMaxValidHeight(farBackBuf);
                     farHeightDirty = false;
                 }
                 synchronized (publishLock) {
@@ -481,6 +518,7 @@ public final class TerrainSunShadowClipmap {
                             nearBackBuf = swap;
                             nearMailboxOx = workerNearOriginX;
                             nearMailboxOz = workerNearOriginZ;
+                            nearMailboxMaxH = computedNearMax;
                             nearMailboxReady = true;
                         }
                         if (publishFar) {
@@ -489,6 +527,7 @@ public final class TerrainSunShadowClipmap {
                             farBackBuf = swap;
                             farMailboxOx = workerFarOriginX;
                             farMailboxOz = workerFarOriginZ;
+                            farMailboxMaxH = computedFarMax;
                             farMailboxReady = true;
                         }
                         hasPendingMailbox = nearMailboxReady || farMailboxReady;
@@ -824,8 +863,19 @@ public final class TerrainSunShadowClipmap {
         }
     }
 
-    private void dispatchShadowCompute(Vec3 sunDir) {
-        if (shadowComputeShader == null) {
+    private static float findMaxValidHeight(float[] heights) {
+        float maxH = EMPTY_HEIGHT;
+        for (int i = 0; i < heights.length; i++) {
+            float h = heights[i];
+            if (h > maxH) {
+                maxH = h;
+            }
+        }
+        return maxH;
+    }
+
+    private void dispatchShadowCompute(Vec3 sunDir, boolean runFar, boolean runNear) {
+        if (shadowComputeShader == null || (!runFar && !runNear)) {
             return;
         }
         int prevActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
@@ -848,14 +898,19 @@ public final class TerrainSunShadowClipmap {
         GL20C.glUniform1f(shadowComputeShader.getUniformLocation("u_NearSpan"), NEAR_SPAN);
         GL20C.glUniform1f(shadowComputeShader.getUniformLocation("u_FarSpan"), FAR_SPAN);
         GL20C.glUniform3f(shadowComputeShader.getUniformLocation("u_SunDir"), (float) sunDir.x, (float) sunDir.y, (float) sunDir.z);
+        int maxYLoc = shadowComputeShader.getUniformLocation("u_MaxTerrainY");
+        if (maxYLoc >= 0) {
+            float peakH = Math.max(nearMaxHeight, farMaxHeight);
+            GL20C.glUniform1f(maxYLoc, peakH > -1500.0f ? (peakH + 96.0f) : EMPTY_HEIGHT);
+        }
 
         int groups = (GRID_SIZE + 7) / 8;
-        if (farShadowDirty) {
+        if (runFar) {
             GL20C.glUniform1i(shadowComputeShader.getUniformLocation("u_Cascade"), 1);
             GL42C.glBindImageTexture(0, visFarTex, 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_RG16F);
             GL43C.glDispatchCompute(groups, groups, 1);
         }
-        if (nearShadowDirty) {
+        if (runNear) {
             GL20C.glUniform1i(shadowComputeShader.getUniformLocation("u_Cascade"), 0);
             GL42C.glBindImageTexture(0, visNearTex, 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_RG16F);
             GL43C.glDispatchCompute(groups, groups, 1);

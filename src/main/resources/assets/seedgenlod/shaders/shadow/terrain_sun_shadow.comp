@@ -13,6 +13,7 @@ uniform vec2 u_FarOrigin;
 uniform float u_NearSpan;
 uniform float u_FarSpan;
 uniform vec3 u_SunDir;          // Normalized vector pointing from ground TOWARD sun
+uniform float u_MaxTerrainY;    // Dynamic upper bound of loaded clipmap terrain + penumbra margin
 
 const float EMPTY_SENTINEL = -1500.0;
 
@@ -73,11 +74,18 @@ void main() {
     float shadowCeilingY = -2048.0;
 
     for (int s = 0; s < 96; s++) {
+        float rayY = h0 + dist * slopeY;
+        if (u_MaxTerrainY > EMPTY_SENTINEL && rayY > u_MaxTerrainY) {
+            break;
+        }
         vec2 samplePosXZ = worldXZ + dirXZ * dist;
+        vec2 farCheck = (samplePosXZ - u_FarOrigin) / u_FarSpan;
+        if (farCheck.x < 0.004 || farCheck.x > 0.996 || farCheck.y < 0.004 || farCheck.y > 0.996) {
+            break;
+        }
         float occH = sampleCascadeHeight(samplePosXZ);
         if (occH > EMPTY_SENTINEL) {
             float localBias = mix(nearBias, 0.5, smoothstep(startDist, biasEndDist, dist));
-            float rayY = h0 + dist * slopeY;
             float clearance = rayY - (occH - localBias);
             if (clearance < 0.0) {
                 float shadowTopAtSample = occH - dist * slopeY;
@@ -92,7 +100,7 @@ void main() {
                 minVis = min(minVis, clamp(penumbra, 0.0, 1.0));
             }
         }
-        float stepDist = clamp(dist * 0.052, cellSize, maxStep);
+        float stepDist = clamp(dist * 0.072, cellSize, maxStep);
         dist += stepDist;
     }
 

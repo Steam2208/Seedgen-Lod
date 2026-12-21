@@ -540,7 +540,8 @@ public final class LodRenderer {
                 !Config.SPEC.isLoaded() || Config.TERRAIN_SUN_SHADOWS.get(),
                 shaderActive ? IrisCompat.getSunPathRotation() : 0.0f,
                 shaderActive ? IrisCompat.getActiveTaaRenderScale() : 1.0f,
-                shadowVanillaCutoff
+                shadowVanillaCutoff,
+                initialized ? gpuProfiler : null
         );
     }
 
