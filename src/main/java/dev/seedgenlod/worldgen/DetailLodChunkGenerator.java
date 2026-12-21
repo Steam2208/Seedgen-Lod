@@ -39,7 +39,10 @@ final class DetailLodChunkGenerator {
         final int[] colShellMinY = new int[256];
         final int[] colFallbackTop = new int[256];
         final int[] colFallbackSub = new int[256];
+        final int[] colRiverWaterTopY = new int[256];
+        final int[] colRiverCarvedFloorY = new int[256];
         final boolean[] gradedColumns = new boolean[256];
+        final StreamsReflowingRunner.RiverColumnProbe riverProbe = new StreamsReflowingRunner.RiverColumnProbe();
         final Int2ObjectOpenHashMap<int[]> blockSections = new Int2ObjectOpenHashMap<>(16);
         final Int2ObjectOpenHashMap<int[]> biomeSections = new Int2ObjectOpenHashMap<>(16);
         final Int2ObjectOpenHashMap<long[]> caveShellMask = new Int2ObjectOpenHashMap<>(16);
@@ -150,13 +153,49 @@ final class DetailLodChunkGenerator {
         try {
         int chunkStructFloorY = Integer.MAX_VALUE;
         boolean[] gradedColumns = null;
+        boolean clonedSurfaceYs = false;
         if (!overlappingStarts.isEmpty()) {
             surfaceYs = surfaceYs.clone();
+            clonedSurfaceYs = true;
             gradedColumns = scratch.gradedColumns;
             java.util.Arrays.fill(gradedColumns, false);
             chunkStructFloorY = MacroSurfaceClassifier.applyStructureTerrainGradingAndComputeFloorY(
                     overlappingStarts, baseWx, baseWz, surfaceYs, gradedColumns
             );
+        }
+
+        StreamsReflowingRunner streamsBridge = engine.getStreamsReflowingRunner();
+        boolean anyRiverInChunk = false;
+        int[] colRiverWaterTopY = scratch.colRiverWaterTopY;
+        int[] colRiverCarvedFloorY = scratch.colRiverCarvedFloorY;
+        if (streamsBridge != null && streamsBridge.hasRiverEngineBridge()) {
+            StreamsReflowingRunner.RiverColumnProbe probe = scratch.riverProbe;
+            int minBuildY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16;
+            for (int lz = 0; lz < 16; lz++) {
+                int wz = baseWz + lz;
+                for (int lx = 0; lx < 16; lx++) {
+                    int wx = baseWx + lx;
+                    int idx = (lz << 4) | lx;
+                    if (streamsBridge.sampleRiverColumn(wx, wz, surfaceYs[idx], seaLevel, 1, true, probe)) {
+                        if (!anyRiverInChunk) {
+                            java.util.Arrays.fill(colRiverWaterTopY, Integer.MIN_VALUE);
+                            java.util.Arrays.fill(colRiverCarvedFloorY, Integer.MAX_VALUE);
+                            anyRiverInChunk = true;
+                        }
+                        colRiverCarvedFloorY[idx] = Math.max(minBuildY, probe.carvedSurfaceY - 2);
+                        if (surfaceOnly) {
+                            if (!clonedSurfaceYs) {
+                                surfaceYs = surfaceYs.clone();
+                                clonedSurfaceYs = true;
+                            }
+                            surfaceYs[idx] = probe.carvedSurfaceY;
+                            if (probe.inChannel && probe.waterTopY > probe.carvedSurfaceY) {
+                                colRiverWaterTopY[idx] = probe.waterTopY;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         int[] biomeIds = scratch.biomeIds;
@@ -212,6 +251,16 @@ final class DetailLodChunkGenerator {
                     int structColFloorY = Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, Math.min(sy - 20, chunkStructFloorY));
                     if (structColFloorY < fillFloorY) {
                         fillFloorY = structColFloorY;
+                    }
+                }
+                if (anyRiverInChunk) {
+                    int riverFloor = colRiverCarvedFloorY[colIdx];
+                    if (lx > 0) riverFloor = Math.min(riverFloor, colRiverCarvedFloorY[colIdx - 1]);
+                    if (lx < 15) riverFloor = Math.min(riverFloor, colRiverCarvedFloorY[colIdx + 1]);
+                    if (lz > 0) riverFloor = Math.min(riverFloor, colRiverCarvedFloorY[colIdx - 16]);
+                    if (lz < 15) riverFloor = Math.min(riverFloor, colRiverCarvedFloorY[colIdx + 16]);
+                    if (riverFloor < fillFloorY) {
+                        fillFloorY = riverFloor;
                     }
                 }
                 colShellMinY[colIdx] = shellMinY;
@@ -273,6 +322,9 @@ final class DetailLodChunkGenerator {
                 int shellMinY = colShellMinY[colIdx];
                 int fillFloorY = colFillFloorY[colIdx];
                 int colWaterTopY = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+                if (anyRiverInChunk && surfaceOnly && colRiverWaterTopY[colIdx] > colWaterTopY) {
+                    colWaterTopY = colRiverWaterTopY[colIdx];
+                }
                 int columnMaxY = Math.max(sy, colWaterTopY);
 
                 if (surfaceSession != null) {
