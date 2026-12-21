@@ -92,10 +92,14 @@ public final class SeedlodPerfLogger {
         long heapUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
         long heapMaxMb = rt.maxMemory() / (1024L * 1024L);
 
+        int visSec = prof.getVisibleSections();
+        int hizOcc = prof.getHizOccludedSections();
+        double hizPct = (visSec + hizOcc) > 0 ? (100.0 * hizOcc / (visSec + hizOcc)) : 0.0;
+
         return String.format(
                 Locale.ROOT,
                 "FPS=%d Frame=%.1fms (SeedCPU=%.2fms [Up=%.2f Cut=%.2f Cull=%.2f Sh=%.2f DhSh=%.2f Draw=%.2f H2O=%.2f] OtherCPU=%.1fms) | "
-                        + "GPU=%.2fms [Cull=%.2f HiZ=%.2f Exp=%.2f Opaq=%.2f H2O=%.2f DhSh=%.2f Clip=%.2f] Pipe=%s Vis=%dk | "
+                        + "GPU=%.2fms [Cull=%.2f HiZ=%.2f Exp=%.2f Opaq=%.2f Cross=%.2f H2O=%.2f DhSh=%.2f Clip=%.2f] Pipe=%s Vis=%dk HiZ=-%.0f%% | "
                         + "Gen=%.1fch/s inFlight=%d/%dth q=%d upgQ=%d (L0=%.1fms Up2=%.1fms Coarse=%.1fms) | "
                         + "Mesh=%.1f/s inFlight=%d/%dth ready=%d %.2fms | %s Heap=%d/%dMB GC=+%d(+%dms) Sec=%d",
                 mc.getFps(),
@@ -114,11 +118,13 @@ public final class SeedlodPerfLogger {
                 prof.getPassMs(LodGpuProfiler.Pass.HIZ),
                 prof.getPassMs(LodGpuProfiler.Pass.EXPAND),
                 prof.getPassMs(LodGpuProfiler.Pass.OPAQUE),
+                prof.getPassMs(LodGpuProfiler.Pass.CROSS),
                 prof.getPassMs(LodGpuProfiler.Pass.WATER),
                 prof.getPassMs(LodGpuProfiler.Pass.DH_SHADOW),
                 prof.getPassMs(LodGpuProfiler.Pass.CLIPMAP),
                 renderer.getActivePipelineMode(),
                 prof.getVisibleQuads() / 1000,
+                hizPct,
                 mgr.getChunksPerSecond(),
                 mgr.getInFlightCount(),
                 mgr.getConfiguredThreads(),

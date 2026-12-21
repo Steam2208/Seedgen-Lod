@@ -206,12 +206,16 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         int vanillaDistChunks = mc.options != null ? Math.max(2, mc.options.getEffectiveRenderDistance()) : 8;
         float loadedExcludeDist = Math.max(24.0f, (vanillaDistChunks - 1.25f) * 16.0f);
         float minCrossDist = 16.0f;
-        float maxCrossDist = Math.min(vanillaFar * 0.98f, Math.max(384.0f, lodHorizon));
+        float focalPx = dev.seedgenlod.lod.LodQuadTree.computeEffectiveFocal(vanillaProj.m11(), h);
+        // Scale cross-foliage draw distance by screen-space blade height (~3.5 px) so sub-pixel grass
+        // does not flood heavy forward-lit TERRAIN_CUTOUT shaders, while spyglass/high-res stretches cleanly.
+        float sseCrossDist = Math.max(loadedExcludeDist + 48.0f, focalPx / 3.5f);
+        float maxCrossDist = Math.min(vanillaFar * 0.98f, Math.min(Math.max(384.0f, lodHorizon), sseCrossDist));
         try {
             if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
             TerrainSunShadowClipmap dhVertexShadowClipmap =
                     IrisCompat.shouldSuppressDhVertexSkyLightShadow() ? null : sunShadowClipmap;
-            expandDhQuads(arena, expandedArena, dhVertexShadowClipmap, vanillaCoverage, false, !hasCutoutPass);
+            expandDhQuads(arena, expandedArena, dhVertexShadowClipmap, vanillaCoverage, false, !hasCutoutPass, null);
             if (hasCutoutPass) {
                 TerrainSunShadowClipmap crossVertexShadowClipmap =
                         (dhVertexShadowClipmap == null || IrisCompat.isVanillaTerrainShadowFragActive())
@@ -228,16 +232,21 @@ public final class DhCompatPipeline implements LodRenderPipeline {
                     modelView, camPos, dhOriginX, dhOriginY, dhOriginZ,
                     dhVaoOpaque, expandedArena.getDrawSsbo(), ExpandedQuadArena.OPAQUE_CMD_OFFSET, w, h, irisDepthTex
             );
+            if (profiler != null) profiler.endPass();
             if (rendered && hasCutoutPass && irisDepthTex > 0 && saved.drawFbo() > 0) {
                 int dhDepthTex = SeedgenDhCompatBridge.getDepthTexId();
                 if (dhDepthTex > 0) {
-                    crossFoliagePass.render(
-                            saved.drawFbo(), irisDepthTex, dhDepthTex, vanillaProj, modelView,
-                            SeedgenDhCompatBridge.getNearPlane(), SeedgenDhCompatBridge.getFarPlane(),
-                            vanillaFar, w, h);
+                    if (profiler != null) profiler.beginPass(LodGpuProfiler.Pass.CROSS);
+                    try {
+                        crossFoliagePass.render(
+                                saved.drawFbo(), irisDepthTex, dhDepthTex, vanillaProj, modelView,
+                                SeedgenDhCompatBridge.getNearPlane(), SeedgenDhCompatBridge.getFarPlane(),
+                                vanillaFar, w, h);
+                    } finally {
+                        if (profiler != null) profiler.endPass();
+                    }
                 }
             }
-            if (profiler != null) profiler.endPass();
             if (rendered && hiZConsumer != null) {
                 int dhSolidDepth = SeedgenDhCompatBridge.getDepthTexNoTranslucentId();
                 if (dhSolidDepth > 0) {
@@ -331,7 +340,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             dhOriginY = shOriginY;
             dhOriginZ = shOriginZ;
             frameCamPos = camPos;
-            expandDhQuads(arena, expandedArena, null, vanillaCoverage, true, true);
+            expandDhQuads(arena, expandedArena, null, vanillaCoverage, true, true, shadowModelView);
             SeedgenDhCompatBridge.renderShadowPassDirect(
                     shadowProj, shadowModelView, camPos,
                     shOriginX, shOriginY, shOriginZ,
@@ -368,7 +377,8 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             @Nullable TerrainSunShadowClipmap sunShadowClipmap,
             @Nullable VanillaChunkCoverage vanillaCoverage,
             boolean shadowPass,
-            boolean includeModelsInDh
+            boolean includeModelsInDh,
+            @Nullable Matrix4fc shadowModelView
     ) {
         if (!shadowPass) {
             expandedArena.pollAsyncCapacityFeedback();
@@ -395,6 +405,15 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         GL30C.glUniform1ui(expandDhTerrainShader.getUniformLocation("u_MaxWaterQuads"), expandedArena.getWaterQuadCapacity());
         GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_Finalize"), 0);
         GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_ShadowPass"), shadowPass ? 1 : 0);
+        int shDirLoc = expandDhTerrainShader.getUniformLocation("u_ShadowLightDir");
+        if (shDirLoc >= 0) {
+            if (shadowPass && shadowModelView != null) {
+                // Row 2 (+Z axis) of shadowModelView points from the scene toward the shadow camera (sun/moon).
+                GL20C.glUniform3f(shDirLoc, shadowModelView.m02(), shadowModelView.m12(), shadowModelView.m22());
+            } else {
+                GL20C.glUniform3f(shDirLoc, 0.0f, 0.0f, 0.0f);
+            }
+        }
         GL20C.glUniform1f(expandDhTerrainShader.getUniformLocation("u_SeaLevel"), seaLevel);
         GL20C.glUniform1i(expandDhTerrainShader.getUniformLocation("u_BlockAtlas"), 0);
         FrustumHiZStage.uploadVanillaChunkMask(expandDhTerrainShader, vanillaCoverage);
@@ -453,7 +472,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     }
 
     private boolean ensureReady(ExpandedQuadArena expandedArena) {
-        if (!supported || !expandedArena.ensureReady()) {
+        if (!supported || !expandedArena.ensureReady(ExpandedQuadArena.DH_VERTEX_STRIDE_BYTES)) {
             return false;
         }
         if (initialized) {

@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.VertexSorting;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.lod.VanillaChunkCoverage;
+import dev.seedgenlod.render.common.ExpandedQuadArena;
 import dev.seedgenlod.render.common.FrustumHiZStage;
 import dev.seedgenlod.render.common.GlTextureUtils;
 import dev.seedgenlod.render.common.LodGpuArena;
@@ -99,10 +100,7 @@ final class DhCrossFoliagePass {
         crossQuadCapacity = INITIAL_CROSS_QUADS;
         sharedEboId = sharedEbo;
 
-        crossVbo = GL15C.glGenBuffers();
-        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, crossVbo);
-        GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, (long) crossQuadCapacity * 4L * TERRAIN_STRIDE_BYTES, GL15C.GL_DYNAMIC_DRAW);
-        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+        crossVbo = ExpandedQuadArena.allocateDeviceLocalVbo((long) crossQuadCapacity * 4L * TERRAIN_STRIDE_BYTES);
 
         crossDrawSsbo = GL15C.glGenBuffers();
         GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, crossDrawSsbo);
@@ -637,9 +635,10 @@ final class DhCrossFoliagePass {
         long maxNeeded = Math.max(maxCameraNeeded, maxShadowNeeded);
         if (maxNeeded > crossQuadCapacity && crossQuadCapacity < MAX_CROSS_QUADS_LIMIT) {
             int nextCap = Math.min(MAX_CROSS_QUADS_LIMIT, Math.max(crossQuadCapacity * 2, (int) (maxNeeded + 8192L)));
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, crossVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, (long) nextCap * 4L * TERRAIN_STRIDE_BYTES, GL15C.GL_DYNAMIC_DRAW);
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+            if (crossVbo != 0) {
+                GL15C.glDeleteBuffers(crossVbo);
+            }
+            crossVbo = ExpandedQuadArena.allocateDeviceLocalVbo((long) nextCap * 4L * TERRAIN_STRIDE_BYTES);
             crossQuadCapacity = nextCap;
             if (crossVao != 0) {
                 GL30C.glDeleteVertexArrays(crossVao);

@@ -7,6 +7,7 @@ import org.lwjgl.opengl.GL30C;
 import org.lwjgl.opengl.GL31C;
 import org.lwjgl.opengl.GL32C;
 import org.lwjgl.opengl.GL43C;
+import org.lwjgl.opengl.GL44C;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
@@ -19,10 +20,11 @@ import java.nio.IntBuffer;
  * {@link #getOpaqueLayoutVersion()} and {@link #getWaterLayoutVersion()} to detect reallocations.
  */
 public final class ExpandedQuadArena {
-    public static final int INITIAL_OPAQUE_QUADS = 2_097_152;
+    public static final int INITIAL_OPAQUE_QUADS = 1_048_576;
     public static final int MAX_OPAQUE_QUADS_LIMIT = 8_388_608;
-    public static final int INITIAL_WATER_QUADS = 524_288;
+    public static final int INITIAL_WATER_QUADS = 262_144;
     public static final int MAX_WATER_QUADS_LIMIT = 2_097_152;
+    public static final int DH_VERTEX_STRIDE_BYTES = 28;
     public static final int MAX_VERTEX_STRIDE_BYTES = 52; // fits both 52B Iris terrain and 28B DH vertices
     public static final int DRAW_BUFFER_BYTES = 64; // 4 uint counters/pad + 2 DrawElementsIndirectCommand (20B each)
     public static final long OPAQUE_CMD_OFFSET = 16L;
@@ -31,6 +33,7 @@ public final class ExpandedQuadArena {
     private boolean initialized = false;
     private boolean supported = true;
 
+    private int vertexStrideBytes = DH_VERTEX_STRIDE_BYTES;
     private int opaqueQuadCapacity = INITIAL_OPAQUE_QUADS;
     private int waterQuadCapacity = INITIAL_WATER_QUADS;
     private int eboQuadCapacity = INITIAL_OPAQUE_QUADS;
@@ -49,10 +52,18 @@ public final class ExpandedQuadArena {
     private ByteBuffer zeroDrawBuffer;
 
     public boolean ensureReady() {
+        return ensureReady(MAX_VERTEX_STRIDE_BYTES);
+    }
+
+    public boolean ensureReady(int requiredVertexStrideBytes) {
         if (!supported) {
             return false;
         }
+        int neededStride = Math.max(DH_VERTEX_STRIDE_BYTES, Math.min(MAX_VERTEX_STRIDE_BYTES, requiredVertexStrideBytes));
         if (initialized) {
+            if (neededStride > vertexStrideBytes) {
+                reallocateForStride(neededStride);
+            }
             return true;
         }
         initialized = true;
@@ -63,21 +74,16 @@ public final class ExpandedQuadArena {
         try {
             zeroDrawBuffer = MemoryUtil.memCalloc(DRAW_BUFFER_BYTES);
             readbackScratch = MemoryUtil.memAlloc(8).order(ByteOrder.nativeOrder());
+            vertexStrideBytes = neededStride;
             opaqueQuadCapacity = INITIAL_OPAQUE_QUADS;
             waterQuadCapacity = INITIAL_WATER_QUADS;
             eboQuadCapacity = Math.max(opaqueQuadCapacity, waterQuadCapacity);
 
-            long opaqueBytes = (long) opaqueQuadCapacity * 4L * MAX_VERTEX_STRIDE_BYTES;
-            long waterBytes = (long) waterQuadCapacity * 4L * MAX_VERTEX_STRIDE_BYTES;
+            long opaqueBytes = (long) opaqueQuadCapacity * 4L * vertexStrideBytes;
+            long waterBytes = (long) waterQuadCapacity * 4L * vertexStrideBytes;
 
-            opaqueVbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, opaqueVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, opaqueBytes, GL15C.GL_DYNAMIC_DRAW);
-
-            waterVbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, waterBytes, GL15C.GL_DYNAMIC_DRAW);
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+            opaqueVbo = allocateDeviceLocalVbo(opaqueBytes);
+            waterVbo = allocateDeviceLocalVbo(waterBytes);
 
             sharedEbo = createSharedQuadIndexBuffer(eboQuadCapacity);
 
@@ -103,6 +109,32 @@ public final class ExpandedQuadArena {
             supported = false;
             return false;
         }
+    }
+
+    private void reallocateForStride(int newStride) {
+        if (opaqueVbo != 0) GL15C.glDeleteBuffers(opaqueVbo);
+        if (waterVbo != 0) GL15C.glDeleteBuffers(waterVbo);
+        vertexStrideBytes = newStride;
+        opaqueVbo = allocateDeviceLocalVbo((long) opaqueQuadCapacity * 4L * vertexStrideBytes);
+        waterVbo = allocateDeviceLocalVbo((long) waterQuadCapacity * 4L * vertexStrideBytes);
+        opaqueLayoutVersion++;
+        waterLayoutVersion++;
+    }
+
+    /**
+     * Allocates GPU-only VRAM storage (no CPU access flags) so OpenGL drivers place compute-written
+     * vertex buffers in fast device-local GDDR6 instead of host-visible/PCIe memory.
+     */
+    public static int allocateDeviceLocalVbo(long bytes) {
+        int buf = GL15C.glGenBuffers();
+        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, buf);
+        if (GL.getCapabilities().OpenGL44) {
+            GL44C.glBufferStorage(GL15C.GL_ARRAY_BUFFER, bytes, 0);
+        } else {
+            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, bytes, GL15C.GL_STATIC_DRAW);
+        }
+        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+        return buf;
     }
 
     public void pollAsyncCapacityFeedback() {
@@ -149,12 +181,10 @@ public final class ExpandedQuadArena {
             if (opaqueVbo != 0) {
                 GL15C.glDeleteBuffers(opaqueVbo);
             }
-            opaqueVbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, opaqueVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, (long) newOpaqueCap * 4L * MAX_VERTEX_STRIDE_BYTES, GL15C.GL_DYNAMIC_DRAW);
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+            opaqueVbo = allocateDeviceLocalVbo((long) newOpaqueCap * 4L * vertexStrideBytes);
             opaqueQuadCapacity = newOpaqueCap;
-            SeedgenLodMod.LOGGER.info("Expanded opaque LOD quad buffer to {} quads (scene needed {})", newOpaqueCap, maxOpaqueNeeded);
+            SeedgenLodMod.LOGGER.info("Expanded opaque LOD quad buffer to {} quads (stride={}B, scene needed {})",
+                    newOpaqueCap, vertexStrideBytes, maxOpaqueNeeded);
         }
 
         boolean waterChanged = newWaterCap != waterQuadCapacity;
@@ -162,12 +192,10 @@ public final class ExpandedQuadArena {
             if (waterVbo != 0) {
                 GL15C.glDeleteBuffers(waterVbo);
             }
-            waterVbo = GL15C.glGenBuffers();
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
-            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, (long) newWaterCap * 4L * MAX_VERTEX_STRIDE_BYTES, GL15C.GL_DYNAMIC_DRAW);
-            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+            waterVbo = allocateDeviceLocalVbo((long) newWaterCap * 4L * vertexStrideBytes);
             waterQuadCapacity = newWaterCap;
-            SeedgenLodMod.LOGGER.info("Expanded water LOD quad buffer to {} quads (scene needed {})", newWaterCap, maxWaterNeeded);
+            SeedgenLodMod.LOGGER.info("Expanded water LOD quad buffer to {} quads (stride={}B, scene needed {})",
+                    newWaterCap, vertexStrideBytes, maxWaterNeeded);
         }
 
         if (opaqueChanged || eboChanged) {
