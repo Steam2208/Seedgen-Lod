@@ -95,8 +95,34 @@ public final class LodQuadTree {
         }
     }
 
-    private record DemandItem(long taskKey, int level, boolean isFocusHotspot, boolean inFrustum, float distSq) {
+    private static final class DemandItem {
+        long taskKey;
+        int level;
+        boolean isFocusHotspot;
+        boolean inFrustum;
+        float distSq;
+
+        void set(long taskKey, int level, boolean isFocusHotspot, boolean inFrustum, float distSq) {
+            this.taskKey = taskKey;
+            this.level = level;
+            this.isFocusHotspot = isFocusHotspot;
+            this.inFrustum = inFrustum;
+            this.distSq = distSq;
+        }
     }
+
+    private static final Comparator<DemandItem> DEMAND_COMPARATOR = (a, b) -> {
+        if (a.isFocusHotspot != b.isFocusHotspot) {
+            return a.isFocusHotspot ? -1 : 1;
+        }
+        if (a.inFrustum != b.inFrustum) {
+            return a.inFrustum ? -1 : 1;
+        }
+        if (a.level != b.level) {
+            return Integer.compare(b.level, a.level); // Coarser missing covering nodes first
+        }
+        return Float.compare(a.distSq, b.distSq);
+    };
 
     private static final class LevelColumnMap extends Long2ObjectOpenHashMap<ColumnNode> {
         private static final long serialVersionUID = 1L;
@@ -104,7 +130,9 @@ public final class LodQuadTree {
 
     private final LevelColumnMap[] levels = new LevelColumnMap[MAX_LEVEL + 1];
     private final Set<Long> gpuReadyColumns = ConcurrentHashMap.newKeySet();
+    private final List<DemandItem> demandPool = new ArrayList<>(512);
     private final List<DemandItem> demandScratch = new ArrayList<>(256);
+    private int demandPoolCursor = 0;
     private volatile long[] latestDemandKeys = new long[0];
     private volatile double lastAltitudeAboveGround = 0.0;
     private volatile int pinnedFocusChunkX = 0;
@@ -474,6 +502,7 @@ public final class LodQuadTree {
             @Nullable CutDrawConsumer syncConsumer
     ) {
         demandScratch.clear();
+        demandPoolCursor = 0;
 
         int rootSize = 16 << MAX_LEVEL; // 2048
         int camRootX = Math.floorDiv((int) Math.floor(camX), rootSize);
@@ -499,11 +528,7 @@ public final class LodQuadTree {
         }
 
         if (!demandScratch.isEmpty()) {
-            demandScratch.sort(Comparator
-                    .comparing((DemandItem d) -> !d.isFocusHotspot)
-                    .thenComparing((DemandItem d) -> !d.inFrustum)
-                    .thenComparingInt(d -> -d.level) // Coarser missing covering nodes first, then detail splits
-                    .thenComparingDouble(d -> d.distSq));
+            demandScratch.sort(DEMAND_COMPARATOR);
             int cap = (focusTarget != null && focusTarget.active()) ? 160 : 192;
             int limit = Math.min(cap, demandScratch.size());
             long[] out = new long[limit];
@@ -514,6 +539,19 @@ public final class LodQuadTree {
         } else {
             this.latestDemandKeys = new long[0];
         }
+    }
+
+    private void addDemand(long taskKey, int level, boolean isFocusHotspot, boolean inFrustum, float distSq) {
+        DemandItem item;
+        if (demandPoolCursor < demandPool.size()) {
+            item = demandPool.get(demandPoolCursor++);
+        } else {
+            item = new DemandItem();
+            demandPool.add(item);
+            demandPoolCursor++;
+        }
+        item.set(taskKey, level, isFocusHotspot, inFrustum, distSq);
+        demandScratch.add(item);
     }
 
     private void evaluateSubtree(
@@ -627,9 +665,9 @@ public final class LodQuadTree {
             node.cutDrawSelf = false;
             node.wasSplit = wantsSplit;
             if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && !wantsSplit) {
-                demandScratch.add(new DemandItem(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq));
+                addDemand(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq);
             } else if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && node.level <= MAX_LEVEL) {
-                demandScratch.add(new DemandItem(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq));
+                addDemand(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq);
             }
             if (node.children != null) {
                 for (ColumnNode child : node.children) {
@@ -684,10 +722,10 @@ public final class LodQuadTree {
                             } else {
                                 childSortDistSq = (float) ((ccx - camX) * (ccx - camX) + (ccz - camZ) * (ccz - camZ));
                             }
-                            demandScratch.add(new DemandItem(
+                            addDemand(
                                     LodWorldPyramid.packKey(childLevel, csx, 0, csz),
                                     childLevel, childHotspot, inFrustum, childSortDistSq
-                            ));
+                            );
                         }
                     }
                 }
@@ -787,6 +825,7 @@ public final class LodQuadTree {
         }
         gpuReadyColumns.clear();
         demandScratch.clear();
+        demandPoolCursor = 0;
         latestDemandKeys = new long[0];
     }
 

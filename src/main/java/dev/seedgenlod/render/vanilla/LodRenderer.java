@@ -100,6 +100,17 @@ public final class LodRenderer {
     private int cachedGroundChunkX = Integer.MIN_VALUE;
     private int cachedGroundChunkZ = Integer.MIN_VALUE;
     private int cachedGroundY = 63;
+    private double lastCutCamX = Double.NaN;
+    private double lastCutCamY = Double.NaN;
+    private double lastCutCamZ = Double.NaN;
+    private float lastCutLookX = 0.0f;
+    private float lastCutLookY = 0.0f;
+    private float lastCutLookZ = 1.0f;
+    private float lastCutEffectiveFocal = -1.0f;
+    private float lastCutVanillaCutoff = -1.0f;
+    private float lastCutMaxLodDist = -1.0f;
+    private boolean lastCutFocusActive = false;
+    private int framesSinceLastCut = 999;
 
     public LodRenderer(LodMeshWorker meshWorker) {
         this.meshWorker = meshWorker;
@@ -274,6 +285,7 @@ public final class LodRenderer {
                 MAX_UPLOADS_PER_FRAME,
                 touchedColumns::add
         );
+        boolean hadTouchedColumns = !touchedColumns.isEmpty();
         syncTouchedColumnsIntoQuadTree();
         gpuProfiler.recordCpuUploadNs(System.nanoTime() - cpuUploadStartNs);
 
@@ -367,17 +379,42 @@ public final class LodRenderer {
                 : Float.POSITIVE_INFINITY;
         dev.seedgenlod.lod.LodDetailPreset detailPreset = Config.getActiveDetailPreset();
         float detailScale = detailPreset.distanceScale();
-        quadTree.evaluateCut(
-                camPos.x, camPos.y, camPos.z,
-                maxLodDistBlocks, vanillaCutoffBlocks, effectiveFocal,
-                detailPreset.splitSseThreshold(),
-                detailPreset.mergeSseThreshold(),
-                frustumPlanes,
-                focusTarget,
-                maxLod0SplitDistBlocks,
-                vanillaCoverage,
-                arena::setColumnCutDraw
-        );
+        boolean needsCutReeval = hadTouchedColumns
+                || Double.isNaN(lastCutCamX)
+                || focusTarget.active()
+                || lastCutFocusActive
+                || framesSinceLastCut >= 6
+                || camPos.distanceToSqr(lastCutCamX, lastCutCamY, lastCutCamZ) >= 1.0
+                || (lookVec.x() * lastCutLookX + lookVec.y() * lastCutLookY + lookVec.z() * lastCutLookZ) < 0.9994f
+                || Math.abs(effectiveFocal - lastCutEffectiveFocal) > 4.0f
+                || Math.abs(vanillaCutoffBlocks - lastCutVanillaCutoff) > 0.5f
+                || Math.abs(maxLodDistBlocks - lastCutMaxLodDist) > 1.0f;
+        if (needsCutReeval) {
+            quadTree.evaluateCut(
+                    camPos.x, camPos.y, camPos.z,
+                    maxLodDistBlocks, vanillaCutoffBlocks, effectiveFocal,
+                    detailPreset.splitSseThreshold(),
+                    detailPreset.mergeSseThreshold(),
+                    frustumPlanes,
+                    focusTarget,
+                    maxLod0SplitDistBlocks,
+                    vanillaCoverage,
+                    arena::setColumnCutDraw
+            );
+            lastCutCamX = camPos.x;
+            lastCutCamY = camPos.y;
+            lastCutCamZ = camPos.z;
+            lastCutLookX = lookVec.x();
+            lastCutLookY = lookVec.y();
+            lastCutLookZ = lookVec.z();
+            lastCutEffectiveFocal = effectiveFocal;
+            lastCutVanillaCutoff = vanillaCutoffBlocks;
+            lastCutMaxLodDist = maxLodDistBlocks;
+            lastCutFocusActive = focusTarget.active();
+            framesSinceLastCut = 0;
+        } else {
+            framesSinceLastCut++;
+        }
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CUT, System.nanoTime() - cpuCutStartNs);
         long cpuCullStartNs = System.nanoTime();
         if (lastOpaquePipelineMode != null && lastOpaquePipelineMode != selection.mode()) {
@@ -554,6 +591,8 @@ public final class LodRenderer {
         cachedVanillaCamY = Double.NaN;
         cachedVanillaRadius = 0;
         cachedVanillaLocalReady = false;
+        lastCutCamX = Double.NaN;
+        framesSinceLastCut = 999;
         gazeFocusTracker.clear();
         touchedColumns.clear();
         shadowPipeline.clearWorld();
