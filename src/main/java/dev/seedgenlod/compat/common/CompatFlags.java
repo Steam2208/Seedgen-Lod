@@ -9,6 +9,7 @@ import net.neoforged.fml.ModList;
  */
 public final class CompatFlags {
     public static final boolean HAS_STREAMS_REFLOWING = isModLoaded("streamsreflowing");
+    public static final boolean HAS_ORIGEON = isModLoaded("origeon");
     public static final boolean HAS_RAILWAYS_UNTOLD = isModLoaded("railwaysuntold");
     public static final boolean HAS_INFINITE_RAILWAYS = isModLoaded("infiniterailways");
 
