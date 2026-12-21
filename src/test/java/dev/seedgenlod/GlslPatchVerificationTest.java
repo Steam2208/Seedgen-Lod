@@ -726,6 +726,45 @@ final class GlslPatchVerificationTest {
         assertEquals(true, outC1.contains("(light_color * cloud_shadows * seedgen_dhWaterSunVis)"));
         assertEquals(true, outC1.contains("* light_color * cloud_shadows * seedgen_dhWaterSunVis * fog_visibility;"));
 
+        // Photon deferred4 & composite1 cave cloud bleed gating
+        String photonCaveClouds = """
+                #version 400 compatibility
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform mat4 dhProjectionInverse;
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                void main() {
+                    vec2 light_levels = vec2(0.0, 0.13);
+                    float a = texture(shadowtex0, vec2(0.5)).x;
+                    float b = shadow2D(shadowtex1, vec3(0.5)).x;
+                    if (sqr(clouds_apparent_distance) < length_squared(position_view)) {
+                        fragment_color = fragment_color * clouds_and_aurora.w + clouds_and_aurora.xyz;
+                    }
+                }
+                """;
+        String patchedCaveClouds = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", photonCaveClouds);
+        assertEquals(true, patchedCaveClouds.contains(
+                "if (sqr(clouds_apparent_distance) < length_squared(position_view) && u_SeedgenCaveFactor < 0.5 && light_levels.y > 0.25)"));
+        assertEquals(patchedCaveClouds, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", patchedCaveClouds));
+
+        String photonTransClouds = """
+                #version 400 compatibility
+                void main() {
+                    if (clouds_apparent_distance < view_distance) {
+                        fragment_color = fragment_color * clouds_and_aurora.w + clouds_and_aurora.xyz;
+                    }
+                }
+                """;
+        String patchedTransClouds = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite1", photonTransClouds);
+        assertEquals(true, patchedTransClouds.contains("uniform float u_SeedgenCaveFactor;"));
+        assertEquals(true, patchedTransClouds.contains("if (clouds_apparent_distance < view_distance && u_SeedgenCaveFactor < 0.5)"));
+        assertEquals(patchedTransClouds, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "composite1", patchedTransClouds));
+
         // Verify Bliss composite2 preserves lightmap.y (no underwater or above-water ambient dimming)
         String blissUnderwaterComposite2 = """
                 #version 330 core
