@@ -651,14 +651,6 @@ void main() {
             bool needSun = (u_SunShadowEnabled != 0) && !isWater && !isEmissive && skyAtten < 10u;
 
             if (isLod0) {
-                vec3 tPos = floor(secOrigin + vec3(qx, qy, qz));
-                vec3 hp = fract(tPos * vec3(0.1031, 0.1030, 0.0973));
-                hp += dot(hp, hp.yxz + 33.33);
-                float gVal = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.07;
-                uint quadColorOut = uint(round(clamp(rgb.r * gVal, 0.0, 1.0) * 255.0))
-                                  | (uint(round(clamp(rgb.g * gVal, 0.0, 1.0) * 255.0)) << 8u)
-                                  | (uint(round(clamp(rgb.b * gVal, 0.0, 1.0) * 255.0)) << 16u)
-                                  | (aByteOut << 24u);
                 uvec3 vp[4];
                 uint vm[4];
                 for (int vtx = 0; vtx < 4; vtx++) {
@@ -674,10 +666,10 @@ void main() {
                     vm[vtx] = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
                 }
                 writeDhVertexQuad(isWater, batchBase,
-                        vp[0], vm[0], quadColorOut,
-                        vp[1], vm[1], quadColorOut,
-                        vp[2], vm[2], quadColorOut,
-                        vp[3], vm[3], quadColorOut,
+                        vp[0], vm[0], packedColor,
+                        vp[1], vm[1], packedColor,
+                        vp[2], vm[2], packedColor,
+                        vp[3], vm[3], packedColor,
                         dhMatId, normIdx);
             } else {
                 float stepU = w / float(subW);
@@ -686,17 +678,6 @@ void main() {
                 for (int tx = 0; tx < subW; tx++) {
                     for (int ty = 0; ty < subH; ty++) {
                         uint outQuad = batchBase + localQ++;
-                        float grainFactor = 1.0;
-                        if (!isWater) {
-                            vec3 gPos = floor((secOrigin + vec3(qx + float(tx) * stepU, qy + float(ty) * stepV, qz) * scaleXZ) / max(2.0, scaleXZ));
-                            vec3 hp = fract(gPos * vec3(0.1031, 0.1030, 0.0973));
-                            hp += dot(hp, hp.yxz + 33.33);
-                            grainFactor = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.065;
-                        }
-                        uint qColor = uint(round(clamp(rgb.r * grainFactor, 0.0, 1.0) * 255.0))
-                                    | (uint(round(clamp(rgb.g * grainFactor, 0.0, 1.0) * 255.0)) << 8u)
-                                    | (uint(round(clamp(rgb.b * grainFactor, 0.0, 1.0) * 255.0)) << 16u)
-                                    | (aByteOut << 24u);
                         uvec3 vp[4];
                         uint vm[4];
                         for (int vtx = 0; vtx < 4; vtx++) {
@@ -712,10 +693,10 @@ void main() {
                             vm[vtx] = (sunVis < 0.995) ? dhLightMeta(skyAtten, blockLight, sunVis) : baseMeta;
                         }
                         writeDhVertexQuad(isWater, outQuad,
-                                vp[0], vm[0], qColor,
-                                vp[1], vm[1], qColor,
-                                vp[2], vm[2], qColor,
-                                vp[3], vm[3], qColor,
+                                vp[0], vm[0], packedColor,
+                                vp[1], vm[1], packedColor,
+                                vp[2], vm[2], packedColor,
+                                vp[3], vm[3], packedColor,
                                 dhMatId, normIdx);
                     }
                 }

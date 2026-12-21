@@ -96,7 +96,9 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, frag.contains("pxPerTexel") && frag.contains("hTile") && frag.contains("seamAo"),
                     "Fragment shader must use screen-space dFdx/dFdy MIP detail, tile anti-repetition, and voxel seam AO");
             assertEquals(true, mfrag.contains("dither"));
-            assertEquals(true, iris.contains("grainFactor") && iris.contains("tangentSign = -1.0"));
+            assertEquals(true, iris.contains("tangentSign = -1.0"));
+            assertEquals(false, iris.contains("grainFactor"),
+                    "Per-quad grainFactor exposes greedy-meshed rectangle seams; noise must be per-fragment");
             assertEquals(true, iris.contains("u_SolidUv") && iris.contains("texAvg / whiteSample"),
                     "Iris expand shader must bake solid averaged color on coarse LOD1..LOD7 instead of stretching textures");
             assertEquals(false, iris.contains("seamPad"), "Iris terrain expand must not overlap coplanar quad edges");

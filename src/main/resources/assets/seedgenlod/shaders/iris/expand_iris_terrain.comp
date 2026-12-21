@@ -543,13 +543,9 @@ void main() {
                 uint quadColorOut = packedColor;
                 if (bakeSolidCutout) {
                     vec3 solidColor = vec3(r, g, b) * (texAvg / whiteSample);
-                    vec3 tPos = floor(secOrigin + vec3(qx, qy, qz));
-                    vec3 hp = fract(tPos * vec3(0.1031, 0.1030, 0.0973));
-                    hp += dot(hp, hp.yxz + 33.33);
-                    float gVal = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.08;
-                    quadColorOut = uint(round(clamp(solidColor.r * gVal, 0.0, 1.0) * 255.0))
-                                 | (uint(round(clamp(solidColor.g * gVal, 0.0, 1.0) * 255.0)) << 8u)
-                                 | (uint(round(clamp(solidColor.b * gVal, 0.0, 1.0) * 255.0)) << 16u)
+                    quadColorOut = uint(round(clamp(solidColor.r, 0.0, 1.0) * 255.0))
+                                 | (uint(round(clamp(solidColor.g, 0.0, 1.0) * 255.0)) << 8u)
+                                 | (uint(round(clamp(solidColor.b, 0.0, 1.0) * 255.0)) << 16u)
                                  | (aByteOut << 24u);
                 }
                 for (int vtx = 0; vtx < 4; vtx++) {
@@ -589,23 +585,14 @@ void main() {
                     ? vec3(r, g, b) * (texAvg / whiteSample)
                     : vec3(r, g, b);
 
+                uint qColor = uint(round(clamp(baseTint.r, 0.0, 1.0) * 255.0))
+                            | (uint(round(clamp(baseTint.g, 0.0, 1.0) * 255.0)) << 8u)
+                            | (uint(round(clamp(baseTint.b, 0.0, 1.0) * 255.0)) << 16u)
+                            | (aByteOut << 24u);
                 uint localQ = 0u;
                 for (int tx = 0; tx < subW; tx++) {
                     for (int ty = 0; ty < subH; ty++) {
                         uint outQuad = batchBase + localQ++;
-                        // Subtle per-subquad grain on opaque coarse LODs for natural terrain look under Iris shaders
-                        float grainFactor = 1.0;
-                        if (!isWater && shape == 0u) {
-                            vec3 gPos = floor((secOrigin + vec3(qx + float(tx) * stepU, qy + float(ty) * stepV, qz) * scaleXZ) / max(2.0, scaleXZ));
-                            vec3 hp = fract(gPos * vec3(0.1031, 0.1030, 0.0973));
-                            hp += dot(hp, hp.yxz + 33.33);
-                            float hVal = fract((hp.x + hp.y) * hp.z) - 0.5;
-                            grainFactor = 1.0 + hVal * 0.065;
-                        }
-                        uint qColor = uint(round(clamp(baseTint.r * grainFactor, 0.0, 1.0) * 255.0))
-                                    | (uint(round(clamp(baseTint.g * grainFactor, 0.0, 1.0) * 255.0)) << 8u)
-                                    | (uint(round(clamp(baseTint.b * grainFactor, 0.0, 1.0) * 255.0)) << 16u)
-                                    | (aByteOut << 24u);
                         for (int vtx = 0; vtx < 4; vtx++) {
                             int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
                             float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
