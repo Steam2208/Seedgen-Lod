@@ -97,6 +97,10 @@ public final class LodGpuProfiler {
         if (queryInFlight[p][writeSlot]) {
             return;
         }
+        // Avoid GL_INVALID_OPERATION when an external GL_TIME_ELAPSED query (e.g. F3 GPU profiler) is active
+        if (GL15C.glGetQueryi(GL33C.GL_TIME_ELAPSED, GL15C.GL_CURRENT_QUERY) != 0) {
+            return;
+        }
         GL15C.glBeginQuery(GL33C.GL_TIME_ELAPSED, timeQueries[p][writeSlot]);
         activeQueryOpen = true;
         activePass = pass;
