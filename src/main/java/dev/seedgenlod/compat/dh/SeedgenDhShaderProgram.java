@@ -360,12 +360,16 @@ public final class SeedgenDhShaderProgram {
                 vec2 nearUv = (worldPos.xz - u_SeedgenNearOrigin) / max(1.0, u_SeedgenNearSpan);
                 if (nearUv.x >= 0.02 && nearUv.x <= 0.98 && nearUv.y >= 0.02 && nearUv.y <= 0.98) {
                     vec2 sNear = textureLod(u_SeedgenShadowNear, nearUv, 0.0).rg;
-                    vec2 farUv = (worldPos.xz - u_SeedgenFarOrigin) / max(1.0, u_SeedgenFarSpan);
-                    if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
-                        float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
-                        float blend = smoothstep(0.02, 0.22, edge);
-                        vec2 sFar = textureLod(u_SeedgenShadowFar, farUv, 0.0).rg;
-                        sh = mix(sFar, sNear, blend);
+                    float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
+                    if (edge < 0.22) {
+                        vec2 farUv = (worldPos.xz - u_SeedgenFarOrigin) / max(1.0, u_SeedgenFarSpan);
+                        if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
+                            float blend = smoothstep(0.02, 0.22, edge);
+                            vec2 sFar = textureLod(u_SeedgenShadowFar, farUv, 0.0).rg;
+                            sh = mix(sFar, sNear, blend);
+                        } else {
+                            sh = sNear;
+                        }
                     } else {
                         sh = sNear;
                     }
@@ -387,7 +391,7 @@ public final class SeedgenDhShaderProgram {
             uniform int u_SeedgenNearLodShadows;
 
             float seedgen_sampleDhNearShadowMap(vec3 playerPosRel, vec3 wGeoNormal, float dist, float ndotl) {
-                if (u_SeedgenNearLodShadows == 0) {
+                if (u_SeedgenNearLodShadows == 0 || ndotl <= 0.001) {
                     return 1.0;
                 }
                 float shadowLength = shadowDistance * 0.9166667 - dist;
@@ -404,13 +408,15 @@ public final class SeedgenDhShaderProgram {
                 if (shPos.x <= 0.002 || shPos.x >= 0.998 || shPos.y <= 0.002 || shPos.y >= 0.998 || shPos.z <= 0.0 || shPos.z >= 1.0) {
                     return 1.0;
                 }
-                float off = 0.00065;
                 float sm = shadow2D(shadowtex0, shPos).x;
-                sm += shadow2D(shadowtex0, vec3(shPos.x + off, shPos.y, shPos.z)).x;
-                sm += shadow2D(shadowtex0, vec3(shPos.x - off, shPos.y, shPos.z)).x;
-                sm += shadow2D(shadowtex0, vec3(shPos.x, shPos.y + off, shPos.z)).x;
-                sm += shadow2D(shadowtex0, vec3(shPos.x, shPos.y - off, shPos.z)).x;
-                sm *= 0.2;
+                if (dist < shadowDistance * 0.65) {
+                    float off = 0.00065;
+                    sm += shadow2D(shadowtex0, vec3(shPos.x + off, shPos.y, shPos.z)).x;
+                    sm += shadow2D(shadowtex0, vec3(shPos.x - off, shPos.y, shPos.z)).x;
+                    sm += shadow2D(shadowtex0, vec3(shPos.x, shPos.y + off, shPos.z)).x;
+                    sm += shadow2D(shadowtex0, vec3(shPos.x, shPos.y - off, shPos.z)).x;
+                    sm *= 0.2;
+                }
                 float smFade = clamp(shadowLength / 16.0, 0.0, 1.0);
                 return mix(1.0, sm, smFade);
             }

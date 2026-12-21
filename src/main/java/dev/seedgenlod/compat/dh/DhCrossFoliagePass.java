@@ -71,6 +71,7 @@ final class DhCrossFoliagePass {
     private int crossAtlasSampler = 0;
     private int depthUpdateFbo = 0;
     private int attachedDepthTex = 0;
+    private boolean depthUpdateFboComplete = false;
     private int savedVanillaDepthTex = 0;
     private int combinedMaskDepthTex = 0;
     private int postCrossDepthTex = 0;
@@ -79,6 +80,7 @@ final class DhCrossFoliagePass {
     private int depthFormat = 0;
     private int cachedIrisDepthTex = 0;
     private int zeroCrossStreak = 0;
+    private int zeroShadowCrossStreak = 0;
     private boolean loggedShadowOnce = false;
     private int lastLoggedCutoutProgId = 0;
     private int lastLoggedRuntimeProgId = 0;
@@ -361,6 +363,10 @@ final class DhCrossFoliagePass {
             return;
         }
 
+        // Scale cross-foliage shadow range with shaderpack shadowDistance so sub-pixel distant grass
+        // blades do not flood SHADOW_TERRAIN_CUTOUT while near-border grass shadows remain crisp.
+        float effectiveShadowDist = Math.min(maxShadowDist, Math.max(48.0f, maxShadowDist * 0.45f));
+
         zeroDrawBuffer.clear();
         GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, crossDrawSsbo);
         GL15C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, zeroDrawBuffer);
@@ -378,8 +384,8 @@ final class DhCrossFoliagePass {
                 (float) camPos.x, (float) camPos.y, (float) camPos.z);
         GL30C.glUniform1ui(expandCrossShader.getUniformLocation("u_MaxCrossQuads"), crossQuadCapacity);
         GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MinCrossDist"), 0.0f);
-        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_LoadedExcludeDist"), maxShadowDist);
-        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MaxCrossDist"), maxShadowDist);
+        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_LoadedExcludeDist"), effectiveShadowDist);
+        GL20C.glUniform1f(expandCrossShader.getUniformLocation("u_MaxCrossDist"), effectiveShadowDist);
         GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_Finalize"), 0);
         GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_ShadowPass"), 1);
         GL20C.glUniform1i(expandCrossShader.getUniformLocation("u_FoliageEntityId"), IrisCompat.getFoliageBlockEntityId());
@@ -401,6 +407,10 @@ final class DhCrossFoliagePass {
         LodShaderProgram.unbind();
         recordShadowCapacityReadback();
         arena.bindStorageBuffers();
+
+        if (zeroShadowCrossStreak >= 2) {
+            return;
+        }
 
         int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
@@ -498,6 +508,7 @@ final class DhCrossFoliagePass {
         if (depthUpdateFbo == 0) {
             depthUpdateFbo = GL30C.glGenFramebuffers();
             attachedDepthTex = 0;
+            depthUpdateFboComplete = false;
         }
         GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, depthUpdateFbo);
         if (attachedDepthTex != targetIrisDepthTex) {
@@ -505,8 +516,10 @@ final class DhCrossFoliagePass {
             GL11C.glDrawBuffer(GL11C.GL_NONE);
             GL11C.glReadBuffer(GL11C.GL_NONE);
             attachedDepthTex = targetIrisDepthTex;
+            depthUpdateFboComplete =
+                    GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) == GL30C.GL_FRAMEBUFFER_COMPLETE;
         }
-        if (GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) != GL30C.GL_FRAMEBUFFER_COMPLETE) {
+        if (!depthUpdateFboComplete) {
             return;
         }
 
@@ -599,6 +612,7 @@ final class DhCrossFoliagePass {
                 }
             }
         }
+        boolean anyShadowSignaled = false;
         if (shadowReadbackFence != 0L) {
             int status = GL32C.glClientWaitSync(shadowReadbackFence, 0, 0L);
             if (status == GL32C.GL_ALREADY_SIGNALED || status == GL32C.GL_CONDITION_SATISFIED) {
@@ -610,11 +624,15 @@ final class DhCrossFoliagePass {
                     GL15C.glGetBufferSubData(GL31C.GL_COPY_READ_BUFFER, 0L, readbackScratch);
                     GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
                     maxShadowNeeded = Integer.toUnsignedLong(readbackScratch.getInt(0));
+                    anyShadowSignaled = true;
                 }
             }
         }
         if (anyCameraSignaled) {
             zeroCrossStreak = (maxCameraNeeded == 0L) ? Math.min(8, zeroCrossStreak + 1) : 0;
+        }
+        if (anyShadowSignaled) {
+            zeroShadowCrossStreak = (maxShadowNeeded == 0L) ? Math.min(8, zeroShadowCrossStreak + 1) : 0;
         }
         long maxNeeded = Math.max(maxCameraNeeded, maxShadowNeeded);
         if (maxNeeded > crossQuadCapacity && crossQuadCapacity < MAX_CROSS_QUADS_LIMIT) {
@@ -698,11 +716,13 @@ final class DhCrossFoliagePass {
         if (postCrossDepthTex != 0) { GL11C.glDeleteTextures(postCrossDepthTex); postCrossDepthTex = 0; }
         if (depthUpdateFbo != 0) { GL30C.glDeleteFramebuffers(depthUpdateFbo); depthUpdateFbo = 0; }
         attachedDepthTex = 0;
+        depthUpdateFboComplete = false;
         depthWidth = 0;
         depthHeight = 0;
         depthFormat = 0;
         cachedIrisDepthTex = 0;
         zeroCrossStreak = 0;
+        zeroShadowCrossStreak = 0;
     }
 
     void destroy() {
