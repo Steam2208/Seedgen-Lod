@@ -684,7 +684,8 @@ public final class SeedgenManager {
                                 terrainGen.getChunkGenerator(),
                                 terrainGen.getRegistries(),
                                 evaluator,
-                                treePlacer.getFeatureSequence()
+                                treePlacer.getFeatureSequence(),
+                                terrainGen.getServerLevel()
                         ));
                     }
                 }

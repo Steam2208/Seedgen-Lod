@@ -2,6 +2,7 @@ package dev.seedgenlod.compat.streamsreflowing;
 
 import dev.seedgenlod.compat.common.CompatFlags;
 import dev.seedgenlod.compat.common.ModCompat;
+import dev.seedgenlod.compat.common.ReflectLookup;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
@@ -11,41 +12,91 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.FeatureSorter;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
+import javax.annotation.Nullable;
+import java.lang.invoke.MethodHandle;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Optional StreamsReflowing integration for LOD0 chunk generation.
+ * Optional StreamsReflowing integration for LOD0..LOD7 chunk generation.
  * Discovers PlacedFeatures in namespace "streamsreflowing" at LAKES,
- * LOCAL_MODIFICATIONS, and TOP_LAYER_MODIFICATION steps without compile-time
+ * LOCAL_MODIFICATIONS, and TOP_LAYER_MODIFICATION steps and queries
+ * StreamsReflowing's RiverEngine via {@link MethodHandle} without compile-time
  * references to StreamsReflowing classes. Self-disables when mod is absent.
  */
 public final class StreamsReflowingRunner implements ModCompat {
     public static final String MOD_ID = "streamsreflowing";
 
+    private static final String STREAMS_WORLDGEN_CLASS = "dev.streamsreflowing.worldgen.StreamsWorldgen";
+    private static final String RIVER_ENGINE_CLASS = "dev.streamsreflowing.core.RiverEngine";
+    private static final String COLUMN_PLAN_CLASS = "dev.streamsreflowing.core.compose.ColumnPlan";
+    private static final String LAKE_CLASS = "dev.streamsreflowing.core.river.Lake";
+
     private static final int LAKES_STEP = GenerationStep.Decoration.LAKES.ordinal();
     private static final int LOCAL_MOD_STEP = GenerationStep.Decoration.LOCAL_MODIFICATIONS.ordinal();
     private static final int TOP_LAYER_STEP = GenerationStep.Decoration.TOP_LAYER_MODIFICATION.ordinal();
     private static final AtomicInteger LOGGED_ERRORS = new AtomicInteger(0);
+    private static final AtomicInteger LOGGED_BRIDGE_ERRORS = new AtomicInteger(0);
+
+    private static volatile boolean bridgeLookupAttempted = false;
+    private static volatile boolean bridgeAvailable = false;
+    private static volatile MethodHandle mhEngineIfPresent;
+    private static volatile MethodHandle mhEngineFromWorldGen;
+    private static volatile MethodHandle mhActiveEngine;
+    private static volatile MethodHandle mhPlanLean;
+    private static volatile MethodHandle mhLakeAt;
+    private static volatile MethodHandle mhPlatesReadyNear;
+    private static volatile MethodHandle mhPlanInChannel;
+    private static volatile MethodHandle mhPlanInCorridor;
+    private static volatile MethodHandle mhPlanWaterSurfaceY;
+    private static volatile MethodHandle mhPlanBedY;
+    private static volatile MethodHandle mhPlanDistance;
+    private static volatile MethodHandle mhPlanWidth;
+    private static volatile MethodHandle mhPlanBankBlend;
+    private static volatile MethodHandle mhLakeLevel;
+    private static volatile MethodHandle mhLakeDigDepth;
 
     private final NoiseGraphCompiler.CompiledTerrainEvaluator terrain;
     private final DecorationFeatureSequence featureSequence;
+    @Nullable
+    private final ServerLevel serverLevel;
     private final StepMask lakesMask;
     private final StepMask localModMask;
     private final StepMask topLayerMask;
+    @Nullable
+    private volatile Object cachedRiverEngine;
+
+    /**
+     * Reusable zero-allocation probe populated by {@link #sampleRiverColumn}.
+     */
+    public static final class RiverColumnProbe {
+        public int carvedSurfaceY;
+        public int waterTopY;
+        public boolean inCorridor;
+        public boolean inChannel;
+
+        public void reset(int baseSurfaceY) {
+            this.carvedSurfaceY = baseSurfaceY;
+            this.waterTopY = Integer.MIN_VALUE;
+            this.inCorridor = false;
+            this.inChannel = false;
+        }
+    }
 
     public StreamsReflowingRunner(
             ChunkGenerator generator,
             RegistryAccess registries,
             NoiseGraphCompiler.CompiledTerrainEvaluator terrain
     ) {
-        this(generator, registries, terrain, new DecorationFeatureSequence(generator, registries, null));
+        this(generator, registries, terrain, new DecorationFeatureSequence(generator, registries, null), null);
     }
 
     public StreamsReflowingRunner(
@@ -54,8 +105,19 @@ public final class StreamsReflowingRunner implements ModCompat {
             NoiseGraphCompiler.CompiledTerrainEvaluator terrain,
             DecorationFeatureSequence featureSequence
     ) {
+        this(generator, registries, terrain, featureSequence, null);
+    }
+
+    public StreamsReflowingRunner(
+            ChunkGenerator generator,
+            RegistryAccess registries,
+            NoiseGraphCompiler.CompiledTerrainEvaluator terrain,
+            DecorationFeatureSequence featureSequence,
+            @Nullable ServerLevel serverLevel
+    ) {
         this.terrain = terrain;
         this.featureSequence = featureSequence;
+        this.serverLevel = serverLevel;
 
         Registry<PlacedFeature> placedReg = registries.registryOrThrow(Registries.PLACED_FEATURE);
         List<FeatureSorter.StepFeatureData> steps = generator.featuresPerStep.get();
@@ -64,9 +126,10 @@ public final class StreamsReflowingRunner implements ModCompat {
         this.localModMask = buildMask(LOCAL_MOD_STEP, steps, placedReg);
         this.topLayerMask = buildMask(TOP_LAYER_STEP, steps, placedReg);
 
+        boolean engineBridgeReady = CompatFlags.HAS_STREAMS_REFLOWING && ensureBridgeInit();
         SeedgenLodMod.LOGGER.info(
-                "StreamsReflowingRunner indexed features (lakes={}, local_mod={}, top_layer={})",
-                lakesMask.activeCount, localModMask.activeCount, topLayerMask.activeCount
+                "StreamsReflowingRunner indexed features (lakes={}, local_mod={}, top_layer={}, riverEngineBridge={})",
+                lakesMask.activeCount, localModMask.activeCount, topLayerMask.activeCount, engineBridgeReady
         );
     }
 
@@ -80,8 +143,185 @@ public final class StreamsReflowingRunner implements ModCompat {
         return CompatFlags.HAS_STREAMS_REFLOWING && hasAnyFeatures();
     }
 
+    @Override
+    public void reset() {
+        cachedRiverEngine = null;
+    }
+
     public boolean hasAnyFeatures() {
         return lakesMask.activeCount > 0 || localModMask.activeCount > 0 || topLayerMask.activeCount > 0;
+    }
+
+    public boolean hasRiverEngineBridge() {
+        return CompatFlags.HAS_STREAMS_REFLOWING && hasAnyFeatures() && ensureBridgeInit();
+    }
+
+    /**
+     * Queries StreamsReflowing's live {@code RiverEngine} for river channel/bank carving and
+     * upland lakes at {@code (wx, wz)}. When {@code allowBuild} is false, returns false without
+     * blocking if the owning river plate has not been built yet.
+     */
+    public boolean sampleRiverColumn(
+            int wx,
+            int wz,
+            int baseSurfaceY,
+            int seaLevel,
+            int scaleXZ,
+            boolean allowBuild,
+            RiverColumnProbe out
+    ) {
+        out.reset(baseSurfaceY);
+        if (!hasRiverEngineBridge()) {
+            return false;
+        }
+        try {
+            Object engine = resolveRiverEngine(allowBuild);
+            if (engine == null) {
+                return false;
+            }
+            if (!allowBuild && mhPlatesReadyNear != null) {
+                double checkRadius = Math.max(64.0, scaleXZ * 2.0);
+                boolean ready = (Boolean) mhPlatesReadyNear.invoke(engine, wx + 0.5, wz + 0.5, checkRadius);
+                if (!ready) {
+                    return false;
+                }
+            }
+
+            Object plan = mhPlanLean.invoke(engine, wx, wz);
+            if (plan != null && (Boolean) mhPlanInCorridor.invoke(plan)) {
+                boolean rawChannel = (Boolean) mhPlanInChannel.invoke(plan);
+                int waterY = (Integer) mhPlanWaterSurfaceY.invoke(plan);
+                int bedY = (Integer) mhPlanBedY.invoke(plan);
+                double dist = (Double) mhPlanDistance.invoke(plan);
+                double width = (Double) mhPlanWidth.invoke(plan);
+                double bankBlend = (Double) mhPlanBankBlend.invoke(plan);
+
+                boolean hitChannel = rawChannel || (scaleXZ > 1 && dist <= width + scaleXZ * 0.35);
+                out.inCorridor = true;
+                if (hitChannel) {
+                    out.inChannel = true;
+                    out.carvedSurfaceY = Math.min(baseSurfaceY, bedY);
+                    if (waterY >= seaLevel - 1) {
+                        out.waterTopY = waterY;
+                    }
+                } else if (baseSurfaceY > waterY) {
+                    double clampedBlend = Math.max(0.0, Math.min(1.0, bankBlend));
+                    int gradedY = waterY + (int) Math.round((baseSurfaceY - waterY) * clampedBlend);
+                    out.carvedSurfaceY = Math.min(baseSurfaceY, Math.max(bedY, gradedY));
+                }
+            }
+
+            if (mhLakeAt != null) {
+                Object lake = mhLakeAt.invoke(engine, wx, wz);
+                if (lake != null) {
+                    int lakeLevel = (Integer) mhLakeLevel.invoke(lake);
+                    int digDepth = (Integer) mhLakeDigDepth.invoke(lake);
+                    if (digDepth > 0) {
+                        int lakeBedY = lakeLevel - digDepth;
+                        out.inCorridor = true;
+                        out.inChannel = true;
+                        out.carvedSurfaceY = Math.min(out.carvedSurfaceY, lakeBedY);
+                        out.waterTopY = Math.max(out.waterTopY, lakeLevel);
+                    } else if (out.carvedSurfaceY < lakeLevel) {
+                        out.inCorridor = true;
+                        out.inChannel = true;
+                        out.waterTopY = Math.max(out.waterTopY, lakeLevel);
+                    }
+                }
+            }
+            return out.inCorridor;
+        } catch (Throwable t) {
+            ReflectLookup.warnThrottled(LOGGED_BRIDGE_ERRORS, 3,
+                    "StreamsReflowing RiverEngine query failed at ({}, {}): {}", wx, wz, t.toString());
+            return false;
+        }
+    }
+
+    @Nullable
+    private Object resolveRiverEngine(boolean allowBuild) throws Throwable {
+        Object engine = cachedRiverEngine;
+        if (engine != null) {
+            return engine;
+        }
+        if (serverLevel != null && mhEngineIfPresent != null) {
+            engine = mhEngineIfPresent.invoke(serverLevel);
+        }
+        if (engine == null && mhActiveEngine != null) {
+            engine = mhActiveEngine.invoke();
+        }
+        if (engine == null && allowBuild && serverLevel != null && mhEngineFromWorldGen != null) {
+            engine = mhEngineFromWorldGen.invoke((WorldGenLevel) serverLevel);
+        }
+        if (engine != null) {
+            cachedRiverEngine = engine;
+        }
+        return engine;
+    }
+
+    private static boolean ensureBridgeInit() {
+        if (bridgeLookupAttempted) {
+            return bridgeAvailable;
+        }
+        bridgeLookupAttempted = true;
+        Class<?> worldgenCls = ReflectLookup.findClass(STREAMS_WORLDGEN_CLASS);
+        Class<?> engineCls = ReflectLookup.findClass(RIVER_ENGINE_CLASS);
+        Class<?> planCls = ReflectLookup.findClass(COLUMN_PLAN_CLASS);
+        Class<?> lakeCls = ReflectLookup.findClass(LAKE_CLASS);
+        if (worldgenCls == null || engineCls == null || planCls == null) {
+            bridgeAvailable = false;
+            return false;
+        }
+        MethodHandle hIfPresent = ReflectLookup.findStatic(worldgenCls, "engineIfPresent", ServerLevel.class);
+        MethodHandle hEngineWg = ReflectLookup.findStatic(worldgenCls, "engine", WorldGenLevel.class);
+        MethodHandle hActive = ReflectLookup.findStatic(worldgenCls, "active");
+        MethodHandle hPlanLean = ReflectLookup.findVirtual(engineCls, "planLean", int.class, int.class);
+        MethodHandle hPlatesReady = ReflectLookup.findVirtual(engineCls, "platesReadyNear", double.class, double.class, double.class);
+        MethodHandle hInChannel = ReflectLookup.findVirtual(planCls, "inChannel");
+        MethodHandle hInCorridor = ReflectLookup.findVirtual(planCls, "inCorridor");
+        MethodHandle hWaterY = ReflectLookup.findVirtual(planCls, "waterSurfaceY");
+        MethodHandle hBedY = ReflectLookup.findVirtual(planCls, "bedY");
+        MethodHandle hDist = ReflectLookup.findVirtual(planCls, "distance");
+        MethodHandle hWidth = ReflectLookup.findVirtual(planCls, "width");
+        MethodHandle hBankBlend = ReflectLookup.findVirtual(planCls, "bankBlend");
+
+        if ((hIfPresent == null && hActive == null && hEngineWg == null)
+                || hPlanLean == null || hInChannel == null || hInCorridor == null
+                || hWaterY == null || hBedY == null || hDist == null || hWidth == null || hBankBlend == null) {
+            bridgeAvailable = false;
+            return false;
+        }
+
+        MethodHandle hLakeAt = null;
+        MethodHandle hLakeLevel = null;
+        MethodHandle hLakeDigDepth = null;
+        if (lakeCls != null) {
+            MethodHandle candidateLakeAt = ReflectLookup.findVirtual(engineCls, "lakeAt", int.class, int.class);
+            MethodHandle candidateLevel = ReflectLookup.findVirtual(lakeCls, "level");
+            MethodHandle candidateDig = ReflectLookup.findVirtual(lakeCls, "digDepth");
+            if (candidateLakeAt != null && candidateLevel != null && candidateDig != null) {
+                hLakeAt = candidateLakeAt;
+                hLakeLevel = candidateLevel;
+                hLakeDigDepth = candidateDig;
+            }
+        }
+
+        mhEngineIfPresent = hIfPresent;
+        mhEngineFromWorldGen = hEngineWg;
+        mhActiveEngine = hActive;
+        mhPlanLean = hPlanLean;
+        mhPlatesReadyNear = hPlatesReady;
+        mhPlanInChannel = hInChannel;
+        mhPlanInCorridor = hInCorridor;
+        mhPlanWaterSurfaceY = hWaterY;
+        mhPlanBedY = hBedY;
+        mhPlanDistance = hDist;
+        mhPlanWidth = hWidth;
+        mhPlanBankBlend = hBankBlend;
+        mhLakeAt = hLakeAt;
+        mhLakeLevel = hLakeLevel;
+        mhLakeDigDepth = hLakeDigDepth;
+        bridgeAvailable = true;
+        return true;
     }
 
     /**
