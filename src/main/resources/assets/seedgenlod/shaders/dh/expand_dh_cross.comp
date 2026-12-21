@@ -236,10 +236,30 @@ void main() {
         float qy = float((word0 >> 4u) & 0xFu);
         float qz = float((word0 >> 8u) & 0xFu);
         vec3 worldPos = secOrigin + vec3(qx + 0.5, qy + 0.5, qz + 0.5);
+        vec2 p0 = vec2(0.1464);
+        vec2 p1 = vec2(0.8536);
+        vec3 tanVec = vec3(1.0, 0.0, 0.0);
+        vec3 normVec = vec3(0.0, 0.0, 1.0);
         if (isActive) {
             float dist3D = length(worldPos - u_CameraPos);
             if (dist3D > u_MaxCrossDist || (u_ShadowPass == 0 && length(worldPos.xz - u_CameraPos.xz) < u_MinCrossDist)) {
                 isActive = false;
+            } else {
+                if (face == 6u) {
+                    p0 = (back == 0u) ? vec2(0.1464, 0.1464) : vec2(0.8536, 0.8536);
+                    p1 = (back == 0u) ? vec2(0.8536, 0.8536) : vec2(0.1464, 0.1464);
+                } else {
+                    p0 = (back == 0u) ? vec2(0.1464, 0.8536) : vec2(0.8536, 0.1464);
+                    p1 = (back == 0u) ? vec2(0.8536, 0.1464) : vec2(0.1464, 0.8536);
+                }
+                tanVec = normalize(vec3(p1.x - p0.x, 0.0, p1.y - p0.y));
+                // True CCW front-face normal for vertical cross quads (matches vanilla block/cross.json).
+                // Using a fake upward (0,1,0) normal causes GGX specular division-by-dotLH^2 blowout when looking toward the sun.
+                normVec = normalize(cross(tanVec, vec3(0.0, 1.0, 0.0)));
+                // Cull back-facing cross-quad sides before compaction & VBO writes (~50% reduction in camera pass).
+                if (u_ShadowPass == 0 && dot(normVec, worldPos - u_CameraPos) > 0.75) {
+                    isActive = false;
+                }
             }
         }
 
@@ -297,20 +317,7 @@ void main() {
             mcEntity = (uint(u_FoliageEntityId) & 0xFFFFu) | 0xFFFF0000u;
         }
 
-        vec2 p0;
-        vec2 p1;
-        if (face == 6u) {
-            p0 = (back == 0u) ? vec2(0.1464, 0.1464) : vec2(0.8536, 0.8536);
-            p1 = (back == 0u) ? vec2(0.8536, 0.8536) : vec2(0.1464, 0.1464);
-        } else {
-            p0 = (back == 0u) ? vec2(0.1464, 0.8536) : vec2(0.8536, 0.1464);
-            p1 = (back == 0u) ? vec2(0.8536, 0.1464) : vec2(0.1464, 0.8536);
-        }
         vec2 midTex = atlasMin + 0.5 * atlasSize;
-        vec3 tanVec = normalize(vec3(p1.x - p0.x, 0.0, p1.y - p0.y));
-        // True CCW front-face normal for vertical cross quads (matches vanilla block/cross.json).
-        // Using a fake upward (0,1,0) normal causes GGX specular division-by-dotLH^2 blowout when looking toward the sun.
-        vec3 normVec = normalize(cross(tanVec, vec3(0.0, 1.0, 0.0)));
         uint packedN = packSigned4(vec4(normVec, 0.0));
         uint packedT = packSigned4(vec4(tanVec, 1.0));
         for (int vtx = 0; vtx < 4; vtx++) {
