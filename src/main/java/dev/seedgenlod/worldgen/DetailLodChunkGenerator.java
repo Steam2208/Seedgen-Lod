@@ -105,6 +105,19 @@ final class DetailLodChunkGenerator {
         return SCRATCH.get().borrowSectionInts();
     }
 
+    static void returnSectionInts(@Nullable Int2ObjectOpenHashMap<int[]> sections) {
+        if (sections == null || sections.isEmpty()) {
+            return;
+        }
+        DetailChunkScratch scratch = SCRATCH.get();
+        for (int[] arr : sections.values()) {
+            if (arr != null && scratch.int4096Pool.size() < MAX_POOLED_SECTION_ARRAYS) {
+                scratch.int4096Pool.addLast(arr);
+            }
+        }
+        sections.clear();
+    }
+
     static long[] borrowMaskLongs() {
         return SCRATCH.get().borrowMaskLongs();
     }
@@ -198,6 +211,10 @@ final class DetailLodChunkGenerator {
                     }
                 }
             }
+        }
+
+        if (clonedSurfaceYs && surfaceSession != null) {
+            surfaceSession = terrain.createSurfaceRuleSession(cx, cz, surfaceYs);
         }
 
         int[] biomeIds = scratch.biomeIds;
@@ -660,7 +677,7 @@ final class DetailLodChunkGenerator {
                 }
             }
         }
-        if (!resultSections.isEmpty()) {
+        if (!resultSections.isEmpty() && !colorSections.isEmpty()) {
             Int2ObjectOpenHashMap<byte[]> skySections =
                     LodSkyLightSolver.solveColumnSkyLight(colorSections, minVisibleSecY, maxVisibleSecY);
             for (int i = 0; i < resultSections.size(); i++) {

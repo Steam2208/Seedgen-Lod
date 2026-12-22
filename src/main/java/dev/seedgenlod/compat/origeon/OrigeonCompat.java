@@ -312,58 +312,66 @@ public final class OrigeonCompat implements ModCompat {
         if (lookupAttempted) {
             return lookupReady;
         }
-        lookupAttempted = true;
-        Class<?> holderCls = ReflectLookup.findClass(MODEL_HOLDER_CLASS);
-        Class<?> modelCls = ReflectLookup.findClass(WORLD_MODEL_CLASS);
-        Class<?> sampleCls = ReflectLookup.findClass(SAMPLE_CLASS);
-        Class<?> aquiferCls = ReflectLookup.findClass(AQUIFER_CLASS);
-        Class<?> terracesCls = ReflectLookup.findClass(TERRACES_CLASS);
-        if (holderCls == null || modelCls == null || sampleCls == null) {
-            lookupReady = false;
-            return false;
+        synchronized (OrigeonCompat.class) {
+            if (lookupAttempted) {
+                return lookupReady;
+            }
+            try {
+                Class<?> holderCls = ReflectLookup.findClass(MODEL_HOLDER_CLASS);
+                Class<?> modelCls = ReflectLookup.findClass(WORLD_MODEL_CLASS);
+                Class<?> sampleCls = ReflectLookup.findClass(SAMPLE_CLASS);
+                Class<?> aquiferCls = ReflectLookup.findClass(AQUIFER_CLASS);
+                Class<?> terracesCls = ReflectLookup.findClass(TERRACES_CLASS);
+                if (holderCls == null || modelCls == null || sampleCls == null) {
+                    lookupReady = false;
+                    return false;
+                }
+                MethodHandle hGetModel = ReflectLookup.findVirtual(holderCls, "origeon$model");
+                MethodHandle hIsNether = ReflectLookup.findVirtual(holderCls, "origeon$nether");
+                MethodHandle hSampleCached = ReflectLookup.findVirtual(modelCls, "sampleCached", int.class, int.class);
+                MethodHandle hModelBiome = ReflectLookup.findVirtual(modelCls, "biome", sampleCls);
+                MethodHandle hWater = ReflectLookup.findFieldGetter(sampleCls, "water");
+                MethodHandle hLava = ReflectLookup.findFieldGetter(sampleCls, "lava");
+                MethodHandle hTerrace = ReflectLookup.findFieldGetter(sampleCls, "terrace");
+                MethodHandle hSpans = ReflectLookup.findFieldGetter(sampleCls, "spans");
+                MethodHandle hSpanLo = ReflectLookup.findFieldGetter(sampleCls, "spanLo");
+                MethodHandle hSpanHi = ReflectLookup.findFieldGetter(sampleCls, "spanHi");
+                MethodHandle hSpanKind = ReflectLookup.findFieldGetter(sampleCls, "spanKind");
+
+                if (hGetModel == null || hSampleCached == null || hModelBiome == null
+                        || hWater == null || hLava == null || hTerrace == null
+                        || hSpans == null || hSpanLo == null || hSpanHi == null || hSpanKind == null) {
+                    lookupReady = false;
+                    return false;
+                }
+
+                MethodHandle hSpanState = aquiferCls != null
+                        ? ReflectLookup.findStatic(aquiferCls, "spanState", byte.class, int.class, int.class)
+                        : null;
+                MethodHandle hTerraceGround = terracesCls != null
+                        ? ReflectLookup.findStatic(terracesCls, "lodGround", sampleCls)
+                        : null;
+
+                modelHolderCls = holderCls;
+                mhGetModel = hGetModel;
+                mhIsNether = hIsNether;
+                mhSampleCached = hSampleCached;
+                mhModelBiome = hModelBiome;
+                mhSpanState = hSpanState;
+                mhTerraceGround = hTerraceGround;
+                mhSampleWater = hWater;
+                mhSampleLava = hLava;
+                mhSampleTerrace = hTerrace;
+                mhSampleSpans = hSpans;
+                mhSampleSpanLo = hSpanLo;
+                mhSampleSpanHi = hSpanHi;
+                mhSampleSpanKind = hSpanKind;
+                lookupReady = true;
+                return true;
+            } finally {
+                lookupAttempted = true;
+            }
         }
-        MethodHandle hGetModel = ReflectLookup.findVirtual(holderCls, "origeon$model");
-        MethodHandle hIsNether = ReflectLookup.findVirtual(holderCls, "origeon$nether");
-        MethodHandle hSampleCached = ReflectLookup.findVirtual(modelCls, "sampleCached", int.class, int.class);
-        MethodHandle hModelBiome = ReflectLookup.findVirtual(modelCls, "biome", sampleCls);
-        MethodHandle hWater = ReflectLookup.findFieldGetter(sampleCls, "water");
-        MethodHandle hLava = ReflectLookup.findFieldGetter(sampleCls, "lava");
-        MethodHandle hTerrace = ReflectLookup.findFieldGetter(sampleCls, "terrace");
-        MethodHandle hSpans = ReflectLookup.findFieldGetter(sampleCls, "spans");
-        MethodHandle hSpanLo = ReflectLookup.findFieldGetter(sampleCls, "spanLo");
-        MethodHandle hSpanHi = ReflectLookup.findFieldGetter(sampleCls, "spanHi");
-        MethodHandle hSpanKind = ReflectLookup.findFieldGetter(sampleCls, "spanKind");
-
-        if (hGetModel == null || hSampleCached == null || hModelBiome == null
-                || hWater == null || hLava == null || hTerrace == null
-                || hSpans == null || hSpanLo == null || hSpanHi == null || hSpanKind == null) {
-            lookupReady = false;
-            return false;
-        }
-
-        MethodHandle hSpanState = aquiferCls != null
-                ? ReflectLookup.findStatic(aquiferCls, "spanState", byte.class, int.class, int.class)
-                : null;
-        MethodHandle hTerraceGround = terracesCls != null
-                ? ReflectLookup.findStatic(terracesCls, "lodGround", sampleCls)
-                : null;
-
-        modelHolderCls = holderCls;
-        mhGetModel = hGetModel;
-        mhIsNether = hIsNether;
-        mhSampleCached = hSampleCached;
-        mhModelBiome = hModelBiome;
-        mhSpanState = hSpanState;
-        mhTerraceGround = hTerraceGround;
-        mhSampleWater = hWater;
-        mhSampleLava = hLava;
-        mhSampleTerrace = hTerrace;
-        mhSampleSpans = hSpans;
-        mhSampleSpanLo = hSpanLo;
-        mhSampleSpanHi = hSpanHi;
-        mhSampleSpanKind = hSpanKind;
-        lookupReady = true;
-        return true;
     }
 }
 

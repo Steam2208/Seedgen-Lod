@@ -48,6 +48,7 @@ public final class SpiralChunkQueue {
     private final LongOpenHashSet knownTasks = new LongOpenHashSet();
     private final LongOpenHashSet demandQueuedSet = new LongOpenHashSet();
     private final LongOpenHashSet diskPreloadQueuedSet = new LongOpenHashSet();
+    private final LongOpenHashSet queuedPendingSet = new LongOpenHashSet();
     private final Deque<Long> demandPending = new ArrayDeque<>();
     private final Deque<Long> diskPreloadPending = new ArrayDeque<>();
     private final Deque<Long> pending = new ArrayDeque<>();
@@ -80,7 +81,7 @@ public final class SpiralChunkQueue {
     private final boolean[] ringDone = new boolean[RINGS];
     private int fillMixCounter = 0;
     private int fineCursor = 0;
-    private int coarseCursor = 3;
+    private int coarseCursor = 4;
     private boolean initialized = false;
 
     public synchronized void reset(int centerChunkX, int centerChunkZ, int radiusChunks) {
@@ -91,6 +92,7 @@ public final class SpiralChunkQueue {
         this.demandQueuedSet.clear();
         this.diskPreloadPending.clear();
         this.diskPreloadQueuedSet.clear();
+        this.queuedPendingSet.clear();
         this.pending.clear();
         this.backPending.clear();
         this.coarsePending.clear();
@@ -98,7 +100,7 @@ public final class SpiralChunkQueue {
         this.fillMixCounter = 0;
         this.fineCursor = 0;
         this.pollMixCounter = 0;
-        this.coarseCursor = 3;
+        this.coarseCursor = 4;
         for (int r = 0; r < RINGS; r++) {
             initRing(r, centerChunkX, centerChunkZ);
         }
@@ -284,6 +286,7 @@ public final class SpiralChunkQueue {
     }
 
     private void enqueueFrontOrBack(long taskKey, boolean toFrontHead) {
+        queuedPendingSet.add(taskKey);
         if (hasLookDir && viewConeEnabled && !isTaskInFrontOrSafetyRing(
                 taskKey, centerChunkX, centerChunkZ, lookDirX, lookDirZ, VIEW_CONE_SAFETY_CHUNKS, VIEW_CONE_MIN_COS)) {
             if (toFrontHead) {
@@ -311,6 +314,8 @@ public final class SpiralChunkQueue {
                 it.remove();
                 if (removePreloadSet) {
                     diskPreloadQueuedSet.remove(taskKey);
+                } else {
+                    queuedPendingSet.remove(taskKey);
                 }
                 knownTasks.remove(taskKey);
             }
@@ -318,9 +323,9 @@ public final class SpiralChunkQueue {
     }
 
     private void pruneOutOfRangeFinePending(int clampedRadius) {
-        pruneOutOfRangeInQueue(pending, clampedRadius, null);
-        pruneOutOfRangeInQueue(backPending, clampedRadius, null);
-        pruneOutOfRangeInQueue(coarsePending, clampedRadius, null);
+        pruneOutOfRangeInQueue(pending, clampedRadius, queuedPendingSet);
+        pruneOutOfRangeInQueue(backPending, clampedRadius, queuedPendingSet);
+        pruneOutOfRangeInQueue(coarsePending, clampedRadius, queuedPendingSet);
         pruneOutOfRangeInQueue(diskPreloadPending, clampedRadius, diskPreloadQueuedSet);
         pruneOutOfRangeInQueue(demandPending, clampedRadius, demandQueuedSet);
     }
@@ -377,6 +382,7 @@ public final class SpiralChunkQueue {
                             if (targetQueue == pending) {
                                 enqueueFrontOrBack(taskKey, true);
                             } else {
+                                queuedPendingSet.add(taskKey);
                                 targetQueue.addFirst(taskKey);
                             }
                         }
@@ -402,12 +408,15 @@ public final class SpiralChunkQueue {
         if (!initialized) {
             return false;
         }
-        int level = LodWorldPyramid.unpackLevel(taskKey);
-        Deque<Long> targetQueue = (level >= 4) ? coarsePending : pending;
-        if (targetQueue.contains(taskKey)) {
+        if (demandQueuedSet.contains(taskKey)
+                || diskPreloadQueuedSet.contains(taskKey)
+                || queuedPendingSet.contains(taskKey)) {
             return false;
         }
+        int level = LodWorldPyramid.unpackLevel(taskKey);
+        Deque<Long> targetQueue = (level >= 4) ? coarsePending : pending;
         knownTasks.add(taskKey);
+        queuedPendingSet.add(taskKey);
         targetQueue.addFirst(taskKey);
         return true;
     }
@@ -489,18 +498,26 @@ public final class SpiralChunkQueue {
         while (count < bgBudget && (!diskPreloadPending.isEmpty() || !pending.isEmpty() || !coarsePending.isEmpty() || !backPending.isEmpty())) {
             boolean preferCoarse = ((pollMixCounter++ & 3) == 3) && !coarsePending.isEmpty();
             if (preferCoarse) {
-                outKeys[count++] = coarsePending.pollFirst();
+                long ck = coarsePending.pollFirst();
+                queuedPendingSet.remove(ck);
+                outKeys[count++] = ck;
             } else if (!diskPreloadPending.isEmpty()) {
                 long pk = diskPreloadPending.pollFirst();
                 diskPreloadQueuedSet.remove(pk);
                 outKeys[count++] = pk;
             } else if (!pending.isEmpty()) {
-                outKeys[count++] = pending.pollFirst();
+                long fk = pending.pollFirst();
+                queuedPendingSet.remove(fk);
+                outKeys[count++] = fk;
             } else if (!coarsePending.isEmpty()) {
-                outKeys[count++] = coarsePending.pollFirst();
+                long ck = coarsePending.pollFirst();
+                queuedPendingSet.remove(ck);
+                outKeys[count++] = ck;
             } else {
                 // Only build chunks behind camera after all forward view-cone & safety-ring tasks finish
-                outKeys[count++] = backPending.pollFirst();
+                long bk = backPending.pollFirst();
+                queuedPendingSet.remove(bk);
+                outKeys[count++] = bk;
             }
         }
         return count;
@@ -638,6 +655,7 @@ public final class SpiralChunkQueue {
                 if (chunkDist >= minC && chunkDist <= maxC) {
                     long taskKey = LodWorldPyramid.packKey(ringToStep, sx, 0, sz);
                     if (knownTasks.add(taskKey)) {
+                        queuedPendingSet.add(taskKey);
                         coarsePending.addLast(taskKey);
                     }
                 }
@@ -660,11 +678,15 @@ public final class SpiralChunkQueue {
     }
 
     private int pickNextCoarseRing() {
-        for (int offset = 0; offset < RINGS - 4; offset++) {
-            int r = 4 + ((coarseCursor - 4 + offset) % (RINGS - 4));
-            if (r < 4) r = 4;
+        int coarseCount = RINGS - 4;
+        if (coarseCount <= 0) {
+            return -1;
+        }
+        int start = Math.floorMod(coarseCursor - 4, coarseCount);
+        for (int offset = 0; offset < coarseCount; offset++) {
+            int r = 4 + ((start + offset) % coarseCount);
             if (!ringDone[r]) {
-                coarseCursor = 4 + ((r - 4 + 1) % (RINGS - 4));
+                coarseCursor = 4 + ((r - 4 + 1) % coarseCount);
                 return r;
             }
         }

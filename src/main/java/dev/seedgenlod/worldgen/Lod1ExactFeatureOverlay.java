@@ -1,6 +1,7 @@
 package dev.seedgenlod.worldgen;
 
 import dev.seedgenlod.bake.NoiseGraphCompiler;
+import dev.seedgenlod.compat.origeon.OrigeonCompat;
 import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodVoxelDownsampler;
@@ -69,7 +70,13 @@ final class Lod1ExactFeatureOverlay {
         int[][] quadBoxMinFloorY = new int[4][64];
         @SuppressWarnings("unchecked")
         Map<Long, List<RegionWorldGenLevel.OverhangBlock>>[] quadOverhangs = new Map[4];
+        OrigeonCompat origeon = engine.getOrigeonCompat();
+        boolean useOrigeon = origeon != null && origeon.isAvailable();
+        int origeonLavaId = useOrigeon ? origeon.getLavaId() : BlockPalette.AIR_ID;
+        OrigeonCompat.ColumnProbe origeonProbe = useOrigeon ? new OrigeonCompat.ColumnProbe() : null;
+        int maxBuildY = terrain.getMaxY();
 
+        try {
         for (int subZ = 0; subZ < 2; subZ++) {
             for (int subX = 0; subX < 2; subX++) {
                 int qIdx = (subZ << 1) | subX;
@@ -91,6 +98,12 @@ final class Lod1ExactFeatureOverlay {
 
                 int[] chunkBiomeIds = new int[256];
                 int[] chunkWaterTops = new int[256];
+                boolean[] chunkOrigeonLava = useOrigeon ? new boolean[256] : null;
+                int[] chunkOrigeonTerraceTop = useOrigeon ? new int[256] : null;
+                int[] chunkOrigeonSpanCount = useOrigeon ? new int[256] : null;
+                int[][] chunkOrigeonSpanLo = useOrigeon ? new int[256][] : null;
+                int[][] chunkOrigeonSpanHi = useOrigeon ? new int[256][] : null;
+                byte[][] chunkOrigeonSpanKind = useOrigeon ? new byte[256][] : null;
                 for (int lz = 0; lz < 16; lz++) {
                     int wz = baseWz + lz;
                     for (int lx = 0; lx < 16; lx++) {
@@ -98,7 +111,28 @@ final class Lod1ExactFeatureOverlay {
                         int sy = chunkSurfaceYs[colIdx];
                         int wx = baseWx + lx;
                         chunkBiomeIds[colIdx] = terrain.sampleBiomeId(wx, sy, wz);
-                        chunkWaterTops[colIdx] = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+                        int wTop = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
+                        if (useOrigeon && origeon.sampleColumn(wx, wz, sy, false, origeonProbe)) {
+                            if (origeonProbe.fluidTopY > wTop) {
+                                wTop = origeonProbe.fluidTopY;
+                                chunkOrigeonLava[colIdx] = origeonProbe.isLava;
+                            } else if (origeonProbe.isLava && origeonProbe.fluidTopY > sy && origeonProbe.fluidTopY == wTop) {
+                                chunkOrigeonLava[colIdx] = true;
+                            }
+                            if (origeonProbe.isTerraceOverride && origeonProbe.overrideTopBlockId > 0) {
+                                chunkOrigeonTerraceTop[colIdx] = origeonProbe.overrideTopBlockId;
+                            }
+                            if (origeonProbe.spanCount > 0
+                                    && origeonProbe.spanLo != null
+                                    && origeonProbe.spanHi != null
+                                    && origeonProbe.spanKind != null) {
+                                chunkOrigeonSpanCount[colIdx] = origeonProbe.spanCount;
+                                chunkOrigeonSpanLo[colIdx] = origeonProbe.spanLo;
+                                chunkOrigeonSpanHi[colIdx] = origeonProbe.spanHi;
+                                chunkOrigeonSpanKind[colIdx] = origeonProbe.spanKind;
+                            }
+                        }
+                        chunkWaterTops[colIdx] = wTop;
                     }
                 }
 
@@ -167,6 +201,8 @@ final class Lod1ExactFeatureOverlay {
 
                 Int2ObjectOpenHashMap<int[]> blockSections = new Int2ObjectOpenHashMap<>(8);
                 Int2ObjectOpenHashMap<int[]> biomeSections = new Int2ObjectOpenHashMap<>(8);
+                quadBlocks[qIdx] = blockSections;
+                quadBiomes[qIdx] = biomeSections;
                 for (int lz = 0; lz < 16; lz++) {
                     int lodLz = subZ * 8 + (lz >> 1);
                     for (int lx = 0; lx < 16; lx++) {
@@ -175,7 +211,9 @@ final class Lod1ExactFeatureOverlay {
                         int sy = chunkSurfaceYs[colIdx];
                         int bId = chunkBiomeIds[colIdx];
                         int floorY = colFillFloorY[colIdx];
-                        int topId = coarseTopBlockIds[lodIdx];
+                        int topId = (useOrigeon && chunkOrigeonTerraceTop[colIdx] > 0)
+                                ? chunkOrigeonTerraceTop[colIdx]
+                                : coarseTopBlockIds[lodIdx];
                         int subId = coarseSubBlockIds[lodIdx];
                         int cliffId = coarseCliffBlockIds[lodIdx];
                         for (int y = floorY; y <= sy; y++) {
@@ -185,8 +223,27 @@ final class Lod1ExactFeatureOverlay {
                             }
                         }
                         int waterTopY = chunkWaterTops[colIdx];
+                        int fluidId = (useOrigeon && chunkOrigeonLava[colIdx]) ? origeonLavaId : engine.waterId;
                         for (int y = sy + 1; y <= waterTopY; y++) {
-                            CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, engine.waterId, bId);
+                            CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, fluidId, bId);
+                        }
+                        if (useOrigeon && chunkOrigeonSpanCount[colIdx] > 0) {
+                            int sCount = chunkOrigeonSpanCount[colIdx];
+                            int[] sLo = chunkOrigeonSpanLo[colIdx];
+                            int[] sHi = chunkOrigeonSpanHi[colIdx];
+                            byte[] sKind = chunkOrigeonSpanKind[colIdx];
+                            for (int s = 0; s < sCount; s++) {
+                                int lo = Math.max(minBuildY, sLo[s]);
+                                int hiExcl = sHi[s];
+                                int hi = Math.min(maxBuildY, hiExcl - 1);
+                                byte kind = sKind[s];
+                                for (int y = lo; y <= hi; y++) {
+                                    int spanBlockId = origeon.resolveSpanBlockId(kind, y, hiExcl);
+                                    if (spanBlockId != BlockPalette.AIR_ID) {
+                                        CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, spanBlockId, bId);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -214,10 +271,8 @@ final class Lod1ExactFeatureOverlay {
                             ctx.getGenLevel(), cx, cz, chunkSurfaceYs, ctx.getRandom(), ctx.getDecorationSeed());
                 }
 
-                applySnowTopPlates(engine, palette, terrain, baseWx, baseWz, seaLevel, chunkSurfaceYs, chunkBiomeIds, blockSections, biomeSections);
+                applySnowTopPlates(engine, palette, terrain, baseWx, baseWz, seaLevel, origeonLavaId, chunkSurfaceYs, chunkBiomeIds, blockSections, biomeSections);
 
-                quadBlocks[qIdx] = blockSections;
-                quadBiomes[qIdx] = biomeSections;
                 quadOverhangs[qIdx] = ctx.getGenLevel().exportNeighborOverhangs();
             }
         }
@@ -279,6 +334,12 @@ final class Lod1ExactFeatureOverlay {
             }
         }
         return overlay;
+        } finally {
+            for (int qIdx = 0; qIdx < 4; qIdx++) {
+                DetailLodChunkGenerator.returnSectionInts(quadBlocks[qIdx]);
+                DetailLodChunkGenerator.returnSectionInts(quadBiomes[qIdx]);
+            }
+        }
     }
 
     private static void applySnowTopPlates(
@@ -288,6 +349,7 @@ final class Lod1ExactFeatureOverlay {
             int baseWx,
             int baseWz,
             int seaLevel,
+            int origeonLavaId,
             int[] chunkSurfaceYs,
             int[] chunkBiomeIds,
             Int2ObjectOpenHashMap<int[]> blockSections,
@@ -331,7 +393,8 @@ final class Lod1ExactFeatureOverlay {
                 }
                 if (highestY >= seaLevel - 1
                         && (palette == null || !palette.isWaterTinted(highestId))
-                        && highestId != engine.waterId && highestId != engine.iceId && highestId != engine.snowLayerId
+                        && highestId != engine.waterId && highestId != engine.iceId
+                        && highestId != engine.snowLayerId && highestId != origeonLavaId
                         && terrain.shouldSnowAt(wx, highestY + 1, wz)) {
                     if (CoarseCaveCarver.getVoxel(blockSections, lx, highestY + 1, lz) == BlockPalette.AIR_ID) {
                         CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestY + 1, lz, engine.snowLayerId, chunkBiomeIds[colIdx]);

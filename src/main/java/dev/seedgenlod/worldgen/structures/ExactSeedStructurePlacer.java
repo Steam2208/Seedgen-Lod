@@ -16,13 +16,11 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.StructureAccess;
 import net.minecraft.world.level.chunk.UpgradeData;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.WorldOptions;
@@ -510,26 +508,6 @@ public final class ExactSeedStructurePlacer {
     }
 
     private List<StructureStart> getOrGenerateStarts(int scx, int scz) {
-        if (serverLevel != null) {
-            try {
-                ChunkAccess live = serverLevel.getChunkSource().getChunkNow(scx, scz);
-                if (live != null && live.getPersistedStatus().isOrAfter(ChunkStatus.STRUCTURE_STARTS)) {
-                    Map<Structure, StructureStart> allStarts = live.getAllStarts();
-                    if (allStarts == null || allStarts.isEmpty()) {
-                        return Collections.emptyList();
-                    }
-                    List<StructureStart> valid = new ArrayList<>(allStarts.size());
-                    for (StructureStart s : allStarts.values()) {
-                        if (s != null && s.isValid() && isSurfaceStructure(s.getStructure())) {
-                            valid.add(s);
-                        }
-                    }
-                    return valid.isEmpty() ? Collections.emptyList() : valid;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-
         long key = ChunkPos.asLong(scx, scz);
         Map<Long, CompletableFuture<List<StructureStart>>> shard =
                 startShards[(int) ((key ^ (key >>> 32)) & (START_CACHE_SHARDS - 1))];

@@ -321,7 +321,8 @@ public final class BlockVisualResolver {
                 }
             }
         } catch (Throwable ignored) {
-            // Fallback to MapColor if model lookup fails off-thread
+            // Fallback to MapColor if model lookup fails off-thread; do not poison cache with 0L
+            return 0L;
         }
         ATLAS_UV_CACHE.put(state, packed);
         return packed;

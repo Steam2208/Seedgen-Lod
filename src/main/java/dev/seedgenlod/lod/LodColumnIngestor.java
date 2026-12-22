@@ -40,6 +40,8 @@ final class LodColumnIngestor {
     private final LodPyramidPropagator propagator;
 
     private static final int MAX_RETAINED_OVERHANG_CHUNKS = 4096;
+    private static final int MAX_PENDING_OVERHANG_CHUNKS = 4096;
+    private static final int MAX_PENDING_CURVE_CHUNKS = 2048;
 
     private final Set<Long> generatedSeedChunks = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Long, List<RegionWorldGenLevel.OverhangBlock>> pendingOverhangs = new ConcurrentHashMap<>();
@@ -265,7 +267,7 @@ final class LodColumnIngestor {
                     lodSec.fillFromArray(bufC, bufUv, anySub ? bufSub : null, null);
                     lodSec.collapseInterior();
                 }
-                pyramid.addDirtyMeshKeyOnly(key);
+                pyramid.markSectionMeshDirty(key);
             }
             pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(level, col.sx(), 0, col.sz()));
         }
@@ -487,6 +489,13 @@ final class LodColumnIngestor {
                     });
                     readyNeighbors.add(entry);
                 } else {
+                    if (pendingOverhangs.size() >= MAX_PENDING_OVERHANG_CHUNKS && !pendingOverhangs.containsKey(neighborKey)) {
+                        var evictIt = pendingOverhangs.keySet().iterator();
+                        if (evictIt.hasNext()) {
+                            evictIt.next();
+                            evictIt.remove();
+                        }
+                    }
                     pendingOverhangs.compute(neighborKey, (k, existing) -> {
                         List<RegionWorldGenLevel.OverhangBlock> merged = existing != null ? existing : new ArrayList<>(blocks.size());
                         merged.addAll(blocks);
@@ -566,6 +575,7 @@ final class LodColumnIngestor {
                 }
                 pyramid.markSectionMeshDirty(key0);
                 pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
+                pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(0, chunkX, 0, chunkZ));
                 boolean propagateUp = !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get();
                 if (propagateUp) {
                     propagator.propagateUpward(0, chunkX, sy, chunkZ, lod0);
@@ -739,6 +749,8 @@ final class LodColumnIngestor {
             return;
         }
         Int2ObjectOpenHashMap<byte[]> solved = LodSkyLightSolver.solveColumnSkyLight(colorSections, minSy, maxSy);
+        long lod0ColKey = LodWorldPyramid.packKey(0, chunkX, 0, chunkZ);
+        boolean anyUpdated = false;
         for (Int2ObjectOpenHashMap.Entry<byte[]> entry : solved.int2ObjectEntrySet()) {
             int sy = entry.getIntKey();
             long key0 = LodWorldPyramid.packKey(0, chunkX, sy, chunkZ);
@@ -747,10 +759,14 @@ final class LodColumnIngestor {
                 sec.setSkyLightGrid(entry.getValue());
                 pyramid.markSectionMeshDirty(key0);
                 pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
-                if (!Config.FAST_SURFACE_MODE.get()) {
+                anyUpdated = true;
+                if (!Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get()) {
                     propagator.propagateUpward(0, chunkX, sy, chunkZ, sec);
                 }
             }
+        }
+        if (anyUpdated) {
+            pyramid.markDirtyDiskColumn(lod0ColKey);
         }
     }
 
@@ -1158,24 +1174,41 @@ final class LodColumnIngestor {
                     long tChunkKey = ChunkPos.asLong(tx, tz);
                     byChunk.computeIfAbsent(tChunkKey, k -> new HashMap<>()).put(sy, entry.getValue());
                 }
-                for (Map.Entry<Long, Map<Integer, int[]>> entry : byChunk.entrySet()) {
-                    long targetKey = entry.getKey();
-                    int tx = ChunkPos.getX(targetKey);
-                    int tz = ChunkPos.getZ(targetKey);
-                    if ((tx == pos.x && tz == pos.z)
-                            || pyramid.isChunkAuthoredInternal(targetKey)
-                            || generatedSeedChunks.contains(targetKey)) {
-                        applyCurveQuadsToChunk(tx, tz, chunkKey, entry.getValue());
-                    } else {
-                        pendingCurveQuads.compute(targetKey, (k, existing) -> {
-                            Map<Long, Map<Integer, int[]>> bySrc = existing != null ? new HashMap<>(existing) : new HashMap<>();
-                            bySrc.put(chunkKey, entry.getValue());
-                            return bySrc;
-                        });
+                List<Map.Entry<Long, Map<Integer, int[]>>> readyCurves = new ArrayList<>();
+                Map<Long, Map<Integer, int[]>> waitingForSelf;
+                synchronized (overhangLock) {
+                    for (Map.Entry<Long, Map<Integer, int[]>> entry : byChunk.entrySet()) {
+                        long targetKey = entry.getKey();
+                        int tx = ChunkPos.getX(targetKey);
+                        int tz = ChunkPos.getZ(targetKey);
+                        if ((tx == pos.x && tz == pos.z)
+                                || pyramid.isChunkAuthoredInternal(targetKey)
+                                || generatedSeedChunks.contains(targetKey)) {
+                            readyCurves.add(entry);
+                        } else {
+                            if (pendingCurveQuads.size() >= MAX_PENDING_CURVE_CHUNKS
+                                    && !pendingCurveQuads.containsKey(targetKey)) {
+                                var evictIt = pendingCurveQuads.keySet().iterator();
+                                if (evictIt.hasNext()) {
+                                    evictIt.next();
+                                    evictIt.remove();
+                                }
+                            }
+                            pendingCurveQuads.compute(targetKey, (k, existing) -> {
+                                Map<Long, Map<Integer, int[]>> bySrc = existing != null ? new HashMap<>(existing) : new HashMap<>();
+                                bySrc.put(chunkKey, entry.getValue());
+                                return bySrc;
+                            });
+                        }
                     }
+                    waitingForSelf = pendingCurveQuads.remove(chunkKey);
                 }
+                for (Map.Entry<Long, Map<Integer, int[]>> entry : readyCurves) {
+                    long targetKey = entry.getKey();
+                    applyCurveQuadsToChunk(ChunkPos.getX(targetKey), ChunkPos.getZ(targetKey), chunkKey, entry.getValue());
+                }
+                applyPendingCurves(pos.x, pos.z, waitingForSelf);
             }
-            applyPendingCurves(pos.x, pos.z, pendingCurveQuads.remove(chunkKey));
         }
     }
 
@@ -1205,7 +1238,7 @@ final class LodColumnIngestor {
             if (changed) {
                 pyramid.markSectionMeshDirty(key0);
                 pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
-                pyramid.addDirtyDiskColumnRaw(colKey);
+                pyramid.markDirtyDiskColumn(colKey);
             }
         }
     }
@@ -1245,8 +1278,8 @@ final class LodColumnIngestor {
             if (changed) {
                 pyramid.markSectionMeshDirty(key0);
                 pyramid.markNeighborMeshesDirty(0, chunkX, sy, chunkZ);
-                pyramid.addDirtyDiskColumnRaw(colKey);
-                if (!Config.FAST_SURFACE_MODE.get()) {
+                pyramid.markDirtyDiskColumn(colKey);
+                if (!Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get()) {
                     propagator.propagateUpward(0, chunkX, sy, chunkZ, lod0);
                 }
             }

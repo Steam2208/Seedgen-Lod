@@ -33,6 +33,8 @@ import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ProtoChunk;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -49,9 +51,11 @@ import java.util.function.Consumer;
 public final class SeedgenManager {
     private static final int MAX_IN_FLIGHT_PER_THREAD = 4;
 
-    private final SeedStorage seedStorage = new SeedStorage();
+    private final SeedStorage seedStorage;
     private final SpiralChunkQueue queue = new SpiralChunkQueue();
     private final AtomicInteger inFlight = new AtomicInteger(0);
+    private final AtomicLong sessionEpoch = new AtomicLong(0);
+    private final Object statsLock = new Object();
     private final java.util.Set<Long> inFlightTasks = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.concurrent.ConcurrentLinkedQueue<Long> missingHealingQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final AtomicLong totalGenerated = new AtomicLong(0);
@@ -104,8 +108,17 @@ public final class SeedgenManager {
     private volatile Consumer<AutonomousWorldGenEngine.GeneratedLodColumn> autonomousConsumer;
 
     public SeedgenManager() {
+        this(new SeedStorage());
+    }
+
+    private SeedgenManager(@Nullable SeedStorage seedStorage) {
+        this.seedStorage = seedStorage;
         int threads = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
         this.executor = createExecutor(threads);
+    }
+
+    public static SeedgenManager createHeadlessForTests() {
+        return new SeedgenManager(null);
     }
 
     public void setChunkConsumer(@Nullable Consumer<ProtoChunk> consumer) {
@@ -211,17 +224,18 @@ public final class SeedgenManager {
         if (!diskPreloadScheduled && activePyramid != null && activePyramid.getStorage() != null && this.activeGenerator != null) {
             diskPreloadScheduled = true;
             final SeedTerrainGenerator expectedGen = this.activeGenerator;
+            final long expectedEpoch = sessionEpoch.get();
             final int minAltLod = queue.getMinAltitudeLod();
             final int scanCenterX = playerChunk.x;
             final int scanCenterZ = playerChunk.z;
             executor.execute(() -> {
-                if (expectedGen != this.activeGenerator) {
+                if (expectedEpoch != sessionEpoch.get() || expectedGen != this.activeGenerator) {
                     return;
                 }
                 List<Long> preloadKeys = activePyramid.findSavedNearColumnsForPreload(
                         scanCenterX, scanCenterZ, minAltLod, 3, radius, 384
                 );
-                if (!preloadKeys.isEmpty() && expectedGen == this.activeGenerator) {
+                if (!preloadKeys.isEmpty() && expectedEpoch == sessionEpoch.get() && expectedGen == this.activeGenerator) {
                     int enqueued = queue.enqueueDiskPreloadBatch(preloadKeys);
                     if (enqueued > 0) {
                         SeedgenLodMod.LOGGER.info(
@@ -276,12 +290,11 @@ public final class SeedgenManager {
             long[] batch = new long[batchLimit];
             int count = batchLimit > 0 ? queue.pollBatch(batch, batch.length) : 0;
             SeedTerrainGenerator generator = this.activeGenerator;
+            long taskEpoch = sessionEpoch.get();
             if (generator != null) {
                 for (int i = 0; i < count; i++) {
                     long key = batch[i];
-                    inFlightTasks.add(key);
-                    inFlight.incrementAndGet();
-                    executor.execute(() -> runTask(generator, key, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, false));
+                    submitTrackedTask(key, () -> runTask(generator, taskEpoch, key, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, false));
                 }
                 int remainingSlots = availableSlots - count;
                 if (remainingSlots > 0 && allowBackgroundUpgrades) {
@@ -300,10 +313,8 @@ public final class SeedgenManager {
                                 || inFlightTasks.contains(uKey)) {
                             continue;
                         }
-                        inFlightTasks.add(uKey);
-                        inFlight.incrementAndGet();
                         queuedUpgrades++;
-                        executor.execute(() -> runTask(generator, uKey, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, true));
+                        submitTrackedTask(uKey, () -> runTask(generator, taskEpoch, uKey, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, true));
                     }
                 }
             }
@@ -355,8 +366,9 @@ public final class SeedgenManager {
                     int px = playerChunk.x;
                     int pz = playerChunk.z;
                     int healRadius = Math.min(SpiralChunkQueue.getRingMaxChunks(0, detailScale), radius);
+                    final long healEpoch = sessionEpoch.get();
                     executor.execute(() -> {
-                        if (this.activeGenerator != generator) {
+                        if (healEpoch != sessionEpoch.get() || this.activeGenerator != generator) {
                             return;
                         }
                         for (Long mk : pyramid.findMissingNearColumns(0, px, pz, healRadius, 48)) {
@@ -404,6 +416,7 @@ public final class SeedgenManager {
                 int fcx = evictQt != null ? evictQt.getPinnedFocusChunkX() : 0;
                 int fcz = evictQt != null ? evictQt.getPinnedFocusChunkZ() : 0;
                 int fRad = evictQt != null ? evictQt.getPinnedFocusRadiusChunks() : 0;
+                pruneDetailUpgradeQueue(px, pz, lod0Keep, fcx, fcz, fRad);
                 executor.execute(() -> {
                     var evicted = pyramid.evictDistantFineLods(
                             px, pz, lod0Keep, true,
@@ -517,13 +530,26 @@ public final class SeedgenManager {
     }
 
     public void resetSession() {
+        sessionEpoch.incrementAndGet();
         activeGenerator = null;
         activeAutonomousEngine = null;
         activeWorldKey = null;
         activeDimension = null;
         activeSeed = null;
-        executor.getQueue().clear();
+        List<Runnable> dropped = new ArrayList<>();
+        executor.getQueue().drainTo(dropped);
+        int droppedTracked = 0;
+        for (Runnable r : dropped) {
+            if (r instanceof TrackedTask) {
+                droppedTracked++;
+            }
+        }
+        if (droppedTracked > 0) {
+            final int dec = droppedTracked;
+            inFlight.updateAndGet(cur -> Math.max(0, cur - dec));
+        }
         inFlightTasks.clear();
+        taskFailures.clear();
         missingHealingQueue.clear();
         upgradedUndergroundQueued.clear();
         upgradedUndergroundOrder.clear();
@@ -542,11 +568,70 @@ public final class SeedgenManager {
         windowGenerated.set(0);
         loggedTaskSamples.set(0);
         loggedTaskErrors.set(0);
-        avgChunkGenMs = 0.0;
+        synchronized (statsLock) {
+            avgChunkGenMs = 0.0;
+            avgLod0Pass1Ms = 0.0;
+            avgLod0UpgradeMs = 0.0;
+            avgCoarseMs = 0.0;
+        }
         lastChunksPerSecond = 0.0;
         waitingForExternalWorldgen = false;
         diskPreloadScheduled = false;
         RailwayCompat.clearActivePyramid();
+    }
+
+    private void submitTrackedTask(long taskKey, Runnable action) {
+        inFlightTasks.add(taskKey);
+        inFlight.incrementAndGet();
+        try {
+            executor.execute(new TrackedTask(action));
+        } catch (RuntimeException e) {
+            inFlightTasks.remove(taskKey);
+            inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+            throw e;
+        }
+    }
+
+    void pruneDetailUpgradeQueue(
+            int playerChunkX,
+            int playerChunkZ,
+            int maxKeepDistChunks,
+            int focusChunkX,
+            int focusChunkZ,
+            int focusRadiusChunks
+    ) {
+        if (detailUpgradeQueue.isEmpty()) {
+            return;
+        }
+        LodWorldPyramid pyramid = this.lodPyramid;
+        Iterator<Long> it = detailUpgradeQueue.iterator();
+        while (it.hasNext()) {
+            long uk = it.next();
+            int ux = LodWorldPyramid.unpackSx(uk);
+            int uz = LodWorldPyramid.unpackSz(uk);
+            boolean withinPlayer = Math.max(Math.abs(ux - playerChunkX), Math.abs(uz - playerChunkZ)) <= maxKeepDistChunks;
+            boolean withinFocus = focusRadiusChunks > 0
+                    && Math.max(Math.abs(ux - focusChunkX), Math.abs(uz - focusChunkZ)) <= focusRadiusChunks;
+            boolean obsolete = detailUpgradeCompleted.contains(uk)
+                    || (pyramid != null && pyramid.isChunkAuthored(ux, uz));
+            if (obsolete || (!withinPlayer && !withinFocus)) {
+                it.remove();
+                detailUpgradeQueuedSet.remove(uk);
+            }
+        }
+    }
+
+    private static final class TrackedTask implements Runnable {
+        private final Runnable delegate;
+
+        private TrackedTask(Runnable delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public void run() {
+            delegate.run();
+        }
     }
 
     public void shutdown() {
@@ -634,6 +719,7 @@ public final class SeedgenManager {
             }
         }
         SeedTerrainGenerator terrainGen = new SeedTerrainGenerator(resolveWorldgenRegistries(), dimension, level, seed, serverGenerator, serverLevel);
+        sessionEpoch.incrementAndGet();
         this.activeGenerator = terrainGen;
         if (dimension == Level.OVERWORLD && Config.USE_AUTONOMOUS_ENGINE.get() && visualMapperFactory != null) {
             try {
@@ -703,8 +789,9 @@ public final class SeedgenManager {
                     var regs = terrainGen.getRegistries();
                     var cg = terrainGen.getChunkGenerator();
                     var sl = terrainGen.getServerLevel();
+                    final long bakeEpoch = sessionEpoch.get();
                     executor.execute(() -> {
-                        if (this.activeAutonomousEngine == engine) {
+                        if (bakeEpoch == sessionEpoch.get() && this.activeAutonomousEngine == engine) {
                             engine.setBakedWorldData(bakeMgr.bakeOrLoadWorld(regs, cg, sl, seed));
                         }
                     });
@@ -758,6 +845,7 @@ public final class SeedgenManager {
 
     private void runTask(
             SeedTerrainGenerator generator,
+            long epoch,
             long taskKey,
             int playerChunkX,
             int playerChunkZ,
@@ -767,7 +855,7 @@ public final class SeedgenManager {
     ) {
         boolean scheduleDetailUpgrade = false;
         try {
-            if (generator != this.activeGenerator) {
+            if (epoch != sessionEpoch.get() || generator != this.activeGenerator) {
                 return;
             }
             int lodLevel = LodWorldPyramid.unpackLevel(taskKey);
@@ -801,11 +889,16 @@ public final class SeedgenManager {
                 if (alreadyCompleteInRam) {
                     return;
                 }
+                if (epoch != sessionEpoch.get() || generator != this.activeGenerator) {
+                    return;
+                }
                 if (pyramid.tryLoadColumnFromDisk(lodLevel, sx, sz)) {
                     if (lodLevel == 0 || pyramid.hasAllFourQuadrantsContent(lodLevel, sx, sz)) {
-                        diskCacheHits.incrementAndGet();
-                        totalGenerated.incrementAndGet();
-                        windowGenerated.incrementAndGet();
+                        if (epoch == sessionEpoch.get() && generator == this.activeGenerator) {
+                            diskCacheHits.incrementAndGet();
+                            totalGenerated.incrementAndGet();
+                            windowGenerated.incrementAndGet();
+                        }
                         return;
                     }
                 }
@@ -817,11 +910,17 @@ public final class SeedgenManager {
             if (forceUndergroundLod0) {
                 ChunkPos chunkPos = new ChunkPos(sx, sz);
                 SeedTerrainGenerator.GeneratedChunkResult result = generator.generateCarvedChunkWithOverhangs(chunkPos);
+                if (epoch != sessionEpoch.get() || generator != this.activeGenerator) {
+                    return;
+                }
                 Consumer<SeedTerrainGenerator.GeneratedChunkResult> resultConsumer = this.chunkResultConsumer;
                 if (resultConsumer != null) {
                     resultConsumer.accept(result);
                 } else {
-                    this.chunkConsumer.accept(result.centerChunk());
+                    Consumer<ProtoChunk> consumer = this.chunkConsumer;
+                    if (consumer != null) {
+                        consumer.accept(result.centerChunk());
+                    }
                 }
                 NoiseGraphCompiler.recordAndTrimSet(undergroundCavesCompleted, undergroundCavesOrder, taskKey, 8192);
             } else if (Config.USE_AUTONOMOUS_ENGINE.get() && autoEngine != null && autoCons != null) {
@@ -842,14 +941,19 @@ public final class SeedgenManager {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
                     }
                     col = autoEngine.generateDetailChunk(sx, sz, passMode);
+                } else {
+                    col = autoEngine.generateCoarseColumn(lodLevel, sx, sz);
+                }
+                if (epoch != sessionEpoch.get() || generator != this.activeGenerator) {
+                    return;
+                }
+                if (lodLevel == 0) {
                     if (passMode == AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY) {
                         scheduleDetailUpgrade = !detailUpgradeCompleted.contains(taskKey)
                                 && (pyramid == null || !pyramid.isChunkAuthored(sx, sz));
                     } else {
                         NoiseGraphCompiler.recordAndTrimSet(detailUpgradeCompleted, detailUpgradeOrder, taskKey, 65536);
                     }
-                } else {
-                    col = autoEngine.generateCoarseColumn(lodLevel, sx, sz);
                 }
                 if (forceUndergroundCoarse) {
                     NoiseGraphCompiler.recordAndTrimSet(undergroundCavesCompleted, undergroundCavesOrder, taskKey, 8192);
@@ -865,6 +969,9 @@ public final class SeedgenManager {
                 autoCons.accept(col);
             } else if (Config.FAST_SURFACE_MODE.get() && lodLevel > 0 && fastConsumer != null) {
                 SeedTerrainGenerator.FastLodSectionColumn col = generator.generateFastLodColumn(lodLevel, sx, sz);
+                if (epoch != sessionEpoch.get() || generator != this.activeGenerator) {
+                    return;
+                }
                 fastConsumer.accept(col);
             } else {
                 int scale = 1 << lodLevel;
@@ -872,29 +979,42 @@ public final class SeedgenManager {
                 Consumer<SeedTerrainGenerator.GeneratedChunkResult> resultConsumer = this.chunkResultConsumer;
                 if (resultConsumer != null) {
                     SeedTerrainGenerator.GeneratedChunkResult result = generator.generateChunkWithOverhangs(chunkPos);
+                    if (epoch != sessionEpoch.get() || generator != this.activeGenerator) {
+                        return;
+                    }
                     resultConsumer.accept(result);
                 } else {
                     ProtoChunk chunk = generator.generateChunk(chunkPos);
+                    if (epoch != sessionEpoch.get() || generator != this.activeGenerator) {
+                        return;
+                    }
                     Consumer<ProtoChunk> consumer = this.chunkConsumer;
                     if (consumer != null) {
                         consumer.accept(chunk);
                     }
                 }
             }
+            if (epoch != sessionEpoch.get() || generator != this.activeGenerator) {
+                return;
+            }
             double elapsedMs = (System.nanoTime() - startNanos) / 1_000_000.0;
-            double prev = avgChunkGenMs;
-            avgChunkGenMs = prev == 0.0 ? elapsedMs : (prev * 0.85 + elapsedMs * 0.15);
-            if (lodLevel == 0) {
-                if (isDetailUpgradePass) {
-                    double p2 = avgLod0UpgradeMs;
-                    avgLod0UpgradeMs = p2 == 0.0 ? elapsedMs : (p2 * 0.85 + elapsedMs * 0.15);
-                } else {
-                    double p1 = avgLod0Pass1Ms;
-                    avgLod0Pass1Ms = p1 == 0.0 ? elapsedMs : (p1 * 0.85 + elapsedMs * 0.15);
+            synchronized (statsLock) {
+                if (epoch == sessionEpoch.get() && generator == this.activeGenerator) {
+                    double prev = avgChunkGenMs;
+                    avgChunkGenMs = prev == 0.0 ? elapsedMs : (prev * 0.85 + elapsedMs * 0.15);
+                    if (lodLevel == 0) {
+                        if (isDetailUpgradePass) {
+                            double p2 = avgLod0UpgradeMs;
+                            avgLod0UpgradeMs = p2 == 0.0 ? elapsedMs : (p2 * 0.85 + elapsedMs * 0.15);
+                        } else {
+                            double p1 = avgLod0Pass1Ms;
+                            avgLod0Pass1Ms = p1 == 0.0 ? elapsedMs : (p1 * 0.85 + elapsedMs * 0.15);
+                        }
+                    } else {
+                        double pc = avgCoarseMs;
+                        avgCoarseMs = pc == 0.0 ? elapsedMs : (pc * 0.85 + elapsedMs * 0.15);
+                    }
                 }
-            } else {
-                double pc = avgCoarseMs;
-                avgCoarseMs = pc == 0.0 ? elapsedMs : (pc * 0.85 + elapsedMs * 0.15);
             }
             totalGenerated.incrementAndGet();
             windowGenerated.incrementAndGet();
@@ -903,14 +1023,18 @@ public final class SeedgenManager {
                 SeedgenLodMod.LOGGER.warn("Seedgen task failed for key {}", taskKey, e);
             }
             // Let the spiral queue retry a failed column once instead of leaving a permanent hole
-            if (generator == this.activeGenerator && taskFailures.merge(taskKey, 1, Integer::sum) <= 2) {
+            if (epoch == sessionEpoch.get() && generator == this.activeGenerator
+                    && taskFailures.merge(taskKey, 1, Integer::sum) <= 2) {
                 queue.forget(taskKey);
             }
         } finally {
-            demandDirectFeatureKeys.remove(taskKey);
-            inFlightTasks.remove(taskKey);
-            inFlight.decrementAndGet();
-            if (scheduleDetailUpgrade && generator == this.activeGenerator && detailUpgradeQueuedSet.add(taskKey)) {
+            if (epoch == sessionEpoch.get()) {
+                demandDirectFeatureKeys.remove(taskKey);
+                inFlightTasks.remove(taskKey);
+            }
+            inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+            if (scheduleDetailUpgrade && epoch == sessionEpoch.get() && generator == this.activeGenerator
+                    && detailUpgradeQueuedSet.add(taskKey)) {
                 detailUpgradeQueue.offer(taskKey);
             }
         }

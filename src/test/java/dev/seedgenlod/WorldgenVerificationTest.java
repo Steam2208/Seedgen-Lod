@@ -1855,4 +1855,187 @@ final class WorldgenVerificationTest {
                     "LOD0 terrain section must not exceed ground y=189 after prior tree trunk tracking (saw sy=" + sec.sy() + ")");
         }
     }
+
+    @Test
+    void seedgenManagerResetSessionDrainsQueueWithoutInFlightLeakAndResetsStats() throws Exception {
+        var mgr = dev.seedgenlod.worldgen.scheduling.SeedgenManager.createHeadlessForTests();
+        try {
+            Field execField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("executor");
+            execField.setAccessible(true);
+            java.util.concurrent.ThreadPoolExecutor exec = (java.util.concurrent.ThreadPoolExecutor) execField.get(mgr);
+            exec.setCorePoolSize(1);
+            exec.setMaximumPoolSize(1);
+
+            Method submitTracked = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class
+                    .getDeclaredMethod("submitTrackedTask", long.class, Runnable.class);
+            submitTracked.setAccessible(true);
+
+            Field inFlightField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("inFlight");
+            inFlightField.setAccessible(true);
+            AtomicInteger inFlight = (AtomicInteger) inFlightField.get(mgr);
+
+            Field failuresField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("taskFailures");
+            failuresField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Map<Long, Integer> failures = (java.util.Map<Long, Integer>) failuresField.get(mgr);
+
+            Field avgPass1Field = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("avgLod0Pass1Ms");
+            avgPass1Field.setAccessible(true);
+            Field avgUpgradeField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("avgLod0UpgradeMs");
+            avgUpgradeField.setAccessible(true);
+            Field avgCoarseField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("avgCoarseMs");
+            avgCoarseField.setAccessible(true);
+
+            for (int round = 0; round < 3; round++) {
+                var started = new java.util.concurrent.CountDownLatch(1);
+                var release = new java.util.concurrent.CountDownLatch(1);
+                // Block the single worker thread with one tracked task
+                submitTracked.invoke(mgr, (long) (round * 100), (Runnable) () -> {
+                    try {
+                        started.countDown();
+                        release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                    } finally {
+                        inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+                    }
+                });
+                assertEquals(true, started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+                // Enqueue 10 tracked tasks and 2 non-tracked tasks behind the blocker
+                for (int i = 1; i <= 10; i++) {
+                    submitTracked.invoke(mgr, (long) (round * 100 + i), (Runnable) () -> {
+                        inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+                    });
+                }
+                exec.execute(() -> {});
+                exec.execute(() -> {});
+
+                failures.put(42L, 3);
+                avgPass1Field.setDouble(mgr, 12.5);
+                avgUpgradeField.setDouble(mgr, 7.25);
+                avgCoarseField.setDouble(mgr, 3.5);
+
+                // Reset while queue is full: dropped tracked tasks must be decremented immediately
+                mgr.resetSession();
+                assertEquals(1, mgr.getInFlightCount(), "Only the currently executing task should remain inFlight");
+                assertEquals(true, failures.isEmpty(), "resetSession must clear taskFailures");
+                assertEquals(0.0, mgr.getAvgLod0Pass1Ms());
+                assertEquals(0.0, mgr.getAvgLod0UpgradeMs());
+                assertEquals(0.0, mgr.getAvgCoarseMs());
+
+                release.countDown();
+                long deadline = System.currentTimeMillis() + 5000L;
+                while (mgr.getInFlightCount() != 0 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(10);
+                }
+                assertEquals(0, mgr.getInFlightCount(), "inFlight must return to 0 after running task finishes");
+            }
+
+            // Verify new tasks still execute cleanly after repeated resets
+            var done = new java.util.concurrent.CountDownLatch(1);
+            submitTracked.invoke(mgr, 999L, (Runnable) () -> {
+                try {
+                    done.countDown();
+                } finally {
+                    inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+                }
+            });
+            assertEquals(true, done.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            long deadline = System.currentTimeMillis() + 5000L;
+            while (mgr.getInFlightCount() != 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(0, mgr.getInFlightCount());
+
+            // Verify detailUpgradeQueue pruning removes far keys while keeping near/focus keys
+            Field dqField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("detailUpgradeQueue");
+            dqField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Deque<Long> dq = (java.util.Deque<Long>) dqField.get(mgr);
+            Field dqSetField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("detailUpgradeQueuedSet");
+            dqSetField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Set<Long> dqSet = (java.util.Set<Long>) dqSetField.get(mgr);
+
+            long nearKey = LodWorldPyramid.packKey(0, 5, 0, 5);
+            long farKey = LodWorldPyramid.packKey(0, 200, 0, 200);
+            long focusKey = LodWorldPyramid.packKey(0, 120, 0, -80);
+            dq.add(nearKey); dqSet.add(nearKey);
+            dq.add(farKey); dqSet.add(farKey);
+            dq.add(focusKey); dqSet.add(focusKey);
+
+            Method prune = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredMethod(
+                    "pruneDetailUpgradeQueue", int.class, int.class, int.class, int.class, int.class, int.class);
+            prune.setAccessible(true);
+            prune.invoke(mgr, 0, 0, 32, 120, -80, 10);
+
+            assertEquals(2, mgr.getDetailUpgradeQueueSize());
+            assertEquals(true, dqSet.contains(nearKey));
+            assertEquals(true, dqSet.contains(focusKey));
+            assertEquals(false, dqSet.contains(farKey));
+        } finally {
+            mgr.shutdown();
+        }
+    }
+
+    @Test
+    void spiralChunkQueueReachesRing7AndDeduplicatesForceEnqueuePriority() throws Exception {
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 2048);
+
+        Field ringDoneField = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.class.getDeclaredField("ringDone");
+        ringDoneField.setAccessible(true);
+        boolean[] ringDone = (boolean[]) ringDoneField.get(queue);
+        ringDone[4] = true;
+        ringDone[5] = true;
+        ringDone[6] = true;
+        ringDone[7] = false;
+
+        Method pickCoarse = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.class.getDeclaredMethod("pickNextCoarseRing");
+        pickCoarse.setAccessible(true);
+        assertEquals(7, pickCoarse.invoke(queue), "pickNextCoarseRing must pick ring 7 (LOD7) when rings 4..6 are done");
+        assertEquals(7, pickCoarse.invoke(queue), "Subsequent calls must still pick ring 7 while ring 7 is not done");
+
+        // Verify round-robin covers all 4 coarse rings 4, 5, 6, 7 after fresh reset
+        queue.reset(0, 0, 2048);
+        assertEquals(4, pickCoarse.invoke(queue));
+        assertEquals(5, pickCoarse.invoke(queue));
+        assertEquals(6, pickCoarse.invoke(queue));
+        assertEquals(7, pickCoarse.invoke(queue));
+
+        // Verify forceEnqueuePriority rejects duplicates across demandPending, diskPreloadPending, and backPending
+        queue.reset(0, 0, 64);
+        long demandKey = LodWorldPyramid.packKey(0, 2, 0, 2);
+        assertEquals(true, queue.enqueueDemandPriority(demandKey));
+        assertEquals(false, queue.forceEnqueuePriority(demandKey), "Duplicate in demandPending must be rejected");
+
+        long preloadKey = LodWorldPyramid.packKey(1, 3, 0, 3);
+        assertEquals(1, queue.enqueueDiskPreloadBatch(List.of(preloadKey)));
+        assertEquals(false, queue.forceEnqueuePriority(preloadKey), "Duplicate in diskPreloadPending must be rejected");
+
+        // Put a far-behind key into backPending via view-cone repartitioning
+        queue.setLookDirection(0.0f, 1.0f);
+        long behindKey = LodWorldPyramid.packKey(0, 0, 0, -20);
+        assertEquals(true, queue.forceEnqueuePriority(behindKey));
+        queue.setLookDirection(0.0f, 1.0f); // unchanged look dir; force repartition by toggling viewCone
+        queue.setViewConeEnabled(false);
+        queue.setViewConeEnabled(true);
+        assertEquals(false, queue.forceEnqueuePriority(behindKey), "Duplicate in backPending must be rejected");
+    }
+
+    @Test
+    void downsampleUvSkipsEmissiveCrossPlants() {
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        int emissiveCrossTag = LodSection.TAG_CROSS | LodSection.EMISSIVE_PARTIAL_BIT;
+        colors[LodSection.index(0, 1, 0)] = (emissiveCrossTag << 24) | 0x00FFAA22;
+        uvs[LodSection.index(0, 1, 0)] = 0x1111_2222_3333_4444L;
+        colors[LodSection.index(0, 0, 0)] = (LodSection.TAG_SLAB << 24) | 0x00888888;
+        uvs[LodSection.index(0, 0, 0)] = 0x5555_6666_7777_8888L;
+
+        long chosenUv = dev.seedgenlod.lod.LodVoxelDownsampler.downsampleUvBoxArrayForTag(
+                colors, uvs, 0, 0, 0, 2, LodSection.TAG_SLAB);
+        assertEquals(0x5555_6666_7777_8888L, chosenUv,
+                "Emissive TAG_CROSS plant must be skipped during UV box voting");
+    }
 }

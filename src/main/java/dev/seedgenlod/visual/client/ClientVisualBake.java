@@ -44,6 +44,7 @@ import java.security.MessageDigest;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 
 /**
  * Client-only model & texture baker: extracts BakedQuad UVs, tintIndex, exact AABB bounds,
@@ -71,7 +72,7 @@ public final class ClientVisualBake {
     private volatile String activeVisualHash = "";
 
     private final ConcurrentHashMap<TextureAtlasSprite, Integer> spriteAvgCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Integer, int[]> customBiomeTintCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, AtomicIntegerArray> customBiomeTintCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, ConcurrentHashMap<Biome, Integer>> directBiomeTintCache = new ConcurrentHashMap<>();
     private final BakedModelQuadCache modelQuadCache = new BakedModelQuadCache();
 
@@ -105,11 +106,15 @@ public final class ClientVisualBake {
         return h == 0L ? 1L : h;
     }
 
+    public void clearWorldBiomeCaches() {
+        this.customBiomeTintCache.clear();
+        this.directBiomeTintCache.clear();
+    }
+
     public void invalidate() {
         this.activeVisualHash = "";
         this.spriteAvgCache.clear();
-        this.customBiomeTintCache.clear();
-        this.directBiomeTintCache.clear();
+        clearWorldBiomeCaches();
         this.modelQuadCache.clear();
         BlockVisualResolver.clearCache();
         BlockVisualResolver.setClientTintBridge(null);
@@ -574,9 +579,12 @@ public final class ClientVisualBake {
     ) {
         int count = Math.max(1, biomeMap.size());
         int safeBiomeId = (biomeId >= 0 && biomeId < count) ? biomeId : 0;
-        int[] row = customBiomeTintCache.computeIfAbsent(paletteId, k -> new int[count]);
-        if (safeBiomeId < row.length && row[safeBiomeId] != 0) {
-            return row[safeBiomeId];
+        AtomicIntegerArray row = customBiomeTintCache.computeIfAbsent(paletteId, k -> new AtomicIntegerArray(count));
+        if (safeBiomeId < row.length()) {
+            int cached = row.get(safeBiomeId);
+            if (cached != 0) {
+                return cached;
+            }
         }
         int resolved = biomeMap.getFoliageColor(safeBiomeId);
         try {
@@ -589,20 +597,21 @@ public final class ClientVisualBake {
                     biomeObj = reg.get(key);
                 }
             }
+            BlockPos probePos = new BlockPos(wx, 64, wz);
             ProbeBlockTintGetter probe = new ProbeBlockTintGetter(mc);
-            probe.setSentinel(state, biomeObj,
+            probe.setSentinel(state, probePos, biomeObj,
                     biomeMap.getGrassColor(safeBiomeId),
                     biomeMap.getFoliageColor(safeBiomeId),
                     biomeMap.getWaterColor(safeBiomeId),
                     biomeMap.getFoliageColor(safeBiomeId));
-            int c = mc.getBlockColors().getColor(state, probe, new BlockPos(wx, 64, wz), Math.max(0, tintIdx));
+            int c = mc.getBlockColors().getColor(state, probe, probePos, Math.max(0, tintIdx));
             if (c != -1) {
                 resolved = 0xFF000000 | (c & 0x00FFFFFF);
             }
         } catch (Throwable ignored) {
         }
-        if (safeBiomeId < row.length) {
-            row[safeBiomeId] = resolved;
+        if (safeBiomeId < row.length()) {
+            row.set(safeBiomeId, resolved);
         }
         return resolved;
     }
@@ -633,7 +642,7 @@ public final class ClientVisualBake {
                 }
                 case TINT_WATER -> {
                     int rgb = biome != null ? biome.getWaterColor() : 0x3F76E4;
-                    yield (LodSection.TAG_WATER << 24) | (rgb & 0x00FFFFFF);
+                    yield (shapeTag << 24) | (rgb & 0x00FFFFFF);
                 }
                 case TINT_CUSTOM_BIOME -> {
                     if (biome == null) {
@@ -644,14 +653,15 @@ public final class ClientVisualBake {
                     if (cached == null) {
                         int rgb = biome.getFoliageColor();
                         try {
+                            BlockPos probePos = new BlockPos(worldX, 64, worldZ);
                             ProbeBlockTintGetter probe = new ProbeBlockTintGetter(mc);
-                            probe.setSentinel(state, biome,
+                            probe.setSentinel(state, probePos, biome,
                                     biome.getGrassColor(worldX, worldZ),
                                     biome.getFoliageColor(),
                                     biome.getWaterColor(),
                                     biome.getFoliageColor());
                             int c = mc.getBlockColors().getColor(
-                                    state, probe, new BlockPos(worldX, 64, worldZ), Math.max(0, getTintIndex(pid)));
+                                    state, probe, probePos, Math.max(0, getTintIndex(pid)));
                             if (c != -1) {
                                 rgb = c;
                             }
@@ -670,6 +680,7 @@ public final class ClientVisualBake {
     private static final class ProbeBlockTintGetter implements BlockAndTintGetter {
         private final Minecraft mc;
         private BlockState currentState = Blocks.AIR.defaultBlockState();
+        private BlockPos currentPos = BlockPos.ZERO;
         @Nullable
         private Biome biome;
         private int grassColor;
@@ -682,7 +693,12 @@ public final class ClientVisualBake {
         }
 
         void setSentinel(BlockState state, @Nullable Biome biome, int grass, int foliage, int water, int other) {
+            setSentinel(state, BlockPos.ZERO, biome, grass, foliage, water, other);
+        }
+
+        void setSentinel(BlockState state, BlockPos pos, @Nullable Biome biome, int grass, int foliage, int water, int other) {
             this.currentState = state;
+            this.currentPos = pos;
             this.biome = biome;
             this.grassColor = grass;
             this.foliageColor = foliage;
@@ -724,12 +740,12 @@ public final class ClientVisualBake {
 
         @Override
         public BlockState getBlockState(BlockPos pos) {
-            return pos.equals(BlockPos.ZERO) ? currentState : Blocks.AIR.defaultBlockState();
+            return pos.equals(currentPos) ? currentState : Blocks.AIR.defaultBlockState();
         }
 
         @Override
         public FluidState getFluidState(BlockPos pos) {
-            return currentState.getFluidState();
+            return pos.equals(currentPos) ? currentState.getFluidState() : Blocks.AIR.defaultBlockState().getFluidState();
         }
 
         @Override

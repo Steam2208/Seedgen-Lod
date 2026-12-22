@@ -106,41 +106,47 @@ public final class ReTerraForgedCompat implements ModCompat {
         if (lookupAttempted) {
             return;
         }
-        lookupAttempted = true;
-        Class<?> rtfRs = ReflectLookup.findClass(RTF_RANDOM_STATE);
-        Class<?> presetCls = ReflectLookup.findClass(PRESET_FEATURES);
-        Class<?> surfBiomesCls = ReflectLookup.findClass(SURFACE_BIOMES);
-        Class<?> erodeCls = ReflectLookup.findClass(ERODE_FEATURE);
-        Class<?> cfgCls = ReflectLookup.findClass(ERODE_FEATURE + "$Config");
-        Class<?> erodedColCls = ReflectLookup.findClass(ERODE_FEATURE + "$ErodedColumn");
-        if (rtfRs == null || presetCls == null || surfBiomesCls == null
-                || erodeCls == null || cfgCls == null || erodedColCls == null) {
-            return;
-        }
-        try {
-            var mCtx = rtfRs.getMethod("generatorContext");
-            MethodHandle hCtx = ReflectLookup.findVirtual(rtfRs, "generatorContext");
-            Object erodeObj = ReflectLookup.readStaticField(presetCls, "ERODE");
-            Class<?> genCtxCls = mCtx.getReturnType();
-            MethodHandle hErosionBiomes = ReflectLookup.findStatic(
-                    surfBiomesCls, "erosion", genCtxCls, BiomeManager.class, ChunkGenerator.class, RandomState.class
-            );
-            MethodHandle hErodeChunk = ReflectLookup.findStatic(
-                    erodeCls, "erodeChunk",
-                    cfgCls, genCtxCls, ChunkGenerator.class, ChunkAccess.class, Function.class, erodedColCls
-            );
-            if (!(erodeObj instanceof ResourceKey<?> rawKey) || hCtx == null || hErosionBiomes == null || hErodeChunk == null) {
+        synchronized (ReTerraForgedCompat.class) {
+            if (lookupAttempted) {
                 return;
             }
-            rtfRandomStateCls = rtfRs;
-            genContextHandle = hCtx;
-            erodePlacedKey = (ResourceKey<PlacedFeature>) rawKey;
-            erodeConfigCls = cfgCls;
-            surfaceBiomesErosionHandle = hErosionBiomes;
-            erodeChunkHandle = hErodeChunk;
-        } catch (Throwable ignored) {
-            rtfRandomStateCls = null;
-            erodeChunkHandle = null;
+            try {
+                Class<?> rtfRs = ReflectLookup.findClass(RTF_RANDOM_STATE);
+                Class<?> presetCls = ReflectLookup.findClass(PRESET_FEATURES);
+                Class<?> surfBiomesCls = ReflectLookup.findClass(SURFACE_BIOMES);
+                Class<?> erodeCls = ReflectLookup.findClass(ERODE_FEATURE);
+                Class<?> cfgCls = ReflectLookup.findClass(ERODE_FEATURE + "$Config");
+                Class<?> erodedColCls = ReflectLookup.findClass(ERODE_FEATURE + "$ErodedColumn");
+                if (rtfRs == null || presetCls == null || surfBiomesCls == null
+                        || erodeCls == null || cfgCls == null || erodedColCls == null) {
+                    return;
+                }
+                var mCtx = rtfRs.getMethod("generatorContext");
+                MethodHandle hCtx = ReflectLookup.findVirtual(rtfRs, "generatorContext");
+                Object erodeObj = ReflectLookup.readStaticField(presetCls, "ERODE");
+                Class<?> genCtxCls = mCtx.getReturnType();
+                MethodHandle hErosionBiomes = ReflectLookup.findStatic(
+                        surfBiomesCls, "erosion", genCtxCls, BiomeManager.class, ChunkGenerator.class, RandomState.class
+                );
+                MethodHandle hErodeChunk = ReflectLookup.findStatic(
+                        erodeCls, "erodeChunk",
+                        cfgCls, genCtxCls, ChunkGenerator.class, ChunkAccess.class, Function.class, erodedColCls
+                );
+                if (!(erodeObj instanceof ResourceKey<?> rawKey) || hCtx == null || hErosionBiomes == null || hErodeChunk == null) {
+                    return;
+                }
+                rtfRandomStateCls = rtfRs;
+                genContextHandle = hCtx;
+                erodePlacedKey = (ResourceKey<PlacedFeature>) rawKey;
+                erodeConfigCls = cfgCls;
+                surfaceBiomesErosionHandle = hErosionBiomes;
+                erodeChunkHandle = hErodeChunk;
+            } catch (Throwable ignored) {
+                rtfRandomStateCls = null;
+                erodeChunkHandle = null;
+            } finally {
+                lookupAttempted = true;
+            }
         }
     }
 }

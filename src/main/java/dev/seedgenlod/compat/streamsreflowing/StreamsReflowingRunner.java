@@ -262,66 +262,74 @@ public final class StreamsReflowingRunner implements ModCompat {
         if (bridgeLookupAttempted) {
             return bridgeAvailable;
         }
-        bridgeLookupAttempted = true;
-        Class<?> worldgenCls = ReflectLookup.findClass(STREAMS_WORLDGEN_CLASS);
-        Class<?> engineCls = ReflectLookup.findClass(RIVER_ENGINE_CLASS);
-        Class<?> planCls = ReflectLookup.findClass(COLUMN_PLAN_CLASS);
-        Class<?> lakeCls = ReflectLookup.findClass(LAKE_CLASS);
-        if (worldgenCls == null || engineCls == null || planCls == null) {
-            bridgeAvailable = false;
-            return false;
-        }
-        MethodHandle hIfPresent = ReflectLookup.findStatic(worldgenCls, "engineIfPresent", ServerLevel.class);
-        MethodHandle hEngineWg = ReflectLookup.findStatic(worldgenCls, "engine", WorldGenLevel.class);
-        MethodHandle hActive = ReflectLookup.findStatic(worldgenCls, "active");
-        MethodHandle hPlanLean = ReflectLookup.findVirtual(engineCls, "planLean", int.class, int.class);
-        MethodHandle hPlatesReady = ReflectLookup.findVirtual(engineCls, "platesReadyNear", double.class, double.class, double.class);
-        MethodHandle hInChannel = ReflectLookup.findVirtual(planCls, "inChannel");
-        MethodHandle hInCorridor = ReflectLookup.findVirtual(planCls, "inCorridor");
-        MethodHandle hWaterY = ReflectLookup.findVirtual(planCls, "waterSurfaceY");
-        MethodHandle hBedY = ReflectLookup.findVirtual(planCls, "bedY");
-        MethodHandle hDist = ReflectLookup.findVirtual(planCls, "distance");
-        MethodHandle hWidth = ReflectLookup.findVirtual(planCls, "width");
-        MethodHandle hBankBlend = ReflectLookup.findVirtual(planCls, "bankBlend");
+        synchronized (StreamsReflowingRunner.class) {
+            if (bridgeLookupAttempted) {
+                return bridgeAvailable;
+            }
+            try {
+                Class<?> worldgenCls = ReflectLookup.findClass(STREAMS_WORLDGEN_CLASS);
+                Class<?> engineCls = ReflectLookup.findClass(RIVER_ENGINE_CLASS);
+                Class<?> planCls = ReflectLookup.findClass(COLUMN_PLAN_CLASS);
+                Class<?> lakeCls = ReflectLookup.findClass(LAKE_CLASS);
+                if (worldgenCls == null || engineCls == null || planCls == null) {
+                    bridgeAvailable = false;
+                    return false;
+                }
+                MethodHandle hIfPresent = ReflectLookup.findStatic(worldgenCls, "engineIfPresent", ServerLevel.class);
+                MethodHandle hEngineWg = ReflectLookup.findStatic(worldgenCls, "engine", WorldGenLevel.class);
+                MethodHandle hActive = ReflectLookup.findStatic(worldgenCls, "active");
+                MethodHandle hPlanLean = ReflectLookup.findVirtual(engineCls, "planLean", int.class, int.class);
+                MethodHandle hPlatesReady = ReflectLookup.findVirtual(engineCls, "platesReadyNear", double.class, double.class, double.class);
+                MethodHandle hInChannel = ReflectLookup.findVirtual(planCls, "inChannel");
+                MethodHandle hInCorridor = ReflectLookup.findVirtual(planCls, "inCorridor");
+                MethodHandle hWaterY = ReflectLookup.findVirtual(planCls, "waterSurfaceY");
+                MethodHandle hBedY = ReflectLookup.findVirtual(planCls, "bedY");
+                MethodHandle hDist = ReflectLookup.findVirtual(planCls, "distance");
+                MethodHandle hWidth = ReflectLookup.findVirtual(planCls, "width");
+                MethodHandle hBankBlend = ReflectLookup.findVirtual(planCls, "bankBlend");
 
-        if ((hIfPresent == null && hActive == null && hEngineWg == null)
-                || hPlanLean == null || hInChannel == null || hInCorridor == null
-                || hWaterY == null || hBedY == null || hDist == null || hWidth == null || hBankBlend == null) {
-            bridgeAvailable = false;
-            return false;
-        }
+                if ((hIfPresent == null && hActive == null && hEngineWg == null)
+                        || hPlanLean == null || hInChannel == null || hInCorridor == null
+                        || hWaterY == null || hBedY == null || hDist == null || hWidth == null || hBankBlend == null) {
+                    bridgeAvailable = false;
+                    return false;
+                }
 
-        MethodHandle hLakeAt = null;
-        MethodHandle hLakeLevel = null;
-        MethodHandle hLakeDigDepth = null;
-        if (lakeCls != null) {
-            MethodHandle candidateLakeAt = ReflectLookup.findVirtual(engineCls, "lakeAt", int.class, int.class);
-            MethodHandle candidateLevel = ReflectLookup.findVirtual(lakeCls, "level");
-            MethodHandle candidateDig = ReflectLookup.findVirtual(lakeCls, "digDepth");
-            if (candidateLakeAt != null && candidateLevel != null && candidateDig != null) {
-                hLakeAt = candidateLakeAt;
-                hLakeLevel = candidateLevel;
-                hLakeDigDepth = candidateDig;
+                MethodHandle hLakeAt = null;
+                MethodHandle hLakeLevel = null;
+                MethodHandle hLakeDigDepth = null;
+                if (lakeCls != null) {
+                    MethodHandle candidateLakeAt = ReflectLookup.findVirtual(engineCls, "lakeAt", int.class, int.class);
+                    MethodHandle candidateLevel = ReflectLookup.findVirtual(lakeCls, "level");
+                    MethodHandle candidateDig = ReflectLookup.findVirtual(lakeCls, "digDepth");
+                    if (candidateLakeAt != null && candidateLevel != null && candidateDig != null) {
+                        hLakeAt = candidateLakeAt;
+                        hLakeLevel = candidateLevel;
+                        hLakeDigDepth = candidateDig;
+                    }
+                }
+
+                mhEngineIfPresent = hIfPresent;
+                mhEngineFromWorldGen = hEngineWg;
+                mhActiveEngine = hActive;
+                mhPlanLean = hPlanLean;
+                mhPlatesReadyNear = hPlatesReady;
+                mhPlanInChannel = hInChannel;
+                mhPlanInCorridor = hInCorridor;
+                mhPlanWaterSurfaceY = hWaterY;
+                mhPlanBedY = hBedY;
+                mhPlanDistance = hDist;
+                mhPlanWidth = hWidth;
+                mhPlanBankBlend = hBankBlend;
+                mhLakeAt = hLakeAt;
+                mhLakeLevel = hLakeLevel;
+                mhLakeDigDepth = hLakeDigDepth;
+                bridgeAvailable = true;
+                return true;
+            } finally {
+                bridgeLookupAttempted = true;
             }
         }
-
-        mhEngineIfPresent = hIfPresent;
-        mhEngineFromWorldGen = hEngineWg;
-        mhActiveEngine = hActive;
-        mhPlanLean = hPlanLean;
-        mhPlatesReadyNear = hPlatesReady;
-        mhPlanInChannel = hInChannel;
-        mhPlanInCorridor = hInCorridor;
-        mhPlanWaterSurfaceY = hWaterY;
-        mhPlanBedY = hBedY;
-        mhPlanDistance = hDist;
-        mhPlanWidth = hWidth;
-        mhPlanBankBlend = hBankBlend;
-        mhLakeAt = hLakeAt;
-        mhLakeLevel = hLakeLevel;
-        mhLakeDigDepth = hLakeDigDepth;
-        bridgeAvailable = true;
-        return true;
     }
 
     /**

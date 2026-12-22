@@ -4,6 +4,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -72,7 +73,16 @@ final class SeedTierDetector {
             try {
                 int h = gen.getBaseHeight(xz[0], xz[1], Heightmap.Types.WORLD_SURFACE_WG, heightAccessor, rs);
                 if (h > minY && h <= maxY) {
-                    return LodTerrainProvider.Tier.BASE_COLUMN;
+                    NoiseColumn col = gen.getBaseColumn(xz[0], xz[1], heightAccessor, rs);
+                    if (col != null) {
+                        int probeTop = Math.min(maxY - 1, h);
+                        int probeBot = Math.max(minY, h - 8);
+                        for (int y = probeTop; y >= probeBot; y--) {
+                            if (!col.getBlock(y).isAir()) {
+                                return LodTerrainProvider.Tier.BASE_COLUMN;
+                            }
+                        }
+                    }
                 }
             } catch (Throwable ignored) {
             }

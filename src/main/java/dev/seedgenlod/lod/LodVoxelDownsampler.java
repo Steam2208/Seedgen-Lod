@@ -507,7 +507,7 @@ public final class LodVoxelDownsampler {
                         continue;
                     }
                     int a = (c >>> 24) & 0xFF;
-                    if (a == LodSection.TAG_CROSS) {
+                    if (LodSection.baseShapeTag(a) == LodSection.TAG_CROSS) {
                         continue;
                     }
                     if (foliageOnly && a != LodSection.TAG_FOLIAGE_OPAQUE) {
