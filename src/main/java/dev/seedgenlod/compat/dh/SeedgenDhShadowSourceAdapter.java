@@ -30,6 +30,14 @@ public final class SeedgenDhShadowSourceAdapter {
             "\\b(imageStore|imageAtomic(?:Max|Min|Add|Or|And|Xor|Exchange|CompSwap))\\s*\\("
     );
 
+    private static final Pattern SIGNED_IMAGE_DECL = Pattern.compile(
+            "\\biimage\\w*\\s+([A-Za-z_]\\w*)\\b"
+    );
+
+    private static final Pattern UNSIGNED_IMAGE_DECL = Pattern.compile(
+            "\\buimage\\w*\\s+([A-Za-z_]\\w*)\\b"
+    );
+
     private static final Pattern VERSION_LINE = Pattern.compile("(?m)^[ \\t]*#version\\s+([^\\r\\n]+)$");
 
     private static boolean resolverReflectInit = false;
@@ -183,17 +191,68 @@ public final class SeedgenDhShadowSourceAdapter {
             }
             out.append(source, cursor, start);
             String fn = m.group(1);
-            boolean standaloneStmt = isFollowedBySemicolon(source, closeParen + 1);
+            boolean standaloneStmt = isFollowedBySemicolon(source, closeParen + 1)
+                    && !isPrecededByExpressionContext(source, start);
             if ("imageStore".equals(fn) || standaloneStmt) {
                 // Leave trailing ';' so it compiles cleanly even inside an unbraced if (...) branch.
                 out.append("0");
             } else {
-                out.append("0u");
+                out.append(isSignedAtomicContext(source, start, openParen, closeParen) ? "0" : "0u");
             }
             cursor = closeParen + 1;
         }
         out.append(source, cursor, source.length());
         return out.toString();
+    }
+
+    private static boolean isPrecededByExpressionContext(String s, int start) {
+        int i = start - 1;
+        while (i >= 0 && Character.isWhitespace(s.charAt(i))) {
+            i--;
+        }
+        if (i < 0) {
+            return false;
+        }
+        char c = s.charAt(i);
+        if (c == '=' || c == '(' || c == ',' || c == '?' || c == ':'
+                || c == '+' || c == '-' || c == '*' || c == '/' || c == '%'
+                || c == '&' || c == '|' || c == '^' || c == '<' || c == '>'
+                || c == '!' || c == '~' || c == '[') {
+            return true;
+        }
+        if (Character.isJavaIdentifierPart(c)) {
+            int wordEnd = i + 1;
+            int wordStart = i;
+            while (wordStart > 0 && Character.isJavaIdentifierPart(s.charAt(wordStart - 1))) {
+                wordStart--;
+            }
+            String word = s.substring(wordStart, wordEnd);
+            return "return".equals(word);
+        }
+        return false;
+    }
+
+    private static boolean isSignedAtomicContext(String source, int callStart, int openParen, int closeParen) {
+        String args = source.substring(openParen + 1, closeParen);
+        int comma = args.indexOf(',');
+        String firstArg = (comma >= 0 ? args.substring(0, comma) : args).trim();
+        if (!firstArg.isEmpty()) {
+            Matcher uMatcher = UNSIGNED_IMAGE_DECL.matcher(source);
+            while (uMatcher.find()) {
+                if (firstArg.equals(uMatcher.group(1))) {
+                    return false;
+                }
+            }
+            Matcher iMatcher = SIGNED_IMAGE_DECL.matcher(source);
+            while (iMatcher.find()) {
+                if (firstArg.equals(iMatcher.group(1))) {
+                    return true;
+                }
+            }
+        }
+        int lineStart = source.lastIndexOf('\n', Math.max(0, callStart - 1)) + 1;
+        String prefix = source.substring(lineStart, callStart).trim();
+        return prefix.startsWith("int ") || prefix.startsWith("int\t");
     }
 
     private static int findMatchingParen(String s, int openIdx) {
