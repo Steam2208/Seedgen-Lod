@@ -122,6 +122,7 @@ public final class LodWorldPyramid implements AutoCloseable {
 
     private volatile int priorityCenterChunkX = 0;
     private volatile int priorityCenterChunkZ = 0;
+    private volatile int seaLevel = 63;
     private final AtomicInteger minWorldY = new AtomicInteger(-64);
     private final AtomicInteger maxWorldY = new AtomicInteger(320);
 
@@ -171,6 +172,14 @@ public final class LodWorldPyramid implements AutoCloseable {
     public void setPriorityCenterChunk(int chunkX, int chunkZ) {
         this.priorityCenterChunkX = chunkX;
         this.priorityCenterChunkZ = chunkZ;
+    }
+
+    public int getSeaLevel() {
+        return seaLevel;
+    }
+
+    public void setSeaLevel(int seaLevel) {
+        this.seaLevel = seaLevel;
     }
 
     public void requeueDirtyMesh(long key) {
@@ -436,6 +445,7 @@ public final class LodWorldPyramid implements AutoCloseable {
         lifecycleLock.readLock().lock();
         try {
             if (closed) return;
+            this.seaLevel = col.seaLevel();
             ingestor.ingestDirectLodColumnLocked(col);
         } finally {
             lifecycleLock.readLock().unlock();
@@ -450,6 +460,7 @@ public final class LodWorldPyramid implements AutoCloseable {
         lifecycleLock.readLock().lock();
         try {
             if (closed) return;
+            this.seaLevel = fast.seaLevel();
             ingestor.ingestFastSurfaceLocked(fast);
         } finally {
             lifecycleLock.readLock().unlock();
@@ -734,6 +745,9 @@ public final class LodWorldPyramid implements AutoCloseable {
             DataLayer[] blockLightSections = null;
             long[][][] neighborBorderOpaque = null;
             if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
+                if (levelChunk.getLevel() != null) {
+                    this.seaLevel = levelChunk.getLevel().getSeaLevel();
+                }
                 curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
                 neighborBorderOpaque = captureNeighborBorderOpaque(levelChunk, chunk.getSections());
                 if (levelChunk.isLightCorrect()) {
@@ -968,15 +982,93 @@ public final class LodWorldPyramid implements AutoCloseable {
                         int[] diskColors;
                         long[] diskUvs;
                         int[] diskSubBoxes;
+                        boolean diskHasSky;
+                        boolean diskHasBlockLight;
+                        byte[] diskSky = null;
+                        byte[] diskBlockLight = null;
                         synchronized (sec) {
                             diskColors = sec.exportColorsForDisk();
                             diskUvs = sec.exportUvsForDisk();
                             diskSubBoxes = sec.exportSubBoxesForDisk();
+                            diskHasSky = sec.hasSkyLights();
+                            if (diskHasSky) {
+                                diskSky = new byte[LodSection.VOLUME];
+                                sec.extractSkyLightsToScratch(diskSky);
+                            }
+                            diskHasBlockLight = sec.hasBlockLights();
+                            if (diskHasBlockLight) {
+                                diskBlockLight = new byte[LodSection.VOLUME];
+                                sec.extractBlockLightsToScratch(diskBlockLight);
+                            }
                         }
                         boolean changed;
                         synchronized (existing) {
                             boolean prevDirtyDisk = existing.isDirtyDisk();
                             changed = existing.fillCoarseColumns(diskColors, diskUvs, diskSubBoxes);
+                            if (existing.getRefinedColCount() < 256) {
+                                if (diskHasSky && diskSky != null) {
+                                    if (existing.getRefinedColCount() == 0 && !existing.hasSkyLights()) {
+                                        existing.setSkyLightGrid(diskSky);
+                                        changed = true;
+                                    } else {
+                                        byte[] mergedSky = new byte[LodSection.VOLUME];
+                                        if (existing.hasSkyLights()) {
+                                            existing.extractSkyLightsToScratch(mergedSky);
+                                        } else {
+                                            Arrays.fill(mergedSky, (byte) 15);
+                                        }
+                                        boolean skyChanged = false;
+                                        for (int z = 0; z < LodSection.SIZE; z++) {
+                                            for (int x = 0; x < LodSection.SIZE; x++) {
+                                                if (existing.isColumnRefined(x, z)) {
+                                                    continue;
+                                                }
+                                                for (int y = 0; y < LodSection.SIZE; y++) {
+                                                    int idx = LodSection.index(x, y, z);
+                                                    if (mergedSky[idx] != diskSky[idx]) {
+                                                        mergedSky[idx] = diskSky[idx];
+                                                        skyChanged = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (skyChanged) {
+                                            existing.setSkyLightGrid(mergedSky);
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                if (diskHasBlockLight && diskBlockLight != null) {
+                                    if (existing.getRefinedColCount() == 0 && !existing.hasBlockLights()) {
+                                        if (existing.updateBlockLightGrid(diskBlockLight)) {
+                                            changed = true;
+                                        }
+                                    } else {
+                                        byte[] mergedBl = new byte[LodSection.VOLUME];
+                                        if (existing.hasBlockLights()) {
+                                            existing.extractBlockLightsToScratch(mergedBl);
+                                        }
+                                        boolean blChanged = false;
+                                        for (int z = 0; z < LodSection.SIZE; z++) {
+                                            for (int x = 0; x < LodSection.SIZE; x++) {
+                                                if (existing.isColumnRefined(x, z)) {
+                                                    continue;
+                                                }
+                                                for (int y = 0; y < LodSection.SIZE; y++) {
+                                                    int idx = LodSection.index(x, y, z);
+                                                    if (mergedBl[idx] != diskBlockLight[idx]) {
+                                                        mergedBl[idx] = diskBlockLight[idx];
+                                                        blChanged = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (blChanged && existing.updateBlockLightGrid(mergedBl)) {
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            }
                             if (!prevDirtyDisk && changed) {
                                 existing.clearDirtyDisk();
                             }
@@ -2031,6 +2123,7 @@ public final class LodWorldPyramid implements AutoCloseable {
             }
             sections.clear();
             colSyBounds.clear();
+            seaLevel = 63;
             minWorldY.set(-64);
             maxWorldY.set(320);
             dirtyMeshKeys.clear();

@@ -150,6 +150,7 @@ public final class LodSection implements AutoCloseable {
     private volatile int refinedColCount = 0;
     private byte originFlags = ORIGIN_SEEDGEN;
     private long revision = 0L;
+    private volatile long contentVersion = 0L;
     private volatile boolean dirtyMesh = true;
     private volatile boolean dirtyDisk = false;
     private volatile boolean closed = false;
@@ -505,6 +506,7 @@ public final class LodSection implements AutoCloseable {
                 hasSubBoxes = false;
                 hasBlockIds = false;
             }
+            contentVersion++;
             dirtyMesh = true;
             dirtyDisk = true;
             return;
@@ -561,6 +563,7 @@ public final class LodSection implements AutoCloseable {
             releaseAllNativeLocked();
             hasSubBoxes = false;
             hasBlockIds = false;
+            contentVersion++;
             dirtyMesh = true;
             dirtyDisk = true;
             return;
@@ -571,6 +574,7 @@ public final class LodSection implements AutoCloseable {
         if (OffHeapSlabArena.isValidHandle(oldRef)) {
             pool.release(oldRef);
         }
+        contentVersion++;
         dirtyMesh = true;
         dirtyDisk = true;
     }
@@ -610,6 +614,7 @@ public final class LodSection implements AutoCloseable {
             nonEmptyCount = 0;
             hasSubBoxes = false;
             hasBlockIds = false;
+            contentVersion++;
             dirtyMesh = true;
             dirtyDisk = true;
             return;
@@ -685,6 +690,7 @@ public final class LodSection implements AutoCloseable {
         this.nonEmptyCount = totalNonEmpty;
         this.hasSubBoxes = anySub;
         this.hasBlockIds = anyBid;
+        this.contentVersion++;
         this.dirtyMesh = true;
         this.dirtyDisk = true;
     }
@@ -729,6 +735,7 @@ public final class LodSection implements AutoCloseable {
             this.nonEmptyCount = 0;
             this.hasSubBoxes = false;
             this.hasBlockIds = false;
+            this.contentVersion++;
             this.dirtyMesh = true;
             this.dirtyDisk = true;
             return;
@@ -752,6 +759,7 @@ public final class LodSection implements AutoCloseable {
         this.nonEmptyCount = totalNonEmpty;
         this.hasSubBoxes = anySub;
         this.hasBlockIds = anyBid;
+        this.contentVersion++;
         this.dirtyMesh = true;
         this.dirtyDisk = true;
     }
@@ -1107,6 +1115,7 @@ public final class LodSection implements AutoCloseable {
         if (!any) {
             if (this.blockLights != null) {
                 this.blockLights = null;
+                this.contentVersion++;
                 this.dirtyMesh = true;
                 this.dirtyDisk = true;
                 return true;
@@ -1120,6 +1129,7 @@ public final class LodSection implements AutoCloseable {
             this.blockLights = new byte[VOLUME];
         }
         System.arraycopy(src, 0, this.blockLights, 0, VOLUME);
+        this.contentVersion++;
         this.dirtyMesh = true;
         this.dirtyDisk = true;
         return true;
@@ -1257,6 +1267,7 @@ public final class LodSection implements AutoCloseable {
             if (this.skyLightUniform != -1 || this.skyLights != null) {
                 this.skyLightUniform = -1;
                 this.skyLights = null;
+                this.contentVersion++;
                 this.dirtyMesh = true;
                 this.dirtyDisk = true;
             }
@@ -1275,6 +1286,7 @@ public final class LodSection implements AutoCloseable {
             if (this.skyLightUniform != (byte) first || this.skyLights != null) {
                 this.skyLightUniform = (byte) first;
                 this.skyLights = null;
+                this.contentVersion++;
                 this.dirtyMesh = true;
                 this.dirtyDisk = true;
             }
@@ -1289,6 +1301,7 @@ public final class LodSection implements AutoCloseable {
         if (this.skyLightUniform != -2 || this.skyLights == null || !Arrays.equals(this.skyLights, packed)) {
             this.skyLightUniform = -2;
             this.skyLights = packed;
+            this.contentVersion++;
             this.dirtyMesh = true;
             this.dirtyDisk = true;
         }
@@ -1466,6 +1479,7 @@ public final class LodSection implements AutoCloseable {
         curveModelQuads = null;
         curveQuadsBySource = null;
         nonEmptyCount = 0;
+        contentVersion++;
         dirtyMesh = true;
         dirtyDisk = true;
     }
@@ -1480,6 +1494,7 @@ public final class LodSection implements AutoCloseable {
     @Override
     public synchronized void close() {
         closed = true;
+        contentVersion++;
         denseStaging = null;
         blockLights = null;
         skyLightUniform = -1;
@@ -1550,6 +1565,10 @@ public final class LodSection implements AutoCloseable {
 
     public synchronized long incrementRevision() {
         return ++this.revision;
+    }
+
+    public long getContentVersion() {
+        return contentVersion;
     }
 
     public boolean isEmpty() {

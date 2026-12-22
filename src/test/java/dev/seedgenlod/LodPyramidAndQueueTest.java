@@ -2563,4 +2563,122 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void tryLoadColumnFromDiskPreservesSkyAndBlockLightWhenMergingCoarseSection(@TempDir Path tempDir) {
+        int coarseStone = (LodSection.TAG_OPAQUE << 24) | 0x00666666;
+        int detailGrass = (LodSection.TAG_OPAQUE << 24) | 0x0055AA44;
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir)) {
+            try (LodSection diskSec = new LodSection(1, 0, 2, 0)) {
+                int[] colors = new int[LodSection.VOLUME];
+                long[] uvs = new long[LodSection.VOLUME];
+                byte[] sky = new byte[LodSection.VOLUME];
+                byte[] bl = new byte[LodSection.VOLUME];
+                Arrays.fill(colors, coarseStone);
+                Arrays.fill(sky, (byte) 7);
+                bl[LodSection.index(10, 4, 10)] = 11;
+                diskSec.fillFromArray(colors, uvs);
+                diskSec.setSkyLightGrid(sky);
+                diskSec.setBlockLightGrid(bl);
+                storage.saveColumn(1, 0, 0, List.of(diskSec));
+            }
+
+            try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+                pyramid.setStorage(storage);
+                // Populate ONLY quadrant (0..7, 0..7) of LOD1 via LOD0 (0, 0)
+                int[] dColors = new int[LodSection.VOLUME];
+                long[] dUvs = new long[LodSection.VOLUME];
+                dColors[LodSection.index(4, 4, 4)] = detailGrass;
+                pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                        0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, dColors, dUvs))
+                ));
+                LodSection lod1 = pyramid.getSection(1, 0, 2, 0);
+                assertNotNull(lod1);
+                assertEquals(0, lod1.get(10, 4, 10));
+
+                // Merge coarse LOD1 section from disk into partially refined RAM section
+                assertEquals(true, pyramid.tryLoadColumnFromDisk(1, 0, 0));
+                assertEquals(coarseStone, lod1.get(10, 4, 10), "Unrefined voxel must merge from disk");
+                assertEquals(7, lod1.getSkyLight(10, 4, 10), "Coarse disk skyLight must be preserved on merge");
+                assertEquals(11, lod1.getBlockLight(10, 4, 10), "Coarse disk blockLight must be preserved on merge");
+                assertEquals(detailGrass, lod1.get(2, 2, 2), "Refined LOD0 quadrant must stay intact");
+            }
+        }
+    }
+
+    @Test
+    void clearStaleParentSkyQuadrantsClearsLod5ToLod7AndPreservesPopulatedSiblings() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x00777777;
+            // Authoritative LOD0 ground at (0, 4, 0)
+            LodSection lod0 = pyramid.getOrCreateSection(0, 0, 4, 0);
+            lod0.set(4, 4, 4, stone, 1L);
+
+            // Stale coarse roofs in LOD5 (py=3 -> sy 6..7) and LOD7 (py=1 -> sy 8..15)
+            LodSection lod5 = pyramid.getOrCreateSection(5, 0, 0, 0);
+            lod5.set(0, 3, 0, stone, 1L);
+            LodSection lod7 = pyramid.getOrCreateSection(7, 0, 0, 0);
+            lod7.set(0, 1, 0, stone, 1L);
+
+            // Also place a populated sibling mountain at LOD0 (1, 6, 0) sharing LOD5 voxel (0, 3, 0)
+            LodSection siblingMountain = pyramid.getOrCreateSection(0, 1, 6, 0);
+            siblingMountain.set(2, 2, 2, stone, 1L);
+
+            Field propField = LodWorldPyramid.class.getDeclaredField("propagator");
+            propField.setAccessible(true);
+            Object propagator = propField.get(pyramid);
+            Method clearSky = propagator.getClass().getDeclaredMethod(
+                    "clearStaleParentSkyQuadrants", int.class, int.class, int.class);
+            clearSky.setAccessible(true);
+
+            // First call: LOD5 (0,3,0) has populated sibling at (1,6,0), while LOD7 (0,1,0) is empty -> LOD7 clears, LOD5 stays
+            clearSky.invoke(propagator, 0, 0, 4);
+            assertEquals(stone, lod5.get(0, 3, 0), "LOD5 voxel covered by populated sibling chunk must be preserved");
+            assertEquals(0, lod7.get(0, 1, 0), "Stale LOD7 sky roof with no populated children must be cleared");
+
+            // Remove sibling mountain and clear again -> LOD5 stale roof must now clear
+            siblingMountain.clear();
+            clearSky.invoke(propagator, 0, 0, 4);
+            assertEquals(0, lod5.get(0, 3, 0), "Stale LOD5 sky roof must be cleared once no sibling chunks occupy it");
+        }
+    }
+
+    @Test
+    void blockLightSolverConcurrentOverlappingSolvesMergeWithoutClobber() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int glowstone = (LodSection.TAG_EMISSIVE_OPAQUE << 24) | 0x00FFEEAA;
+            LodSection left = pyramid.getOrCreateSection(0, -1, 4, 0);
+            left.set(15, 8, 8, glowstone, 1L);
+            LodSection center = pyramid.getOrCreateSection(0, 0, 4, 0);
+            center.set(8, 0, 8, (LodSection.TAG_OPAQUE << 24) | 0x00555555, 1L);
+            LodSection right = pyramid.getOrCreateSection(0, 1, 4, 0);
+            right.set(0, 8, 8, glowstone, 1L);
+
+            Method solveSec = LodWorldPyramid.class.getDeclaredMethod(
+                    "propagateBlockLightForSection", int.class, int.class, int.class, int.class, boolean.class);
+            solveSec.setAccessible(true);
+
+            java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newFixedThreadPool(2);
+            for (int iter = 0; iter < 10; iter++) {
+                center.setBlockLightGrid(null);
+                java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+                var f1 = exec.submit(() -> {
+                    start.await();
+                    solveSec.invoke(pyramid, 0, -1, 4, 0, false);
+                    return null;
+                });
+                var f2 = exec.submit(() -> {
+                    start.await();
+                    solveSec.invoke(pyramid, 0, 1, 4, 0, false);
+                    return null;
+                });
+                start.countDown();
+                f1.get();
+                f2.get();
+                assertEquals(14, center.getBlockLight(0, 8, 8), "Left lamp light in center must not be clobbered");
+                assertEquals(14, center.getBlockLight(15, 8, 8), "Right lamp light in center must not be clobbered");
+            }
+            exec.shutdownNow();
+        }
+    }
+
 }
