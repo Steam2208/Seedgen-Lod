@@ -78,7 +78,7 @@ public final class ExactSeedTreePlacer {
     @Nullable
     private final ServerLevel serverLevel;
     private final LevelHeightAccessor heightAccessor;
-    private final DimensionType overworldDimType;
+    private final DimensionType dimensionType;
     private final Registry<Biome> biomeRegistry;
     private final BlockPalette palette;
     private final NoiseGraphCompiler.CompiledTerrainEvaluator terrain;
@@ -106,8 +106,14 @@ public final class ExactSeedTreePlacer {
         this.registries = registries;
         this.serverLevel = serverLevel;
         this.heightAccessor = heightAccessor;
-        this.overworldDimType = registries.registryOrThrow(Registries.DIMENSION_TYPE)
-                .getOrThrow(BuiltinDimensionTypes.OVERWORLD);
+        if (serverLevel != null) {
+            this.dimensionType = serverLevel.dimensionType();
+        } else if (heightAccessor instanceof net.minecraft.world.level.Level level) {
+            this.dimensionType = level.dimensionType();
+        } else {
+            this.dimensionType = registries.registryOrThrow(Registries.DIMENSION_TYPE)
+                    .getOrThrow(BuiltinDimensionTypes.OVERWORLD);
+        }
         this.biomeRegistry = registries.registryOrThrow(Registries.BIOME);
         this.palette = palette;
         this.terrain = terrain;
@@ -155,6 +161,12 @@ public final class ExactSeedTreePlacer {
         boolean[] mask = new boolean[features.size()];
         for (int i = 0; i < features.size(); i++) {
             ResourceLocation key = placedReg.getKey(features.get(i));
+            if (stepOrdinal == LOCAL_MOD_STEP
+                    && CompatFlags.HAS_STREAMS_REFLOWING
+                    && key != null
+                    && StreamsReflowingRunner.MOD_ID.equals(key.getNamespace())) {
+                continue;
+            }
             String path = key != null ? key.getPath().toLowerCase(Locale.ROOT) : "";
             if (path.contains("ore_") || path.contains("infested") || path.contains("spring_")
                     || path.contains("monster_room")) {
@@ -202,7 +214,7 @@ public final class ExactSeedTreePlacer {
                 generator,
                 registries,
                 serverLevel,
-                overworldDimType,
+                dimensionType,
                 biomeRegistry,
                 heightAccessor,
                 palette,
@@ -532,7 +544,7 @@ public final class ExactSeedTreePlacer {
                 || path.contains("pumpkin") || path.contains("melon") || path.contains("berry")
                 || path.contains("glow_lichen") || path.contains("vine") || path.contains("dripleaf")
                 || path.contains("lily") || path.contains("cactus") || path.contains("dead_bush")
-                || path.contains("pink_petals") || path.contains("sea_pickle") || path.contains(" moss");
+                || path.contains("pink_petals") || path.contains("sea_pickle") || path.contains("moss");
     }
 }
 
