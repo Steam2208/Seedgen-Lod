@@ -13,6 +13,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Zstd-compressed packed region storage (.sreg) storing all LOD0..LOD7 columns inside 32x32-chunk
@@ -27,15 +28,17 @@ public final class LodRegionStorage implements AutoCloseable {
     public static final int FORMAT_VERSION = 44;
     private static final int REGION_CHUNKS_SHIFT = 5; // 32 chunks = 512 blocks
     private static final int MAX_OPEN_REGIONS = 48;
+    private static final int MAX_EVICTION_RETRIES = 64;
     private static final long COMPACTION_MIN_DEAD_BYTES = 256L * 1024L;
 
     private final Path baseDir;
     private final Path regionsDir;
     private volatile long expectedContentStamp = 0L;
+    private volatile boolean closed = false;
 
     private final Object regionsLock = new Object();
     private final LinkedHashMap<Long, LodRegionFile> openRegions = new LinkedHashMap<>(32, 0.75f, true);
-    private long compactionCount = 0L;
+    private final AtomicLong compactionCount = new AtomicLong(0L);
 
     public LodRegionStorage(String worldKey, String dimensionId) {
         String safeWorld = sanitize(worldKey);
@@ -106,18 +109,27 @@ public final class LodRegionStorage implements AutoCloseable {
     }
 
     public boolean hasColumn(int lodLevel, int sx, int sz) {
+        if (closed) {
+            return false;
+        }
         Path path = getRegionFilePath(lodLevel, sx, sz);
         if (!Files.exists(path)) {
             return false;
         }
-        LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, false);
-        if (region == null) {
-            return false;
-        }
         long colKey = LodWorldPyramid.packKey(lodLevel, sx, 0, sz);
-        synchronized (region) {
-            return region.toc.containsKey(colKey);
+        for (int attempt = 0; attempt < MAX_EVICTION_RETRIES && !closed; attempt++) {
+            LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, false);
+            if (region == null) {
+                return false;
+            }
+            synchronized (region) {
+                if (region.evicted) {
+                    continue;
+                }
+                return region.toc.containsKey(colKey);
+            }
         }
+        return false;
     }
 
     public void deleteColumn(int lodLevel, int sx, int sz) {
@@ -129,29 +141,41 @@ public final class LodRegionStorage implements AutoCloseable {
     }
 
     private void deleteColumn(int lodLevel, int sx, int sz, boolean deferTocFlush) {
-        LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, false);
-        if (region == null) {
+        if (closed) {
             return;
         }
         long colKey = LodWorldPyramid.packKey(lodLevel, sx, 0, sz);
-        synchronized (region) {
-            LodRegionFile.TocEntry removed = region.toc.remove(colKey);
-            if (removed == null) {
+        for (int attempt = 0; attempt < MAX_EVICTION_RETRIES && !closed; attempt++) {
+            LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, false);
+            if (region == null) {
                 return;
             }
-            if (removed.compressedLen > 0) {
-                region.liveBytes = Math.max(0L, region.liveBytes - removed.compressedLen);
-                region.deadBytes += removed.compressedLen;
-            }
-            if (deferTocFlush) {
-                region.tocDirty = true;
+            synchronized (region) {
+                if (region.evicted) {
+                    continue;
+                }
+                if (region.channel == null || !region.channel.isOpen()) {
+                    return;
+                }
+                LodRegionFile.TocEntry removed = region.toc.remove(colKey);
+                if (removed == null) {
+                    return;
+                }
+                if (removed.compressedLen > 0) {
+                    region.liveBytes = Math.max(0L, region.liveBytes - removed.compressedLen);
+                    region.deadBytes += removed.compressedLen;
+                }
+                if (deferTocFlush) {
+                    region.tocDirty = true;
+                    return;
+                }
+                try {
+                    region.flushTocAndHeader();
+                    maybeCompactRegionLocked(region);
+                } catch (IOException e) {
+                    SeedgenLodMod.LOGGER.debug("Failed to delete LOD column ({}, {}, {}) from region", lodLevel, sx, sz, e);
+                }
                 return;
-            }
-            try {
-                region.flushTocAndHeader();
-                maybeCompactRegionLocked(region);
-            } catch (IOException e) {
-                SeedgenLodMod.LOGGER.debug("Failed to delete LOD column ({}, {}, {}) from region", lodLevel, sx, sz, e);
             }
         }
     }
@@ -193,26 +217,38 @@ public final class LodRegionStorage implements AutoCloseable {
             long revision,
             boolean deferTocFlush
     ) {
-        LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, true);
-        if (region == null) {
+        if (closed) {
             return;
         }
         long colKey = LodWorldPyramid.packKey(lodLevel, sx, 0, sz);
         try {
             if (sections.isEmpty()) {
-                synchronized (region) {
-                    LodRegionFile.TocEntry old = region.toc.get(colKey);
-                    if (old != null && old.compressedLen > 0) {
-                        region.liveBytes = Math.max(0L, region.liveBytes - old.compressedLen);
-                        region.deadBytes += old.compressedLen;
+                for (int attempt = 0; attempt < MAX_EVICTION_RETRIES && !closed; attempt++) {
+                    LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, true);
+                    if (region == null) {
+                        return;
                     }
-                    region.toc.put(colKey, new LodRegionFile.TocEntry(
-                            colKey, -1L, 0, 0, 0, revision, originFlags, (byte) LodRegionFile.ENTRY_FLAG_EMPTY));
-                    if (deferTocFlush) {
-                        region.tocDirty = true;
-                    } else {
-                        region.flushTocAndHeader();
-                        maybeCompactRegionLocked(region);
+                    synchronized (region) {
+                        if (region.evicted) {
+                            continue;
+                        }
+                        if (region.channel == null || !region.channel.isOpen()) {
+                            return;
+                        }
+                        LodRegionFile.TocEntry old = region.toc.get(colKey);
+                        if (old != null && old.compressedLen > 0) {
+                            region.liveBytes = Math.max(0L, region.liveBytes - old.compressedLen);
+                            region.deadBytes += old.compressedLen;
+                        }
+                        region.toc.put(colKey, new LodRegionFile.TocEntry(
+                                colKey, -1L, 0, 0, 0, revision, originFlags, (byte) LodRegionFile.ENTRY_FLAG_EMPTY));
+                        if (deferTocFlush) {
+                            region.tocDirty = true;
+                        } else {
+                            region.flushTocAndHeader();
+                            maybeCompactRegionLocked(region);
+                        }
+                        return;
                     }
                 }
                 return;
@@ -224,28 +260,38 @@ public final class LodRegionStorage implements AutoCloseable {
             byte[] compressed = LodColumnCodec.compressPayload(rawPayload, useDict);
             byte eFlags = (byte) (useDict ? LodRegionFile.ENTRY_FLAG_USED_DICT : 0);
 
-            synchronized (region) {
-                if (region.channel == null || !region.channel.isOpen()) {
-                    region.reopen(expectedContentStamp);
+            for (int attempt = 0; attempt < MAX_EVICTION_RETRIES && !closed; attempt++) {
+                LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, true);
+                if (region == null) {
+                    return;
                 }
-                long writeOffset = Math.max(LodRegionFile.HEADER_BYTES, region.dataEnd);
-                LodRegionFile.writeFully(region.channel, ByteBuffer.wrap(compressed), writeOffset);
-                LodRegionFile.TocEntry prev = region.toc.put(
-                        colKey,
-                        new LodRegionFile.TocEntry(
-                                colKey, writeOffset, compressed.length, rawPayload.length, rawCrc, revision, originFlags, eFlags)
-                );
-                if (prev != null && prev.compressedLen > 0) {
-                    region.liveBytes = Math.max(0L, region.liveBytes - prev.compressedLen);
-                    region.deadBytes += prev.compressedLen;
-                }
-                region.liveBytes += compressed.length;
-                region.dataEnd = writeOffset + compressed.length;
-                if (deferTocFlush) {
-                    region.tocDirty = true;
-                } else {
-                    region.flushTocAndHeader();
-                    maybeCompactRegionLocked(region);
+                synchronized (region) {
+                    if (region.evicted) {
+                        continue;
+                    }
+                    if (region.channel == null || !region.channel.isOpen()) {
+                        return;
+                    }
+                    long writeOffset = Math.max(LodRegionFile.HEADER_BYTES, region.dataEnd);
+                    LodRegionFile.writeFully(region.channel, ByteBuffer.wrap(compressed), writeOffset);
+                    LodRegionFile.TocEntry prev = region.toc.put(
+                            colKey,
+                            new LodRegionFile.TocEntry(
+                                    colKey, writeOffset, compressed.length, rawPayload.length, rawCrc, revision, originFlags, eFlags)
+                    );
+                    if (prev != null && prev.compressedLen > 0) {
+                        region.liveBytes = Math.max(0L, region.liveBytes - prev.compressedLen);
+                        region.deadBytes += prev.compressedLen;
+                    }
+                    region.liveBytes += compressed.length;
+                    region.dataEnd = writeOffset + compressed.length;
+                    if (deferTocFlush) {
+                        region.tocDirty = true;
+                    } else {
+                        region.flushTocAndHeader();
+                        maybeCompactRegionLocked(region);
+                    }
+                    return;
                 }
             }
         } catch (IOException e) {
@@ -266,39 +312,53 @@ public final class LodRegionStorage implements AutoCloseable {
 
     @Nullable
     public LoadedColumn loadColumnWithMeta(int lodLevel, int sx, int sz, SvdagBrickPool targetPool) {
+        if (closed) {
+            return null;
+        }
         Path path = getRegionFilePath(lodLevel, sx, sz);
         if (!Files.exists(path)) {
             return null;
         }
-        LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, false);
-        if (region == null) {
-            return null;
-        }
         long colKey = LodWorldPyramid.packKey(lodLevel, sx, 0, sz);
-        byte[] compressed;
-        LodRegionFile.TocEntry entry;
-        synchronized (region) {
-            entry = region.toc.get(colKey);
-            if (entry == null) {
+        byte[] compressed = null;
+        LodRegionFile.TocEntry entry = null;
+        boolean readOk = false;
+        for (int attempt = 0; attempt < MAX_EVICTION_RETRIES && !closed; attempt++) {
+            LodRegionFile region = getOrOpenRegion(lodLevel, sx, sz, false);
+            if (region == null) {
                 return null;
             }
-            if ((entry.entryFlags & LodRegionFile.ENTRY_FLAG_EMPTY) != 0) {
-                return new LoadedColumn(Collections.emptyList(), entry.originFlags, entry.revision);
-            }
-            if (entry.compressedLen <= 0 || entry.uncompressedLen <= 0
-                    || entry.uncompressedLen > LodColumnCodec.MAX_UNCOMPRESSED_RECORD_BYTES) {
-                return null;
-            }
-            compressed = new byte[entry.compressedLen];
-            try {
-                if (region.channel == null || !region.channel.isOpen()) {
-                    region.reopen(expectedContentStamp);
+            synchronized (region) {
+                if (region.evicted) {
+                    continue;
                 }
-                LodRegionFile.readFully(region.channel, ByteBuffer.wrap(compressed), entry.dataOffset);
-            } catch (IOException e) {
-                SeedgenLodMod.LOGGER.debug("Failed to read LOD column ({}, {}, {}) from region", lodLevel, sx, sz, e);
-                return null;
+                entry = region.toc.get(colKey);
+                if (entry == null) {
+                    return null;
+                }
+                if ((entry.entryFlags & LodRegionFile.ENTRY_FLAG_EMPTY) != 0) {
+                    return new LoadedColumn(Collections.emptyList(), entry.originFlags, entry.revision);
+                }
+                if (entry.compressedLen <= 0 || entry.uncompressedLen <= 0
+                        || entry.uncompressedLen > LodColumnCodec.MAX_UNCOMPRESSED_RECORD_BYTES) {
+                    return null;
+                }
+                if (region.channel == null || !region.channel.isOpen()) {
+                    return null;
+                }
+                compressed = new byte[entry.compressedLen];
+                try {
+                    LodRegionFile.readFully(region.channel, ByteBuffer.wrap(compressed), entry.dataOffset);
+                    readOk = true;
+                    break;
+                } catch (IOException e) {
+                    SeedgenLodMod.LOGGER.debug("Failed to read LOD column ({}, {}, {}) from region", lodLevel, sx, sz, e);
+                    return null;
+                }
             }
+        }
+        if (!readOk || compressed == null || entry == null) {
+            return null;
         }
 
         try {
@@ -324,10 +384,13 @@ public final class LodRegionStorage implements AutoCloseable {
     }
 
     public long getCompactionCount() {
-        return compactionCount;
+        return compactionCount.get();
     }
 
     public void flushPendingTocs() {
+        if (closed) {
+            return;
+        }
         List<LodRegionFile> snapshot;
         synchronized (regionsLock) {
             if (openRegions.isEmpty()) {
@@ -337,7 +400,9 @@ public final class LodRegionStorage implements AutoCloseable {
         }
         for (LodRegionFile region : snapshot) {
             synchronized (region) {
-                flushIfDirtyLocked(region);
+                if (!region.evicted) {
+                    flushIfDirtyLocked(region);
+                }
             }
         }
     }
@@ -346,6 +411,9 @@ public final class LodRegionStorage implements AutoCloseable {
         synchronized (regionsLock) {
             for (LodRegionFile region : openRegions.values()) {
                 synchronized (region) {
+                    if (region.evicted) {
+                        continue;
+                    }
                     flushIfDirtyLocked(region);
                     try {
                         if (region.channel != null && region.channel.isOpen()) {
@@ -360,6 +428,7 @@ public final class LodRegionStorage implements AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
         synchronized (regionsLock) {
             closeOpenRegionsLocked();
         }
@@ -369,6 +438,7 @@ public final class LodRegionStorage implements AutoCloseable {
         for (LodRegionFile region : openRegions.values()) {
             synchronized (region) {
                 flushIfDirtyLocked(region);
+                region.evicted = true;
                 region.closeQuietly();
             }
         }
@@ -393,6 +463,9 @@ public final class LodRegionStorage implements AutoCloseable {
     private LodRegionFile getOrOpenRegion(int lodLevel, int sx, int sz, boolean createIfMissing) {
         long rKey = regionKey(lodLevel, sx, sz);
         synchronized (regionsLock) {
+            if (closed) {
+                return null;
+            }
             LodRegionFile cached = openRegions.get(rKey);
             if (cached != null) {
                 if (cached.contentStamp == this.expectedContentStamp || (this.expectedContentStamp == 0L)) {
@@ -401,6 +474,7 @@ public final class LodRegionStorage implements AutoCloseable {
                 openRegions.remove(rKey);
                 synchronized (cached) {
                     flushIfDirtyLocked(cached);
+                    cached.evicted = true;
                     cached.closeQuietly();
                 }
             }
@@ -416,6 +490,7 @@ public final class LodRegionStorage implements AutoCloseable {
                 it.remove();
                 synchronized (eldest.getValue()) {
                     flushIfDirtyLocked(eldest.getValue());
+                    eldest.getValue().evicted = true;
                     eldest.getValue().closeQuietly();
                 }
             }
@@ -443,7 +518,7 @@ public final class LodRegionStorage implements AutoCloseable {
             return;
         }
         region.compact();
-        compactionCount++;
+        compactionCount.incrementAndGet();
     }
 
     public static long combineContentStamp(long visualStamp, @Nullable Long worldSeed) {

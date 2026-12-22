@@ -2393,4 +2393,101 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void lodRegionFileRejectsOverflowingEntryCountWithoutException(@TempDir Path tempDir) throws Exception {
+        Path regionsDir = tempDir.resolve("regions");
+        Files.createDirectories(regionsDir);
+        Path sreg = regionsDir.resolve("r.0.0.sreg");
+
+        int[] maliciousCounts = {0x10000000, 0x04325C54};
+        for (int entryCount : maliciousCounts) {
+            java.nio.ByteBuffer rawToc = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            rawToc.putInt(entryCount);
+            rawToc.putInt(0);
+            byte[] tocRaw = rawToc.array();
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(tocRaw);
+            int tocCrc = (int) crc.getValue();
+            byte[] tocComp = com.github.luben.zstd.Zstd.compress(tocRaw, 3);
+
+            java.nio.ByteBuffer fileBuf = java.nio.ByteBuffer.allocate(64 + tocComp.length).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            fileBuf.putInt(0x53524547); // MAGIC "SREG"
+            fileBuf.putInt(LodRegionStorage.FORMAT_VERSION);
+            fileBuf.putLong(0L); // stamp
+            fileBuf.putLong(64L); // tocOffset
+            fileBuf.putInt(tocComp.length);
+            fileBuf.putInt(tocRaw.length);
+            fileBuf.putInt(tocCrc);
+            fileBuf.putLong(64L + tocComp.length); // dataEnd
+            fileBuf.putLong(0L); // liveBytes
+            fileBuf.putLong(0L); // deadBytes
+            fileBuf.putInt(0); // flags
+            fileBuf.put(tocComp);
+            Files.write(sreg, fileBuf.array());
+
+            try (LodRegionStorage storage = new LodRegionStorage(tempDir)) {
+                assertNull(storage.loadColumn(0, 0, 0),
+                        "Corrupted TOC entryCount=" + Integer.toHexString(entryCount) + " must be rejected cleanly");
+            }
+        }
+    }
+
+    @Test
+    void lodRegionStorageConcurrentEvictionAcross64RegionsHasNoDualOpenOrNpe(@TempDir Path tempDir) throws Exception {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+            int regionCount = 64; // > MAX_OPEN_REGIONS (48)
+            int threads = 6;
+            java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newFixedThreadPool(threads);
+            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+            java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>(threads);
+            for (int t = 0; t < threads; t++) {
+                final int tid = t;
+                futures.add(exec.submit(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    for (int r = 0; r < regionCount; r++) {
+                        int sx = r * 32 + tid; // distinct column per thread in each of the 64 regions
+                        int sz = 0;
+                        int color = (LodSection.TAG_OPAQUE << 24) | ((r << 8) | (tid + 1));
+                        try (LodSection sec = new LodSection(pool, 0, sx, 4, sz)) {
+                            sec.set(1, 2, 3, color, 50L + r);
+                            storage.saveColumnDeferred(0, sx, sz, List.of(sec));
+                        }
+                        if ((r + tid) % 5 == 0) {
+                            storage.flushPendingTocs();
+                        }
+                        var loaded = storage.loadColumnWithMeta(0, sx, sz, pool);
+                        assertNotNull(loaded, "Saved column must be readable across concurrent region evictions");
+                        assertEquals(1, loaded.sections().size());
+                        assertEquals(color, loaded.sections().get(0).get(1, 2, 3));
+                        loaded.sections().forEach(LodSection::close);
+                    }
+                }));
+            }
+            start.countDown();
+            for (var f : futures) {
+                f.get();
+            }
+            exec.shutdownNow();
+            storage.flushPendingTocs();
+
+            // Verify persisted integrity across all 64 regions after concurrent eviction churn
+            for (int r = 0; r < regionCount; r++) {
+                int sx = r * 32;
+                int expected = (LodSection.TAG_OPAQUE << 24) | ((r << 8) | 1);
+                var loaded = storage.loadColumnWithMeta(0, sx, 0, pool);
+                assertNotNull(loaded);
+                assertEquals(1, loaded.sections().size());
+                assertEquals(expected, loaded.sections().get(0).get(1, 2, 3));
+                loaded.sections().forEach(LodSection::close);
+            }
+        }
+    }
+
 }
