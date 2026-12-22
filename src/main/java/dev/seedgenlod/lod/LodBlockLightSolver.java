@@ -21,6 +21,8 @@ public final class LodBlockLightSolver {
     private static final class SolverScratch {
         final int[][] colors = new int[SLOTS][LodSection.VOLUME];
         final byte[][] lights = new byte[SLOTS][LodSection.VOLUME];
+        final byte[][] initialLights = new byte[SLOTS][LodSection.VOLUME];
+        final byte[] mergeLights = new byte[LodSection.VOLUME];
         final long[] unusedUvs = new long[LodSection.VOLUME];
         final LodSection[] sections = new LodSection[SLOTS];
         final boolean[] loaded = new boolean[SLOTS];
@@ -94,9 +96,6 @@ public final class LodBlockLightSolver {
             boolean propagateUp
     ) {
         int step = Math.min(8, 1 << Math.min(3, level));
-        if (step >= 15) {
-            return 0;
-        }
 
         SolverScratch scratch = SCRATCH.get();
         Arrays.fill(scratch.sections, null);
@@ -340,12 +339,20 @@ public final class LodBlockLightSolver {
         LodSection sec = scratch.sections[slot];
         int[] cols = scratch.colors[slot];
         byte[] bl = scratch.lights[slot];
-        if (sec == null) {
+        byte[] initBl = scratch.initialLights[slot];
+        if (sec == null || sec.isClosed()) {
             Arrays.fill(cols, 0);
             Arrays.fill(bl, (byte) 0);
+            Arrays.fill(initBl, (byte) 0);
             return;
         }
         synchronized (sec) {
+            if (sec.isClosed()) {
+                Arrays.fill(cols, 0);
+                Arrays.fill(bl, (byte) 0);
+                Arrays.fill(initBl, (byte) 0);
+                return;
+            }
             if (sec.isEmpty()) {
                 Arrays.fill(cols, 0);
             } else {
@@ -357,6 +364,7 @@ public final class LodBlockLightSolver {
                 Arrays.fill(bl, (byte) 0);
             }
         }
+        System.arraycopy(bl, 0, initBl, 0, LodSection.VOLUME);
     }
 
     private static int commitModifiedSlots(
@@ -370,6 +378,7 @@ public final class LodBlockLightSolver {
             boolean propagateUp
     ) {
         int updated = 0;
+        byte[] mergeBuf = scratch.mergeLights;
         for (int slot = 0; slot < SLOTS; slot++) {
             if (!scratch.modified[slot]) {
                 continue;
@@ -387,19 +396,40 @@ public final class LodBlockLightSolver {
                     continue;
                 }
                 sec = pyramid.getOrCreateInternalSection(key, level, tx, ty, tz);
+            } else if (sec.isClosed() || pyramid.getInternalSection(key) != sec) {
+                continue;
             }
+            byte[] computed = scratch.lights[slot];
+            byte[] initial = scratch.initialLights[slot];
             boolean changed;
             synchronized (sec) {
-                changed = sec.updateBlockLightGrid(scratch.lights[slot]);
+                if (sec.isClosed() || pyramid.getInternalSection(key) != sec) {
+                    continue;
+                }
+                if (sec.hasBlockLights()) {
+                    sec.extractBlockLightsToScratch(mergeBuf);
+                } else {
+                    Arrays.fill(mergeBuf, (byte) 0);
+                }
+                // Monotonic delta merge: apply only improvements from this BFS pass so concurrent
+                // overlapping 3x3x3 solves from adjacent chunks never clobber each other's light.
+                for (int i = 0; i < LodSection.VOLUME; i++) {
+                    int comp = computed[i] & 0xFF;
+                    int init = initial[i] & 0xFF;
+                    if (comp > init && comp > (mergeBuf[i] & 0xFF)) {
+                        mergeBuf[i] = (byte) comp;
+                    }
+                }
+                changed = sec.updateBlockLightGrid(mergeBuf);
             }
-            if (changed) {
+            if (changed && !sec.isClosed()) {
                 updated++;
                 if (!sec.isEmpty()) {
                     pyramid.markSectionMeshDirty(key);
                 }
                 pyramid.markNeighborMeshesDirty(level, tx, ty, tz);
                 pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(level, tx, 0, tz));
-                if (propagateUp && level < LodWorldPyramid.MAX_LOD_LEVEL) {
+                if (propagateUp && level < LodWorldPyramid.MAX_LOD_LEVEL && !sec.isClosed()) {
                     propagator.propagateUpward(level, tx, ty, tz, sec);
                 }
             }

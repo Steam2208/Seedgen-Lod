@@ -10,6 +10,7 @@ import javax.annotation.Nullable;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Off-heap SVDAG-backed 16x16x16 voxel section at a given LOD level (0..7).
@@ -129,13 +130,13 @@ public final class LodSection implements AutoCloseable {
 
     private final SvdagBrickPool pool;
     private long rootHandle = OffHeapSlabArena.NULL_HANDLE;
-    private boolean hasSubBoxes = false;
-    private boolean hasBlockIds = false;
+    private volatile boolean hasSubBoxes = false;
+    private volatile boolean hasBlockIds = false;
 
     @Nullable
-    private DenseStaging denseStaging = null;
+    private volatile DenseStaging denseStaging = null;
     @Nullable
-    private int[] curveModelQuads = null;
+    private volatile int[] curveModelQuads = null;
     @Nullable
     private Map<Long, int[]> curveQuadsBySource = null;
     @Nullable
@@ -144,14 +145,16 @@ public final class LodSection implements AutoCloseable {
     @Nullable
     private byte[] skyLights = null;
 
-    private int nonEmptyCount = 0;
+    private volatile int nonEmptyCount = 0;
     private final long[] refinedCols = new long[4]; // 256 bits, 1 per (x, z) column
-    private int refinedColCount = 0;
+    private volatile int refinedColCount = 0;
     private byte originFlags = ORIGIN_SEEDGEN;
     private long revision = 0L;
+    private volatile long contentVersion = 0L;
     private volatile boolean dirtyMesh = true;
     private volatile boolean dirtyDisk = false;
     private volatile boolean closed = false;
+    private final AtomicInteger meshInFlight = new AtomicInteger(0);
 
     public LodSection(int lodLevel, int sx, int sy, int sz) {
         this(DEFAULT_POOL, lodLevel, sx, sy, sz);
@@ -392,7 +395,8 @@ public final class LodSection implements AutoCloseable {
     }
 
     public boolean hasCurveModelQuads() {
-        return curveModelQuads != null && curveModelQuads.length >= BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD;
+        int[] quads = this.curveModelQuads;
+        return quads != null && quads.length >= BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD;
     }
 
     public synchronized boolean setCurveModelQuads(@Nullable int[] quads) {
@@ -502,6 +506,7 @@ public final class LodSection implements AutoCloseable {
                 hasSubBoxes = false;
                 hasBlockIds = false;
             }
+            contentVersion++;
             dirtyMesh = true;
             dirtyDisk = true;
             return;
@@ -558,6 +563,7 @@ public final class LodSection implements AutoCloseable {
             releaseAllNativeLocked();
             hasSubBoxes = false;
             hasBlockIds = false;
+            contentVersion++;
             dirtyMesh = true;
             dirtyDisk = true;
             return;
@@ -568,6 +574,7 @@ public final class LodSection implements AutoCloseable {
         if (OffHeapSlabArena.isValidHandle(oldRef)) {
             pool.release(oldRef);
         }
+        contentVersion++;
         dirtyMesh = true;
         dirtyDisk = true;
     }
@@ -589,7 +596,6 @@ public final class LodSection implements AutoCloseable {
         if (closed || pool.isClosed()) {
             return;
         }
-        this.denseStaging = null;
         int totalNonEmpty = 0;
         boolean anySub = false;
         boolean anyBid = false;
@@ -603,65 +609,88 @@ public final class LodSection implements AutoCloseable {
         }
 
         if (totalNonEmpty == 0) {
+            this.denseStaging = null;
             releaseAllNativeLocked();
             nonEmptyCount = 0;
             hasSubBoxes = false;
             hasBlockIds = false;
+            contentVersion++;
             dirtyMesh = true;
             dirtyDisk = true;
             return;
         }
 
-        if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
-            allocateRootLocked();
-        }
-        long rootAddr = activeRootAddressLocked();
-        if (rootAddr == 0L) {
-            return;
-        }
         SectionScratch s = SCRATCH.get();
         int[] bColors = s.brickColors;
         long[] bUvs = s.brickUvs;
         int[] bSubs = anySub ? s.brickSubBoxes : null;
         int[] bBids = anyBid ? s.brickBlockIds : null;
-
-        for (int by = 0; by < BRICKS_PER_AXIS; by++) {
-            int wy0 = by << 2;
-            for (int bz = 0; bz < BRICKS_PER_AXIS; bz++) {
-                int wz0 = bz << 2;
-                for (int bx = 0; bx < BRICKS_PER_AXIS; bx++) {
-                    int wx0 = bx << 2;
-                    int bIdx = (by << 4) | (bz << 2) | bx;
-                    int p = 0;
-                    for (int ly = 0; ly < BRICK_SIZE; ly++) {
-                        int rowBase = ((wy0 + ly) << 8) | wx0;
-                        for (int lz = 0; lz < BRICK_SIZE; lz++) {
-                            int secRow = rowBase | ((wz0 + lz) << 4);
-                            for (int lx = 0; lx < BRICK_SIZE; lx++) {
-                                int idx = secRow | lx;
-                                int c = srcColors[idx];
-                                bColors[p] = c;
-                                bUvs[p] = c != 0 ? srcUvs[idx] : 0L;
-                                if (bSubs != null) bSubs[p] = c != 0 ? srcSubBoxes[idx] : 0;
-                                if (bBids != null) bBids[p] = c != 0 ? srcBlockIds[idx] : 0;
-                                p++;
+        long[] newRefs = s.newBrickRefs;
+        int built = 0;
+        boolean ok = false;
+        long rootAddr = 0L;
+        try {
+            for (int by = 0; by < BRICKS_PER_AXIS; by++) {
+                int wy0 = by << 2;
+                for (int bz = 0; bz < BRICKS_PER_AXIS; bz++) {
+                    int wz0 = bz << 2;
+                    for (int bx = 0; bx < BRICKS_PER_AXIS; bx++) {
+                        int wx0 = bx << 2;
+                        int bIdx = (by << 4) | (bz << 2) | bx;
+                        int p = 0;
+                        for (int ly = 0; ly < BRICK_SIZE; ly++) {
+                            int rowBase = ((wy0 + ly) << 8) | wx0;
+                            for (int lz = 0; lz < BRICK_SIZE; lz++) {
+                                int secRow = rowBase | ((wz0 + lz) << 4);
+                                for (int lx = 0; lx < BRICK_SIZE; lx++) {
+                                    int idx = secRow | lx;
+                                    int c = srcColors[idx];
+                                    bColors[p] = c;
+                                    bUvs[p] = c != 0 ? srcUvs[idx] : 0L;
+                                    if (bSubs != null) bSubs[p] = c != 0 ? srcSubBoxes[idx] : 0;
+                                    if (bBids != null) bBids[p] = c != 0 ? srcBlockIds[idx] : 0;
+                                    p++;
+                                }
                             }
                         }
+                        newRefs[bIdx] = encodeBrick(bColors, bUvs, bSubs, bBids);
+                        built++;
                     }
-
-                    long oldRef = MemoryUtil.memGetLong(rootAddr + ((long) bIdx << 3));
-                    long newRef = encodeBrick(bColors, bUvs, bSubs, bBids);
-                    MemoryUtil.memPutLong(rootAddr + ((long) bIdx << 3), newRef);
-                    if (OffHeapSlabArena.isValidHandle(oldRef)) {
-                        pool.release(oldRef);
+                }
+            }
+            if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
+                allocateRootLocked();
+            }
+            rootAddr = activeRootAddressLocked();
+            if (rootAddr != 0L) {
+                ok = true;
+            }
+        } finally {
+            if (!ok) {
+                for (int i = 0; i < built; i++) {
+                    long ref = newRefs[i];
+                    if (OffHeapSlabArena.isValidHandle(ref)) {
+                        pool.release(ref);
                     }
                 }
             }
         }
+        if (rootAddr == 0L) {
+            return;
+        }
+        for (int bIdx = 0; bIdx < BRICK_COUNT; bIdx++) {
+            long oldRef = MemoryUtil.memGetLong(rootAddr + ((long) bIdx << 3));
+            MemoryUtil.memPutLong(rootAddr + ((long) bIdx << 3), newRefs[bIdx]);
+            if (OffHeapSlabArena.isValidHandle(oldRef)) {
+                pool.release(oldRef);
+            }
+        }
 
+        this.denseStaging = null;
         this.nonEmptyCount = totalNonEmpty;
         this.hasSubBoxes = anySub;
         this.hasBlockIds = anyBid;
+        this.contentVersion++;
         this.dirtyMesh = true;
         this.dirtyDisk = true;
     }
@@ -706,6 +735,7 @@ public final class LodSection implements AutoCloseable {
             this.nonEmptyCount = 0;
             this.hasSubBoxes = false;
             this.hasBlockIds = false;
+            this.contentVersion++;
             this.dirtyMesh = true;
             this.dirtyDisk = true;
             return;
@@ -729,6 +759,7 @@ public final class LodSection implements AutoCloseable {
         this.nonEmptyCount = totalNonEmpty;
         this.hasSubBoxes = anySub;
         this.hasBlockIds = anyBid;
+        this.contentVersion++;
         this.dirtyMesh = true;
         this.dirtyDisk = true;
     }
@@ -890,22 +921,23 @@ public final class LodSection implements AutoCloseable {
         return changed;
     }
 
-    public boolean isColumnRefined(int x, int z) {
+    public synchronized boolean isColumnRefined(int x, int z) {
         int bit = ((z & 15) << 4) | (x & 15);
         return (refinedCols[bit >>> 6] & (1L << (bit & 63))) != 0L;
     }
 
-    public void markColumnRefined(int x, int z) {
+    public synchronized void markColumnRefined(int x, int z) {
         int bit = ((z & 15) << 4) | (x & 15);
         int word = bit >>> 6;
         long mask = 1L << (bit & 63);
         if ((refinedCols[word] & mask) == 0L) {
             refinedCols[word] |= mask;
             refinedColCount++;
+            dirtyDisk = true;
         }
     }
 
-    public boolean isChildBoxRefined(int cx, int cz) {
+    public synchronized boolean isChildBoxRefined(int cx, int cz) {
         return isColumnRefined(cx, cz)
                 || isColumnRefined(cx + 1, cz)
                 || isColumnRefined(cx, cz + 1)
@@ -978,6 +1010,9 @@ public final class LodSection implements AutoCloseable {
             long[] srcUvs,
             @Nullable int[] srcSubBoxes
     ) {
+        if (closed || pool.isClosed()) {
+            return false;
+        }
         if (refinedColCount >= 256) {
             return false;
         }
@@ -1080,6 +1115,7 @@ public final class LodSection implements AutoCloseable {
         if (!any) {
             if (this.blockLights != null) {
                 this.blockLights = null;
+                this.contentVersion++;
                 this.dirtyMesh = true;
                 this.dirtyDisk = true;
                 return true;
@@ -1093,6 +1129,7 @@ public final class LodSection implements AutoCloseable {
             this.blockLights = new byte[VOLUME];
         }
         System.arraycopy(src, 0, this.blockLights, 0, VOLUME);
+        this.contentVersion++;
         this.dirtyMesh = true;
         this.dirtyDisk = true;
         return true;
@@ -1230,7 +1267,9 @@ public final class LodSection implements AutoCloseable {
             if (this.skyLightUniform != -1 || this.skyLights != null) {
                 this.skyLightUniform = -1;
                 this.skyLights = null;
+                this.contentVersion++;
                 this.dirtyMesh = true;
+                this.dirtyDisk = true;
             }
             return;
         }
@@ -1247,7 +1286,9 @@ public final class LodSection implements AutoCloseable {
             if (this.skyLightUniform != (byte) first || this.skyLights != null) {
                 this.skyLightUniform = (byte) first;
                 this.skyLights = null;
+                this.contentVersion++;
                 this.dirtyMesh = true;
+                this.dirtyDisk = true;
             }
             return;
         }
@@ -1260,7 +1301,9 @@ public final class LodSection implements AutoCloseable {
         if (this.skyLightUniform != -2 || this.skyLights == null || !Arrays.equals(this.skyLights, packed)) {
             this.skyLightUniform = -2;
             this.skyLights = packed;
+            this.contentVersion++;
             this.dirtyMesh = true;
+            this.dirtyDisk = true;
         }
     }
 
@@ -1436,6 +1479,7 @@ public final class LodSection implements AutoCloseable {
         curveModelQuads = null;
         curveQuadsBySource = null;
         nonEmptyCount = 0;
+        contentVersion++;
         dirtyMesh = true;
         dirtyDisk = true;
     }
@@ -1450,6 +1494,7 @@ public final class LodSection implements AutoCloseable {
     @Override
     public synchronized void close() {
         closed = true;
+        contentVersion++;
         denseStaging = null;
         blockLights = null;
         skyLightUniform = -1;
@@ -1522,6 +1567,10 @@ public final class LodSection implements AutoCloseable {
         return ++this.revision;
     }
 
+    public long getContentVersion() {
+        return contentVersion;
+    }
+
     public boolean isEmpty() {
         return nonEmptyCount <= 0 && !hasCurveModelQuads();
     }
@@ -1552,6 +1601,22 @@ public final class LodSection implements AutoCloseable {
 
     public void markDirtyDisk() {
         this.dirtyDisk = true;
+    }
+
+    public boolean isClosed() {
+        return closed;
+    }
+
+    public void beginMesh() {
+        meshInFlight.incrementAndGet();
+    }
+
+    public void endMesh() {
+        meshInFlight.updateAndGet(c -> Math.max(0, c - 1));
+    }
+
+    public boolean isMeshInFlight() {
+        return meshInFlight.get() > 0;
     }
 
     private long activeRootAddressLocked() {
@@ -1747,6 +1812,7 @@ public final class LodSection implements AutoCloseable {
         final long[] brickUvs = new long[BRICK_VOLUME];
         final int[] brickSubBoxes = new int[BRICK_VOLUME];
         final int[] brickBlockIds = new int[BRICK_VOLUME];
+        final long[] newBrickRefs = new long[BRICK_COUNT];
 
         final int[] secColors = new int[VOLUME];
         final long[] secUvs = new long[VOLUME];

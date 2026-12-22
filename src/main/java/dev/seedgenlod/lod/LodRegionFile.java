@@ -63,6 +63,7 @@ final class LodRegionFile {
     long liveBytes = 0L;
     long deadBytes = 0L;
     boolean tocDirty = false;
+    boolean evicted = false;
 
     private LodRegionFile(Path path, long contentStamp, FileChannel channel) {
         this.path = path;
@@ -101,6 +102,9 @@ final class LodRegionFile {
     }
 
     void reopen(long expectedStamp) throws IOException {
+        if (evicted) {
+            throw new IOException("Cannot reopen evicted region file " + path);
+        }
         closeQuietly();
         this.channel = FileChannel.open(
                 path,
@@ -157,7 +161,7 @@ final class LodRegionFile {
         if (tocOffset < HEADER_BYTES || tocCompLen < 0 || tocRawLen <= 0 || tocRawLen > LodColumnCodec.MAX_UNCOMPRESSED_RECORD_BYTES) {
             return false;
         }
-        if (tocOffset + tocCompLen > channel.size()) {
+        if (tocOffset + (long) tocCompLen > channel.size()) {
             return false;
         }
         byte[] tocComp = new byte[tocCompLen];
@@ -169,8 +173,11 @@ final class LodRegionFile {
         }
 
         ByteBuffer tb = ByteBuffer.wrap(tocRaw).order(ByteOrder.LITTLE_ENDIAN);
+        if (tb.remaining() < 4) {
+            return false;
+        }
         int entryCount = tb.getInt();
-        if (entryCount < 0 || tb.remaining() < entryCount * 38) {
+        if (entryCount < 0 || (long) entryCount * 38L > (long) tb.remaining()) {
             return false;
         }
         for (int i = 0; i < entryCount; i++) {
@@ -190,19 +197,28 @@ final class LodRegionFile {
     }
 
     void flushTocAndHeader() throws IOException {
-        writeTocAndHeaderTo(channel, Math.max(HEADER_BYTES, dataEnd));
+        if (channel == null || !channel.isOpen()) {
+            throw new IOException("Region channel is closed: " + path);
+        }
+        this.dataEnd = writeTocAndHeaderFor(channel, this.toc, Math.max(HEADER_BYTES, dataEnd), this.liveBytes, this.deadBytes);
         this.tocDirty = false;
     }
 
-    private void writeTocAndHeaderTo(FileChannel targetCh, long tocOffset) throws IOException {
-        if (toc.isEmpty()) {
-            writeHeaderTo(targetCh, 0L, 0, 0, 0, 0);
-            return;
+    private long writeTocAndHeaderFor(
+            FileChannel targetCh,
+            Map<Long, TocEntry> tocMap,
+            long tocOffset,
+            long live,
+            long dead
+    ) throws IOException {
+        if (tocMap.isEmpty()) {
+            writeHeaderTo(targetCh, 0L, 0, 0, 0, HEADER_BYTES, live, dead, 0);
+            return HEADER_BYTES;
         }
-        int rawLen = 4 + toc.size() * 38;
+        int rawLen = 4 + tocMap.size() * 38;
         ByteBuffer tb = ByteBuffer.allocate(rawLen).order(ByteOrder.LITTLE_ENDIAN);
-        tb.putInt(toc.size());
-        for (TocEntry e : toc.values()) {
+        tb.putInt(tocMap.size());
+        for (TocEntry e : tocMap.values()) {
             tb.putLong(e.colKey);
             tb.putLong(e.dataOffset);
             tb.putInt(e.compressedLen);
@@ -216,8 +232,9 @@ final class LodRegionFile {
         int tocCrc = LodColumnCodec.crc32(tocRaw);
         byte[] tocComp = Zstd.compress(tocRaw, 3);
         writeFully(targetCh, ByteBuffer.wrap(tocComp), tocOffset);
-        dataEnd = tocOffset + tocComp.length;
-        writeHeaderTo(targetCh, tocOffset, tocComp.length, rawLen, tocCrc, 0);
+        long updatedDataEnd = tocOffset + tocComp.length;
+        writeHeaderTo(targetCh, tocOffset, tocComp.length, rawLen, tocCrc, updatedDataEnd, live, dead, 0);
+        return updatedDataEnd;
     }
 
     private void writeHeaderTo(
@@ -228,6 +245,20 @@ final class LodRegionFile {
             int tocCrc,
             int flags
     ) throws IOException {
+        writeHeaderTo(targetCh, tocOffset, tocCompLen, tocRawLen, tocCrc, this.dataEnd, this.liveBytes, this.deadBytes, flags);
+    }
+
+    private void writeHeaderTo(
+            FileChannel targetCh,
+            long tocOffset,
+            int tocCompLen,
+            int tocRawLen,
+            int tocCrc,
+            long headerDataEnd,
+            long headerLiveBytes,
+            long headerDeadBytes,
+            int flags
+    ) throws IOException {
         ByteBuffer hdr = ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
         hdr.putInt(MAGIC);
         hdr.putInt(LodRegionStorage.FORMAT_VERSION);
@@ -236,63 +267,86 @@ final class LodRegionFile {
         hdr.putInt(tocCompLen);
         hdr.putInt(tocRawLen);
         hdr.putInt(tocCrc);
-        hdr.putLong(dataEnd);
-        hdr.putLong(liveBytes);
-        hdr.putLong(deadBytes);
+        hdr.putLong(headerDataEnd);
+        hdr.putLong(headerLiveBytes);
+        hdr.putLong(headerDeadBytes);
         hdr.putInt(flags);
         hdr.flip();
         writeFully(targetCh, hdr, 0L);
     }
 
     void compact() throws IOException {
+        if (channel == null || !channel.isOpen()) {
+            throw new IOException("Cannot compact closed region file: " + path);
+        }
         Path tmp = path.resolveSibling(path.getFileName().toString() + ".compact.tmp");
         Files.deleteIfExists(tmp);
         Map<Long, TocEntry> newToc = new HashMap<>(toc.size());
         long newDataEnd = HEADER_BYTES;
         long newLive = 0L;
+        long finalDataEnd;
 
-        try (FileChannel tmpCh = FileChannel.open(
-                tmp,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.READ,
-                StandardOpenOption.WRITE,
-                StandardOpenOption.TRUNCATE_EXISTING
-        )) {
-            tmpCh.position(HEADER_BYTES);
-            for (TocEntry e : toc.values()) {
-                if ((e.entryFlags & ENTRY_FLAG_EMPTY) != 0 || e.compressedLen <= 0) {
-                    newToc.put(e.colKey, new TocEntry(e.colKey, -1L, 0, 0, 0, e.revision, e.originFlags, e.entryFlags));
-                    continue;
+        try {
+            try (FileChannel tmpCh = FileChannel.open(
+                    tmp,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.READ,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING
+            )) {
+                tmpCh.position(HEADER_BYTES);
+                for (TocEntry e : toc.values()) {
+                    if ((e.entryFlags & ENTRY_FLAG_EMPTY) != 0 || e.compressedLen <= 0) {
+                        newToc.put(e.colKey, new TocEntry(e.colKey, -1L, 0, 0, 0, e.revision, e.originFlags, e.entryFlags));
+                        continue;
+                    }
+                    byte[] buf = new byte[e.compressedLen];
+                    readFully(channel, ByteBuffer.wrap(buf), e.dataOffset);
+                    writeFully(tmpCh, ByteBuffer.wrap(buf), newDataEnd);
+                    newToc.put(e.colKey, new TocEntry(
+                            e.colKey, newDataEnd, e.compressedLen, e.uncompressedLen, e.crc32, e.revision, e.originFlags, e.entryFlags
+                    ));
+                    newDataEnd += e.compressedLen;
+                    newLive += e.compressedLen;
                 }
-                byte[] buf = new byte[e.compressedLen];
-                readFully(channel, ByteBuffer.wrap(buf), e.dataOffset);
-                writeFully(tmpCh, ByteBuffer.wrap(buf), newDataEnd);
-                newToc.put(e.colKey, new TocEntry(
-                        e.colKey, newDataEnd, e.compressedLen, e.uncompressedLen, e.crc32, e.revision, e.originFlags, e.entryFlags
-                ));
-                newDataEnd += e.compressedLen;
-                newLive += e.compressedLen;
+
+                finalDataEnd = writeTocAndHeaderFor(tmpCh, newToc, newToc.isEmpty() ? 0L : newDataEnd, newLive, 0L);
+                tmpCh.force(false);
             }
 
+            closeQuietly();
+            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            FileChannel reopened = FileChannel.open(
+                    path,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.READ,
+                    StandardOpenOption.WRITE
+            );
+            this.channel = reopened;
             this.toc.clear();
             this.toc.putAll(newToc);
-            this.dataEnd = newDataEnd;
+            this.dataEnd = finalDataEnd;
             this.liveBytes = newLive;
             this.deadBytes = 0L;
-
-            writeTocAndHeaderTo(tmpCh, this.toc.isEmpty() ? 0L : this.dataEnd);
             this.tocDirty = false;
-            tmpCh.force(false);
+        } catch (IOException e) {
+            try {
+                Files.deleteIfExists(tmp);
+            } catch (IOException ignored) {
+            }
+            if (!evicted && (this.channel == null || !this.channel.isOpen())) {
+                try {
+                    this.channel = FileChannel.open(
+                            path,
+                            StandardOpenOption.CREATE,
+                            StandardOpenOption.READ,
+                            StandardOpenOption.WRITE
+                    );
+                } catch (IOException ignored) {
+                }
+            }
+            throw e;
         }
-
-        closeQuietly();
-        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-        this.channel = FileChannel.open(
-                path,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.READ,
-                StandardOpenOption.WRITE
-        );
     }
 
     void closeQuietly() {

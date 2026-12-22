@@ -3,6 +3,8 @@ package dev.seedgenlod.memory;
 import org.lwjgl.system.MemoryUtil;
 
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Lock-safe off-heap slab & power-of-two buddy allocator backed by LWJGL MemoryUtil.
@@ -10,6 +12,8 @@ import java.util.Arrays;
  *
  * Handle layout (64-bit, never 0 when valid):
  * - bit 62       : HANDLE_VALID_BIT (1L << 62)
+ * - bits 50..61  : reserved for caller tags (ignored by arena)
+ * - bits 40..49  : slabGeneration (10 bits, guards against stale handles after slab reuse)
  * - bits 20..39  : slabId (20 bits)
  * - bits 16..19  : relOrder (0..10 -> blockSize = 64 << relOrder)
  * - bits 0..15   : offsetUnits (block offset in 64-byte units within slab)
@@ -26,14 +30,17 @@ public final class OffHeapSlabArena implements AutoCloseable {
     public static final long NULL_HANDLE = 0L;
     public static final long HANDLE_VALID_BIT = 1L << 62;
 
+    private static final long SLAB_GEN_MASK = 0x3FFL;
+
     private final boolean trackGlobally;
     private final Object lock = new Object();
-    private volatile Slab[] slabs = new Slab[16];
+    private volatile AtomicReferenceArray<Slab> slabs = new AtomicReferenceArray<>(16);
     private int slabCount = 0;
+    private int nextSlabGeneration = 1;
     private long activeAllocatedBytes = 0L;
     private long reservedSlabBytes = 0L;
     private int activeBlocks = 0;
-    private boolean closed = false;
+    private volatile boolean closed = false;
 
     public OffHeapSlabArena() {
         this(true);
@@ -67,6 +74,10 @@ public final class OffHeapSlabArena implements AutoCloseable {
         return (int) ((handle >>> 20) & 0xFFFFFL);
     }
 
+    public static int unpackSlabGeneration(long handle) {
+        return (int) ((handle >>> 40) & SLAB_GEN_MASK);
+    }
+
     public static int unpackOrder(long handle) {
         return (int) ((handle >>> 16) & 0xFL);
     }
@@ -79,8 +90,9 @@ public final class OffHeapSlabArena implements AutoCloseable {
         return MIN_BLOCK_BYTES << unpackOrder(handle);
     }
 
-    private static long packHandle(int slabId, int relOrder, int offsetUnits) {
+    private static long packHandle(int slabId, int slabGeneration, int relOrder, int offsetUnits) {
         return HANDLE_VALID_BIT
+                | (((long) slabGeneration & SLAB_GEN_MASK) << 40)
                 | (((long) slabId & 0xFFFFFL) << 20)
                 | (((long) relOrder & 0xFL) << 16)
                 | ((long) offsetUnits & 0xFFFFL);
@@ -92,8 +104,9 @@ public final class OffHeapSlabArena implements AutoCloseable {
             if (closed) {
                 throw new IllegalStateException("OffHeapSlabArena is closed");
             }
+            AtomicReferenceArray<Slab> cur = this.slabs;
             for (int i = 0; i < slabCount; i++) {
-                Slab slab = slabs[i];
+                Slab slab = cur.get(i);
                 if (slab != null && slab.hasOrderOrLarger(relOrder)) {
                     int offsetUnits = slab.alloc(relOrder);
                     if (offsetUnits >= 0) {
@@ -103,12 +116,12 @@ public final class OffHeapSlabArena implements AutoCloseable {
                         if (trackGlobally) {
                             OffHeapTracker.recordBlockUse(bytes);
                         }
-                        return packHandle(i, relOrder, offsetUnits);
+                        return packHandle(i, slab.generation, relOrder, offsetUnits);
                     }
                 }
             }
             int newSlabId = allocateSlabLocked();
-            Slab slab = slabs[newSlabId];
+            Slab slab = this.slabs.get(newSlabId);
             int offsetUnits = slab.alloc(relOrder);
             if (offsetUnits < 0) {
                 throw new OutOfMemoryError("Failed to allocate " + byteSize + " bytes from new off-heap slab");
@@ -119,7 +132,7 @@ public final class OffHeapSlabArena implements AutoCloseable {
             if (trackGlobally) {
                 OffHeapTracker.recordBlockUse(bytes);
             }
-            return packHandle(newSlabId, relOrder, offsetUnits);
+            return packHandle(newSlabId, slab.generation, relOrder, offsetUnits);
         }
     }
 
@@ -128,19 +141,20 @@ public final class OffHeapSlabArena implements AutoCloseable {
             return;
         }
         int slabId = unpackSlabId(handle);
+        int slabGen = unpackSlabGeneration(handle);
         int relOrder = unpackOrder(handle);
         int offsetUnits = unpackOffsetUnits(handle);
         synchronized (lock) {
             if (closed || slabId < 0 || slabId >= slabCount) {
                 return;
             }
-            Slab slab = slabs[slabId];
-            if (slab == null) {
+            Slab slab = this.slabs.get(slabId);
+            if (slab == null || slab.generation != slabGen) {
                 return;
             }
             slab.free(relOrder, offsetUnits);
             int bytes = blockBytesForOrder(relOrder);
-            activeAllocatedBytes -= bytes;
+            activeAllocatedBytes = Math.max(0L, activeAllocatedBytes - bytes);
             activeBlocks = Math.max(0, activeBlocks - 1);
             if (trackGlobally) {
                 OffHeapTracker.recordBlockRelease(bytes);
@@ -153,19 +167,23 @@ public final class OffHeapSlabArena implements AutoCloseable {
     }
 
     public long addressOf(long handle) {
-        if (!isValidHandle(handle)) {
+        if (closed || !isValidHandle(handle)) {
             return 0L;
         }
         int slabId = unpackSlabId(handle);
-        Slab[] cur = this.slabs;
-        if (slabId < 0 || slabId >= cur.length) {
+        AtomicReferenceArray<Slab> cur = this.slabs;
+        if (slabId < 0 || slabId >= cur.length()) {
             return 0L;
         }
-        Slab slab = cur[slabId];
-        if (slab == null) {
+        Slab slab = cur.get(slabId);
+        if (slab == null || slab.generation != unpackSlabGeneration(handle)) {
             return 0L;
         }
-        return slab.baseAddress + ((long) unpackOffsetUnits(handle) << MIN_ORDER);
+        long base = slab.getBaseAddress();
+        if (base == 0L || closed) {
+            return 0L;
+        }
+        return base + ((long) unpackOffsetUnits(handle) << MIN_ORDER);
     }
 
     public long getReservedBytes() {
@@ -215,7 +233,7 @@ public final class OffHeapSlabArena implements AutoCloseable {
             activeAllocatedBytes = 0L;
             activeBlocks = 0;
             for (int i = 0; i < slabCount; i++) {
-                if (slabs[i] != null) {
+                if (this.slabs.get(i) != null) {
                     releaseSlabLocked(i);
                 }
             }
@@ -225,8 +243,9 @@ public final class OffHeapSlabArena implements AutoCloseable {
 
     private int countLiveSlabsLocked() {
         int count = 0;
+        AtomicReferenceArray<Slab> cur = this.slabs;
         for (int i = 0; i < slabCount; i++) {
-            if (slabs[i] != null) {
+            if (cur.get(i) != null) {
                 count++;
             }
         }
@@ -234,21 +253,29 @@ public final class OffHeapSlabArena implements AutoCloseable {
     }
 
     private int allocateSlabLocked() {
+        AtomicReferenceArray<Slab> cur = this.slabs;
         int reuseSlot = -1;
         for (int i = 0; i < slabCount; i++) {
-            if (slabs[i] == null) {
+            if (cur.get(i) == null) {
                 reuseSlot = i;
                 break;
             }
         }
+        long base = MemoryUtil.nmemAllocChecked(SLAB_BYTES);
+        int gen = (nextSlabGeneration++) & (int) SLAB_GEN_MASK;
+        Slab created = new Slab(base, gen);
         if (reuseSlot < 0) {
-            if (slabCount >= slabs.length) {
-                slabs = Arrays.copyOf(slabs, slabs.length * 2);
+            if (slabCount >= cur.length()) {
+                AtomicReferenceArray<Slab> grown = new AtomicReferenceArray<>(cur.length() * 2);
+                for (int i = 0; i < cur.length(); i++) {
+                    grown.set(i, cur.get(i));
+                }
+                this.slabs = grown;
+                cur = grown;
             }
             reuseSlot = slabCount++;
         }
-        long base = MemoryUtil.nmemAllocChecked(SLAB_BYTES);
-        slabs[reuseSlot] = new Slab(base);
+        cur.set(reuseSlot, created);
         reservedSlabBytes += SLAB_BYTES;
         if (trackGlobally) {
             OffHeapTracker.recordSlabAlloc(SLAB_BYTES);
@@ -257,12 +284,14 @@ public final class OffHeapSlabArena implements AutoCloseable {
     }
 
     private void releaseSlabLocked(int slabId) {
-        Slab slab = slabs[slabId];
+        Slab slab = this.slabs.getAndSet(slabId, null);
         if (slab == null) {
             return;
         }
-        slabs[slabId] = null;
-        MemoryUtil.nmemFree(slab.baseAddress);
+        long addr = slab.invalidateAndGetBase();
+        if (addr != 0L) {
+            MemoryUtil.nmemFree(addr);
+        }
         reservedSlabBytes = Math.max(0L, reservedSlabBytes - SLAB_BYTES);
         if (trackGlobally) {
             OffHeapTracker.recordSlabFree(SLAB_BYTES);
@@ -270,7 +299,8 @@ public final class OffHeapSlabArena implements AutoCloseable {
     }
 
     private static final class Slab {
-        final long baseAddress;
+        private final AtomicLong baseAddress;
+        final int generation;
         final int[] freeHead = new int[NUM_ORDERS];
         final int[] freePrev = new int[UNITS_PER_SLAB];
         final int[] freeNext = new int[UNITS_PER_SLAB];
@@ -278,8 +308,9 @@ public final class OffHeapSlabArena implements AutoCloseable {
         int freeOrderMask = 0;
         int usedBlocks = 0;
 
-        Slab(long baseAddress) {
-            this.baseAddress = baseAddress;
+        Slab(long baseAddress, int generation) {
+            this.baseAddress = new AtomicLong(baseAddress);
+            this.generation = generation;
             Arrays.fill(freeHead, -1);
             Arrays.fill(freePrev, -1);
             Arrays.fill(freeNext, -1);
@@ -287,6 +318,14 @@ public final class OffHeapSlabArena implements AutoCloseable {
             for (int u = 0; u < UNITS_PER_SLAB; u += MAX_BLOCK_UNITS) {
                 pushFree(topOrder, u);
             }
+        }
+
+        long getBaseAddress() {
+            return baseAddress.get();
+        }
+
+        long invalidateAndGetBase() {
+            return baseAddress.getAndSet(0L);
         }
 
         boolean hasOrderOrLarger(int relOrder) {

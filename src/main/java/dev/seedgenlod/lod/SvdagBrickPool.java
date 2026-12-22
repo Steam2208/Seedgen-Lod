@@ -6,6 +6,8 @@ import org.lwjgl.system.MemoryUtil;
 
 import javax.annotation.Nullable;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Canonical content-addressed SVDAG leaf pool storing deduplicated 4x4x4 (64-voxel) bricks
@@ -18,6 +20,8 @@ public final class SvdagBrickPool implements AutoCloseable {
 
     private static final int NUM_BUCKETS = 4096;
     private static final int NUM_STRIPES = 256;
+    private static final int BUCKET_TAG_SHIFT = 50; // uses bits 50..61 (12 bits) reserved in OffHeapSlabArena handles
+    private static final long BUCKET_TAG_MASK = (long) (NUM_BUCKETS - 1) << BUCKET_TAG_SHIFT;
     private static final int FLAG_HAS_SUBBOX = 1;
     private static final int FLAG_HAS_BLOCKID = 2;
 
@@ -32,7 +36,8 @@ public final class SvdagBrickPool implements AutoCloseable {
     private final boolean trackGlobally;
     private final Object[] stripeLocks = new Object[NUM_STRIPES];
     private final Entry[] buckets = new Entry[NUM_BUCKETS];
-    private int uniqueBrickCount = 0;
+    private final AtomicInteger uniqueBrickCount = new AtomicInteger(0);
+    private final AtomicBoolean closeStarted = new AtomicBoolean(false);
     private volatile boolean closed = false;
 
     public boolean isClosed() {
@@ -83,27 +88,32 @@ public final class SvdagBrickPool implements AutoCloseable {
             }
             for (Entry e = buckets[bucketIdx]; e != null; e = e.next) {
                 if (e.hash == s.hash && e.payloadBytes == s.payloadBytes) {
-                    long addr = arena.addressOf(e.arenaHandle);
+                    long addr = arena.addressOf(e.rawArenaHandle);
                     if (addr != 0L && s.matchesNative(addr)) {
                         e.refCount++;
                         if (trackGlobally) {
                             OffHeapTracker.recordSvdagDedupHit();
                         }
-                        return e.arenaHandle;
+                        return e.taggedHandle;
                     }
                 }
             }
 
-            long handle = arena.alloc(s.payloadBytes);
-            long addr = arena.addressOf(handle);
+            long rawHandle = arena.alloc(s.payloadBytes);
+            long addr = arena.addressOf(rawHandle);
+            if (addr == 0L) {
+                arena.free(rawHandle);
+                throw new IllegalStateException("OffHeapSlabArena returned invalid address during SvdagBrickPool.acquire");
+            }
             s.writeToNative(addr);
-            Entry created = new Entry(s.hash, handle, s.payloadBytes, 1, buckets[bucketIdx]);
+            long taggedHandle = tagHandleWithBucket(rawHandle, bucketIdx);
+            Entry created = new Entry(s.hash, taggedHandle, rawHandle, s.payloadBytes, 1, buckets[bucketIdx]);
             buckets[bucketIdx] = created;
-            uniqueBrickCount++;
+            uniqueBrickCount.incrementAndGet();
             if (trackGlobally) {
                 OffHeapTracker.recordSvdagUniqueBrickDelta(1L);
             }
-            return handle;
+            return taggedHandle;
         }
     }
 
@@ -111,22 +121,17 @@ public final class SvdagBrickPool implements AutoCloseable {
      * Increments reference count on an already interned brick handle.
      */
     public long retain(long handle) {
-        if (!OffHeapSlabArena.isValidHandle(handle)) {
-            return handle;
+        if (closed || !OffHeapSlabArena.isValidHandle(handle)) {
+            return closed ? 0L : handle;
         }
-        long addr = arena.addressOf(handle);
-        if (addr == 0L) {
-            return 0L;
-        }
-        long hash = MemoryUtil.memGetLong(addr + OFF_HASH);
-        int bucketIdx = bucketFor(hash);
+        int bucketIdx = unpackBucketIdx(handle);
         int stripeIdx = bucketIdx & (NUM_STRIPES - 1);
         synchronized (stripeLocks[stripeIdx]) {
             if (closed) {
                 return 0L;
             }
             for (Entry e = buckets[bucketIdx]; e != null; e = e.next) {
-                if (e.arenaHandle == handle) {
+                if (e.taggedHandle == handle) {
                     e.refCount++;
                     if (trackGlobally) {
                         OffHeapTracker.recordSvdagDedupHit();
@@ -142,15 +147,10 @@ public final class SvdagBrickPool implements AutoCloseable {
      * Decrements reference count and frees the native slab slot when no section references the brick.
      */
     public void release(long handle) {
-        if (!OffHeapSlabArena.isValidHandle(handle)) {
+        if (closed || !OffHeapSlabArena.isValidHandle(handle)) {
             return;
         }
-        long addr = arena.addressOf(handle);
-        if (addr == 0L) {
-            return;
-        }
-        long hash = MemoryUtil.memGetLong(addr + OFF_HASH);
-        int bucketIdx = bucketFor(hash);
+        int bucketIdx = unpackBucketIdx(handle);
         int stripeIdx = bucketIdx & (NUM_STRIPES - 1);
         synchronized (stripeLocks[stripeIdx]) {
             if (closed) {
@@ -158,7 +158,7 @@ public final class SvdagBrickPool implements AutoCloseable {
             }
             Entry prev = null;
             for (Entry e = buckets[bucketIdx]; e != null; prev = e, e = e.next) {
-                if (e.arenaHandle == handle) {
+                if (e.taggedHandle == handle) {
                     e.refCount--;
                     if (e.refCount <= 0) {
                         if (prev == null) {
@@ -166,8 +166,8 @@ public final class SvdagBrickPool implements AutoCloseable {
                         } else {
                             prev.next = e.next;
                         }
-                        arena.free(handle);
-                        uniqueBrickCount = Math.max(0, uniqueBrickCount - 1);
+                        arena.free(e.rawArenaHandle);
+                        uniqueBrickCount.updateAndGet(c -> Math.max(0, c - 1));
                         if (trackGlobally) {
                             OffHeapTracker.recordSvdagUniqueBrickDelta(-1L);
                         }
@@ -394,32 +394,33 @@ public final class SvdagBrickPool implements AutoCloseable {
     }
 
     public int getUniqueBrickCount() {
-        return uniqueBrickCount;
+        return uniqueBrickCount.get();
     }
 
     @Override
     public void close() {
-        for (int i = 0; i < NUM_STRIPES; i++) {
-            synchronized (stripeLocks[i]) {
-                closed = true;
-            }
+        if (!closeStarted.compareAndSet(false, true)) {
+            return;
         }
+        closed = true;
         int cleared = 0;
-        for (int b = 0; b < NUM_BUCKETS; b++) {
-            Entry e = buckets[b];
-            while (e != null) {
-                cleared++;
-                if (ownsArena) {
-                    arena.free(e.arenaHandle);
+        for (int s = 0; s < NUM_STRIPES; s++) {
+            synchronized (stripeLocks[s]) {
+                for (int b = s; b < NUM_BUCKETS; b += NUM_STRIPES) {
+                    Entry e = buckets[b];
+                    while (e != null) {
+                        cleared++;
+                        arena.free(e.rawArenaHandle);
+                        e = e.next;
+                    }
+                    buckets[b] = null;
                 }
-                e = e.next;
             }
-            buckets[b] = null;
         }
         if (trackGlobally && cleared > 0) {
             OffHeapTracker.recordSvdagUniqueBrickDelta(-cleared);
         }
-        uniqueBrickCount = 0;
+        uniqueBrickCount.set(0);
         if (ownsArena) {
             arena.close();
         }
@@ -473,6 +474,14 @@ public final class SvdagBrickPool implements AutoCloseable {
         }
     }
 
+    private static long tagHandleWithBucket(long rawArenaHandle, int bucketIdx) {
+        return (rawArenaHandle & ~BUCKET_TAG_MASK) | (((long) (bucketIdx & (NUM_BUCKETS - 1))) << BUCKET_TAG_SHIFT);
+    }
+
+    private static int unpackBucketIdx(long taggedHandle) {
+        return (int) ((taggedHandle >>> BUCKET_TAG_SHIFT) & (NUM_BUCKETS - 1));
+    }
+
     private static int bucketFor(long hash) {
         long mixed = hash ^ (hash >>> 32);
         return (int) (mixed & (NUM_BUCKETS - 1));
@@ -480,14 +489,16 @@ public final class SvdagBrickPool implements AutoCloseable {
 
     private static final class Entry {
         final long hash;
-        final long arenaHandle;
+        final long taggedHandle;
+        final long rawArenaHandle;
         final int payloadBytes;
         int refCount;
         Entry next;
 
-        Entry(long hash, long arenaHandle, int payloadBytes, int refCount, Entry next) {
+        Entry(long hash, long taggedHandle, long rawArenaHandle, int payloadBytes, int refCount, Entry next) {
             this.hash = hash;
-            this.arenaHandle = arenaHandle;
+            this.taggedHandle = taggedHandle;
+            this.rawArenaHandle = rawArenaHandle;
             this.payloadBytes = payloadBytes;
             this.refCount = refCount;
             this.next = next;

@@ -2225,4 +2225,460 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void svdagBrickPoolCloseFreesBricksOnExternalArenaAndRetainAfterReleaseIsSafe() {
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false)) {
+            long lastHandle = 0L;
+            try (SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+                int[] colors = new int[SvdagBrickPool.BRICK_VOL];
+                long[] uvs = new long[SvdagBrickPool.BRICK_VOL];
+                for (int b = 0; b < 32; b++) {
+                    Arrays.fill(colors, (LodSection.TAG_OPAQUE << 24) | (0x00102030 + b));
+                    colors[0] = (LodSection.TAG_OPAQUE << 24) | (0x00550000 + b);
+                    Arrays.fill(uvs, 100L + b);
+                    lastHandle = pool.acquire(colors, uvs, null, null);
+                    assertEquals(true, OffHeapSlabArena.isValidHandle(lastHandle));
+                }
+                assertEquals(32, pool.getUniqueBrickCount());
+                assertEquals(32, arena.getActiveBlockCount());
+
+                // Release one brick and verify retain/release on stale handle safely returns 0L without native UAF
+                pool.release(lastHandle);
+                assertEquals(31, pool.getUniqueBrickCount());
+                assertEquals(0L, pool.retain(lastHandle), "Retaining a released brick must safely return 0L");
+                pool.release(lastHandle); // idempotent no-op
+            }
+            // Closing pool with ownsArena == false must free all 31 remaining bricks while keeping arena open
+            assertEquals(0, arena.getActiveBlockCount(), "Pool close must free all bricks even when ownsArena == false");
+            assertEquals(0L, arena.getUsedBytes(), "Pool close must leak zero bytes on external arena");
+            long probe = arena.alloc(128);
+            assertEquals(true, OffHeapSlabArena.isValidHandle(probe), "External arena must remain open after pool close");
+            arena.free(probe);
+        }
+    }
+
+    @Test
+    void svdagBrickPoolConcurrentAcquireRetainReleaseMaintainsExactUniqueCount() throws Exception {
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+            int threads = 6;
+            int iterations = 250;
+            java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newFixedThreadPool(threads);
+            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+            java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>(threads);
+            for (int t = 0; t < threads; t++) {
+                final int tid = t;
+                futures.add(exec.submit(() -> {
+                    int[] colors = new int[SvdagBrickPool.BRICK_VOL];
+                    long[] uvs = new long[SvdagBrickPool.BRICK_VOL];
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    for (int i = 0; i < iterations; i++) {
+                        int key = (i % 16) + ((i % 3 == 0) ? (tid * 100) : 0);
+                        Arrays.fill(colors, (LodSection.TAG_OPAQUE << 24) | (0x00223300 + (key & 0xFF)));
+                        colors[i & 63] = (LodSection.TAG_OPAQUE << 24) | (0x00880000 + key);
+                        Arrays.fill(uvs, 1L + key);
+                        long h = pool.acquire(colors, uvs, null, null);
+                        long retained = pool.retain(h);
+                        assertEquals(h, retained);
+                        assertEquals(colors[i & 63], pool.readVoxelColor(h, i & 63));
+                        pool.release(retained);
+                        pool.release(h);
+                    }
+                }));
+            }
+            start.countDown();
+            for (var f : futures) {
+                f.get();
+            }
+            exec.shutdownNow();
+            assertEquals(0, pool.getUniqueBrickCount(), "uniqueBrickCount must return cleanly to 0 after concurrent churn");
+            assertEquals(0, arena.getActiveBlockCount(), "All native blocks must be freed after concurrent churn");
+            assertEquals(0L, arena.getUsedBytes());
+        }
+    }
+
+    @Test
+    void flushDirtyToDiskNeverDeletesEvictedColumnAndRefinedSkyLightMarksDirty(@TempDir Path tempDir) throws Exception {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setStorage(storage);
+
+            int sx = 55;
+            int sz = -44;
+            LodSection sec = pyramid.getOrCreateSection(0, sx, 4, sz);
+            int grass = (LodSection.TAG_OPAQUE << 24) | 0x0044AA44;
+            sec.set(2, 3, 4, grass, 123L);
+            sec.clearDirtyMesh();
+            pyramid.flushDirtyToDisk();
+            assertEquals(true, storage.hasColumn(0, sx, sz), "Initial column must be persisted to .sreg");
+            assertFalse(sec.isDirtyDisk());
+
+            // markColumnRefined and setSkyLightGrid must mark dirtyDisk = true so eviction waits for flush
+            sec.markColumnRefined(2, 4);
+            assertEquals(true, sec.isDirtyDisk(), "markColumnRefined must mark section dirtyDisk");
+            pyramid.flushDirtyToDisk();
+            assertFalse(sec.isDirtyDisk());
+
+            byte[] sky = new byte[LodSection.VOLUME];
+            Arrays.fill(sky, (byte) 12);
+            sec.setSkyLightGrid(sky);
+            assertEquals(true, sec.isDirtyDisk(), "setSkyLightGrid must mark section dirtyDisk");
+            pyramid.flushDirtyToDisk();
+            assertFalse(sec.isDirtyDisk());
+            sec.clearDirtyMesh();
+
+            // Simulate a stale dirtyDiskQueue entry remaining after the column is evicted from RAM
+            Method markDirtyDiskCol = LodWorldPyramid.class.getDeclaredMethod("markDirtyDiskColumn", long.class);
+            markDirtyDiskCol.setAccessible(true);
+            markDirtyDiskCol.invoke(pyramid, LodWorldPyramid.packKey(0, sx, 0, sz));
+
+            var evicted = pyramid.evictDistantFineLods(0, 0, 20);
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, sx, 0, sz)));
+            assertNull(pyramid.getSection(0, sx, 4, sz));
+
+            // Flushing after eviction must NOT delete the valid disk column just because colSyBounds is null
+            pyramid.flushDirtyToDisk();
+            assertEquals(true, storage.hasColumn(0, sx, sz),
+                    "flushDirtyToDisk must never delete a persisted .sreg column solely because it was evicted from RAM");
+            assertEquals(true, pyramid.tryLoadColumnFromDisk(0, sx, sz));
+            LodSection reloaded = pyramid.getSection(0, sx, 4, sz);
+            assertNotNull(reloaded);
+            assertEquals(grass, reloaded.get(2, 3, 4));
+
+            // Conversely, when a column IS resident in RAM and carved empty, flushDirtyToDisk must delete it from disk
+            reloaded.clear();
+            pyramid.flushDirtyToDisk();
+            assertFalse(storage.hasColumn(0, sx, sz),
+                    "Carved-empty resident column must be removed from disk on flush");
+        }
+    }
+
+    @Test
+    void evictDistantFineLodsSkipsSectionsCurrentlyInFlightMeshing() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int sx = 60;
+            int sz = 0;
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            colors[LodSection.index(4, 4, 4)] = (LodSection.TAG_OPAQUE << 24) | 0x0066AA55;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, sx, sz, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+            ));
+            LodSection sec = pyramid.getSection(0, sx, 4, sz);
+            assertNotNull(sec);
+            sec.clearDirtyDisk();
+
+            // Simulate LodMeshWorker draining the section and clearing dirtyMesh before meshing finishes
+            long secKey = LodWorldPyramid.packKey(0, sx, 4, sz);
+            var drained = pyramid.drainDirtyMeshKeys(64);
+            assertEquals(true, drained.contains(secKey));
+            sec.clearDirtyMesh();
+
+            // Eviction must NOT close/evict sec while it is still in-flight (pending completion)
+            var evictedWhileMeshing = pyramid.evictDistantFineLods(0, 0, 20);
+            assertFalse(evictedWhileMeshing.contains(LodWorldPyramid.packKey(0, sx, 0, sz)),
+                    "Section drained for meshing must not be evicted before markSectionMeshCompleted");
+            assertNotNull(pyramid.getSection(0, sx, 4, sz));
+
+            // Once meshing completes, eviction succeeds cleanly
+            pyramid.markSectionMeshCompleted(secKey);
+            var evictedAfterComplete = pyramid.evictDistantFineLods(0, 0, 20);
+            assertEquals(true, evictedAfterComplete.contains(LodWorldPyramid.packKey(0, sx, 0, sz)));
+            assertNull(pyramid.getSection(0, sx, 4, sz));
+        }
+    }
+
+    @Test
+    void lodRegionFileRejectsOverflowingEntryCountWithoutException(@TempDir Path tempDir) throws Exception {
+        Path regionsDir = tempDir.resolve("regions");
+        Files.createDirectories(regionsDir);
+        Path sreg = regionsDir.resolve("r.0.0.sreg");
+
+        int[] maliciousCounts = {0x10000000, 0x04325C54};
+        for (int entryCount : maliciousCounts) {
+            java.nio.ByteBuffer rawToc = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            rawToc.putInt(entryCount);
+            rawToc.putInt(0);
+            byte[] tocRaw = rawToc.array();
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(tocRaw);
+            int tocCrc = (int) crc.getValue();
+            byte[] tocComp = com.github.luben.zstd.Zstd.compress(tocRaw, 3);
+
+            java.nio.ByteBuffer fileBuf = java.nio.ByteBuffer.allocate(64 + tocComp.length).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            fileBuf.putInt(0x53524547); // MAGIC "SREG"
+            fileBuf.putInt(LodRegionStorage.FORMAT_VERSION);
+            fileBuf.putLong(0L); // stamp
+            fileBuf.putLong(64L); // tocOffset
+            fileBuf.putInt(tocComp.length);
+            fileBuf.putInt(tocRaw.length);
+            fileBuf.putInt(tocCrc);
+            fileBuf.putLong(64L + tocComp.length); // dataEnd
+            fileBuf.putLong(0L); // liveBytes
+            fileBuf.putLong(0L); // deadBytes
+            fileBuf.putInt(0); // flags
+            fileBuf.put(tocComp);
+            Files.write(sreg, fileBuf.array());
+
+            try (LodRegionStorage storage = new LodRegionStorage(tempDir)) {
+                assertNull(storage.loadColumn(0, 0, 0),
+                        "Corrupted TOC entryCount=" + Integer.toHexString(entryCount) + " must be rejected cleanly");
+            }
+        }
+    }
+
+    @Test
+    void lodRegionStorageConcurrentEvictionAcross64RegionsHasNoDualOpenOrNpe(@TempDir Path tempDir) throws Exception {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+            int regionCount = 64; // > MAX_OPEN_REGIONS (48)
+            int threads = 6;
+            java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newFixedThreadPool(threads);
+            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+            java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>(threads);
+            for (int t = 0; t < threads; t++) {
+                final int tid = t;
+                futures.add(exec.submit(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    for (int r = 0; r < regionCount; r++) {
+                        int sx = r * 32 + tid; // distinct column per thread in each of the 64 regions
+                        int sz = 0;
+                        int color = (LodSection.TAG_OPAQUE << 24) | ((r << 8) | (tid + 1));
+                        try (LodSection sec = new LodSection(pool, 0, sx, 4, sz)) {
+                            sec.set(1, 2, 3, color, 50L + r);
+                            storage.saveColumnDeferred(0, sx, sz, List.of(sec));
+                        }
+                        if ((r + tid) % 5 == 0) {
+                            storage.flushPendingTocs();
+                        }
+                        var loaded = storage.loadColumnWithMeta(0, sx, sz, pool);
+                        assertNotNull(loaded, "Saved column must be readable across concurrent region evictions");
+                        assertEquals(1, loaded.sections().size());
+                        assertEquals(color, loaded.sections().get(0).get(1, 2, 3));
+                        loaded.sections().forEach(LodSection::close);
+                    }
+                }));
+            }
+            start.countDown();
+            for (var f : futures) {
+                f.get();
+            }
+            exec.shutdownNow();
+            storage.flushPendingTocs();
+
+            // Verify persisted integrity across all 64 regions after concurrent eviction churn
+            for (int r = 0; r < regionCount; r++) {
+                int sx = r * 32;
+                int expected = (LodSection.TAG_OPAQUE << 24) | ((r << 8) | 1);
+                var loaded = storage.loadColumnWithMeta(0, sx, 0, pool);
+                assertNotNull(loaded);
+                assertEquals(1, loaded.sections().size());
+                assertEquals(expected, loaded.sections().get(0).get(1, 2, 3));
+                loaded.sections().forEach(LodSection::close);
+            }
+        }
+    }
+
+    @Test
+    void lodColumnCodecCorruptPaletteIndexReturnsNullWithoutLeakingEarlierSections() throws Exception {
+        Class<?> codecClass = Class.forName("dev.seedgenlod.lod.LodColumnCodec");
+        Method serialize = codecClass.getDeclaredMethod("serializeColumnSections", List.class);
+        serialize.setAccessible(true);
+        Method deserialize = codecClass.getDeclaredMethod(
+                "deserializeColumnSections",
+                byte[].class, int.class, int.class, int.class, SvdagBrickPool.class, byte.class, long.class
+        );
+        deserialize.setAccessible(true);
+
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+            // 1. Serialization alone must NOT clear dirtyDisk
+            byte[] validSectionPayload;
+            try (LodSection sec0 = new LodSection(pool, 0, 1, 4, 1)) {
+                sec0.set(1, 2, 3, (LodSection.TAG_OPAQUE << 24) | 0x0044AA44, 111L);
+                sec0.set(4, 5, 6, (LodSection.TAG_OPAQUE << 24) | 0x00887766, 222L);
+                assertEquals(true, sec0.isDirtyDisk());
+                validSectionPayload = (byte[]) serialize.invoke(null, List.of(sec0));
+                assertEquals(true, sec0.isDirtyDisk(),
+                        "serializeColumnSections must not clear dirtyDisk before disk write succeeds");
+            }
+            assertEquals(0, arena.getActiveBlockCount());
+            assertEquals(0, pool.getUniqueBrickCount());
+
+            // 2. Build 2-section payloads where section 0 is valid (allocating native SVDAG bricks)
+            //    and section 1 has an out-of-bounds palette index for bpv=4, 8, and 16.
+            int[] testBpvs = {4, 8, 16};
+            for (int bpv : testBpvs) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                DataOutputStream out = new DataOutputStream(baos);
+                out.writeShort(2); // 2 sections
+                // Copy section 0 body directly (skip first 2-byte count header from validSectionPayload)
+                out.write(validSectionPayload, 2, validSectionPayload.length - 2);
+                // Append corrupted section 1 with palSize=2 and OOB palette index
+                out.writeShort(5); // sy = 5
+                out.writeByte(0);  // secFlags = 0
+                out.writeShort(2); // palSize = 2 (valid indices: 0, 1)
+                out.writeInt(0);
+                out.writeLong(0L);
+                out.writeInt((LodSection.TAG_OPAQUE << 24) | 0x00555555);
+                out.writeLong(1L);
+                out.writeByte(bpv);
+                if (bpv == 4) {
+                    byte[] grid = new byte[LodSection.VOLUME / 2];
+                    grid[0] = (byte) 0x52; // p0=2 (>= palSize=2)
+                    out.write(grid);
+                } else if (bpv == 8) {
+                    byte[] grid = new byte[LodSection.VOLUME];
+                    grid[0] = (byte) 99; // >= palSize=2
+                    out.write(grid);
+                } else {
+                    out.writeShort(500); // >= palSize=2
+                    for (int j = 1; j < LodSection.VOLUME; j++) {
+                        out.writeShort(0);
+                    }
+                }
+                out.write(new byte[32]); // refinedBytes
+                out.flush();
+
+                Object result = deserialize.invoke(
+                        null, baos.toByteArray(), 0, 1, 1, pool, LodSection.ORIGIN_SEEDGEN, 1L);
+                assertNull(result, "Out-of-bounds palette index (bpv=" + bpv + ") must return null without throwing");
+                assertEquals(0, pool.getUniqueBrickCount(),
+                        "Failed deserialize (bpv=" + bpv + ") must close earlier sections and leak 0 bricks");
+                assertEquals(0, arena.getActiveBlockCount(),
+                        "Failed deserialize (bpv=" + bpv + ") must leak 0 native arena blocks");
+                assertEquals(0L, arena.getUsedBytes());
+            }
+        }
+    }
+
+    @Test
+    void tryLoadColumnFromDiskPreservesSkyAndBlockLightWhenMergingCoarseSection(@TempDir Path tempDir) {
+        int coarseStone = (LodSection.TAG_OPAQUE << 24) | 0x00666666;
+        int detailGrass = (LodSection.TAG_OPAQUE << 24) | 0x0055AA44;
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir)) {
+            try (LodSection diskSec = new LodSection(1, 0, 2, 0)) {
+                int[] colors = new int[LodSection.VOLUME];
+                long[] uvs = new long[LodSection.VOLUME];
+                byte[] sky = new byte[LodSection.VOLUME];
+                byte[] bl = new byte[LodSection.VOLUME];
+                Arrays.fill(colors, coarseStone);
+                Arrays.fill(sky, (byte) 7);
+                bl[LodSection.index(10, 4, 10)] = 11;
+                diskSec.fillFromArray(colors, uvs);
+                diskSec.setSkyLightGrid(sky);
+                diskSec.setBlockLightGrid(bl);
+                storage.saveColumn(1, 0, 0, List.of(diskSec));
+            }
+
+            try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+                pyramid.setStorage(storage);
+                // Populate ONLY quadrant (0..7, 0..7) of LOD1 via LOD0 (0, 0)
+                int[] dColors = new int[LodSection.VOLUME];
+                long[] dUvs = new long[LodSection.VOLUME];
+                dColors[LodSection.index(4, 4, 4)] = detailGrass;
+                pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                        0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, dColors, dUvs))
+                ));
+                LodSection lod1 = pyramid.getSection(1, 0, 2, 0);
+                assertNotNull(lod1);
+                assertEquals(0, lod1.get(10, 4, 10));
+
+                // Merge coarse LOD1 section from disk into partially refined RAM section
+                assertEquals(true, pyramid.tryLoadColumnFromDisk(1, 0, 0));
+                assertEquals(coarseStone, lod1.get(10, 4, 10), "Unrefined voxel must merge from disk");
+                assertEquals(7, lod1.getSkyLight(10, 4, 10), "Coarse disk skyLight must be preserved on merge");
+                assertEquals(11, lod1.getBlockLight(10, 4, 10), "Coarse disk blockLight must be preserved on merge");
+                assertEquals(detailGrass, lod1.get(2, 2, 2), "Refined LOD0 quadrant must stay intact");
+            }
+        }
+    }
+
+    @Test
+    void clearStaleParentSkyQuadrantsClearsLod5ToLod7AndPreservesPopulatedSiblings() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x00777777;
+            // Authoritative LOD0 ground at (0, 4, 0)
+            LodSection lod0 = pyramid.getOrCreateSection(0, 0, 4, 0);
+            lod0.set(4, 4, 4, stone, 1L);
+
+            // Stale coarse roofs in LOD5 (py=3 -> sy 6..7) and LOD7 (py=1 -> sy 8..15)
+            LodSection lod5 = pyramid.getOrCreateSection(5, 0, 0, 0);
+            lod5.set(0, 3, 0, stone, 1L);
+            LodSection lod7 = pyramid.getOrCreateSection(7, 0, 0, 0);
+            lod7.set(0, 1, 0, stone, 1L);
+
+            // Also place a populated sibling mountain at LOD0 (1, 6, 0) sharing LOD5 voxel (0, 3, 0)
+            LodSection siblingMountain = pyramid.getOrCreateSection(0, 1, 6, 0);
+            siblingMountain.set(2, 2, 2, stone, 1L);
+
+            Field propField = LodWorldPyramid.class.getDeclaredField("propagator");
+            propField.setAccessible(true);
+            Object propagator = propField.get(pyramid);
+            Method clearSky = propagator.getClass().getDeclaredMethod(
+                    "clearStaleParentSkyQuadrants", int.class, int.class, int.class);
+            clearSky.setAccessible(true);
+
+            // First call: LOD5 (0,3,0) has populated sibling at (1,6,0), while LOD7 (0,1,0) is empty -> LOD7 clears, LOD5 stays
+            clearSky.invoke(propagator, 0, 0, 4);
+            assertEquals(stone, lod5.get(0, 3, 0), "LOD5 voxel covered by populated sibling chunk must be preserved");
+            assertEquals(0, lod7.get(0, 1, 0), "Stale LOD7 sky roof with no populated children must be cleared");
+
+            // Remove sibling mountain and clear again -> LOD5 stale roof must now clear
+            siblingMountain.clear();
+            clearSky.invoke(propagator, 0, 0, 4);
+            assertEquals(0, lod5.get(0, 3, 0), "Stale LOD5 sky roof must be cleared once no sibling chunks occupy it");
+        }
+    }
+
+    @Test
+    void blockLightSolverConcurrentOverlappingSolvesMergeWithoutClobber() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int glowstone = (LodSection.TAG_EMISSIVE_OPAQUE << 24) | 0x00FFEEAA;
+            LodSection left = pyramid.getOrCreateSection(0, -1, 4, 0);
+            left.set(15, 8, 8, glowstone, 1L);
+            LodSection center = pyramid.getOrCreateSection(0, 0, 4, 0);
+            center.set(8, 0, 8, (LodSection.TAG_OPAQUE << 24) | 0x00555555, 1L);
+            LodSection right = pyramid.getOrCreateSection(0, 1, 4, 0);
+            right.set(0, 8, 8, glowstone, 1L);
+
+            Method solveSec = LodWorldPyramid.class.getDeclaredMethod(
+                    "propagateBlockLightForSection", int.class, int.class, int.class, int.class, boolean.class);
+            solveSec.setAccessible(true);
+
+            java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newFixedThreadPool(2);
+            for (int iter = 0; iter < 10; iter++) {
+                center.setBlockLightGrid(null);
+                java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+                var f1 = exec.submit(() -> {
+                    start.await();
+                    solveSec.invoke(pyramid, 0, -1, 4, 0, false);
+                    return null;
+                });
+                var f2 = exec.submit(() -> {
+                    start.await();
+                    solveSec.invoke(pyramid, 0, 1, 4, 0, false);
+                    return null;
+                });
+                start.countDown();
+                f1.get();
+                f2.get();
+                assertEquals(14, center.getBlockLight(0, 8, 8), "Left lamp light in center must not be clobbered");
+                assertEquals(14, center.getBlockLight(15, 8, 8), "Right lamp light in center must not be clobbered");
+            }
+            exec.shutdownNow();
+        }
+    }
+
 }

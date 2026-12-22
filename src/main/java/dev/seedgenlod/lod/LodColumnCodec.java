@@ -113,7 +113,6 @@ final class LodColumnCodec {
                         hasSub ? secSubBoxes : null,
                         hasBid ? secBlockIds : null
                 );
-                sec.clearDirtyDisk();
             }
 
             // Build section-level canonical palette (entry 0 reserved for air only when present)
@@ -262,139 +261,158 @@ final class LodColumnCodec {
         byte[] refinedBytes = new byte[32];
 
         List<LodSection> loaded = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            int sy = in.readShort();
-            int secFlags = in.readUnsignedByte();
-            boolean hasSub = (secFlags & 1) != 0;
-            boolean hasBid = (secFlags & 2) != 0;
-            boolean hasCurve = (secFlags & 4) != 0;
-            boolean hasUniformSky = (secFlags & 8) != 0;
-            boolean hasSkyArray = (secFlags & 16) != 0;
-            boolean hasBlockLightArray = (secFlags & 32) != 0;
+        boolean ok = false;
+        try {
+            for (int i = 0; i < count; i++) {
+                int sy = in.readShort();
+                int secFlags = in.readUnsignedByte();
+                boolean hasSub = (secFlags & 1) != 0;
+                boolean hasBid = (secFlags & 2) != 0;
+                boolean hasCurve = (secFlags & 4) != 0;
+                boolean hasUniformSky = (secFlags & 8) != 0;
+                boolean hasSkyArray = (secFlags & 16) != 0;
+                boolean hasBlockLightArray = (secFlags & 32) != 0;
 
-            int palSize = in.readUnsignedShort();
-            if (palSize <= 0 || palSize > LodSection.VOLUME) {
-                return null;
-            }
-            int[] palColors = new int[palSize];
-            long[] palUvs = new long[palSize];
-            int[] palSubs = hasSub ? new int[palSize] : null;
-            int[] palBids = hasBid ? new int[palSize] : null;
-            for (int p = 0; p < palSize; p++) {
-                palColors[p] = in.readInt();
-                palUvs[p] = in.readLong();
-                if (hasSub) palSubs[p] = in.readInt();
-                if (hasBid) palBids[p] = in.readInt();
-            }
-
-            int bpv = in.readUnsignedByte();
-            if (bpv == 0) {
-                Arrays.fill(secColors, palColors[0]);
-                Arrays.fill(secUvs, palUvs[0]);
-                if (hasSub) Arrays.fill(secSubBoxes, palSubs[0]);
-                if (hasBid) Arrays.fill(secBlockIds, palBids[0]);
-            } else if (bpv == 4) {
-                byte[] packed = in.readNBytes(LodSection.VOLUME / 2);
-                if (packed.length != LodSection.VOLUME / 2) return null;
-                for (int j = 0; j < LodSection.VOLUME; j += 2) {
-                    int b = packed[j >>> 1] & 0xFF;
-                    int p0 = b & 0xF;
-                    int p1 = (b >>> 4) & 0xF;
-                    secColors[j] = palColors[p0];
-                    secUvs[j] = palUvs[p0];
-                    if (hasSub) secSubBoxes[j] = palSubs[p0];
-                    if (hasBid) secBlockIds[j] = palBids[p0];
-                    secColors[j + 1] = palColors[p1];
-                    secUvs[j + 1] = palUvs[p1];
-                    if (hasSub) secSubBoxes[j + 1] = palSubs[p1];
-                    if (hasBid) secBlockIds[j + 1] = palBids[p1];
-                }
-            } else if (bpv == 8) {
-                byte[] packed = in.readNBytes(LodSection.VOLUME);
-                if (packed.length != LodSection.VOLUME) return null;
-                for (int j = 0; j < LodSection.VOLUME; j++) {
-                    int p = packed[j] & 0xFF;
-                    secColors[j] = palColors[p];
-                    secUvs[j] = palUvs[p];
-                    if (hasSub) secSubBoxes[j] = palSubs[p];
-                    if (hasBid) secBlockIds[j] = palBids[p];
-                }
-            } else if (bpv == 16) {
-                for (int j = 0; j < LodSection.VOLUME; j++) {
-                    int p = in.readUnsignedShort();
-                    secColors[j] = palColors[p];
-                    secUvs[j] = palUvs[p];
-                    if (hasSub) secSubBoxes[j] = palSubs[p];
-                    if (hasBid) secBlockIds[j] = palBids[p];
-                }
-            } else {
-                return null;
-            }
-
-            if (in.readNBytes(refinedBytes, 0, 32) != 32) {
-                return null;
-            }
-
-            int[] curveQuads = null;
-            if (hasCurve) {
-                int curveCount = in.readInt();
-                if (curveCount < 0 || curveCount > 1_048_576) {
+                int palSize = in.readUnsignedShort();
+                if (palSize <= 0 || palSize > LodSection.VOLUME) {
                     return null;
                 }
-                curveQuads = new int[curveCount];
-                for (int c = 0; c < curveCount; c++) {
-                    curveQuads[c] = in.readInt();
+                int[] palColors = new int[palSize];
+                long[] palUvs = new long[palSize];
+                int[] palSubs = hasSub ? new int[palSize] : null;
+                int[] palBids = hasBid ? new int[palSize] : null;
+                for (int p = 0; p < palSize; p++) {
+                    palColors[p] = in.readInt();
+                    palUvs[p] = in.readLong();
+                    if (hasSub) palSubs[p] = in.readInt();
+                    if (hasBid) palBids[p] = in.readInt();
                 }
-            }
 
-            int skyMode = -1;
-            byte[] skyPacked = null;
-            if (hasUniformSky) {
-                skyMode = in.readUnsignedByte() & 0xF;
-            } else if (hasSkyArray) {
-                skyPacked = in.readNBytes(LodSection.SKY_LIGHT_PACKED_BYTES);
-                if (skyPacked.length != LodSection.SKY_LIGHT_PACKED_BYTES) {
+                int bpv = in.readUnsignedByte();
+                if (bpv == 0) {
+                    Arrays.fill(secColors, palColors[0]);
+                    Arrays.fill(secUvs, palUvs[0]);
+                    if (hasSub) Arrays.fill(secSubBoxes, palSubs[0]);
+                    if (hasBid) Arrays.fill(secBlockIds, palBids[0]);
+                } else if (bpv == 4) {
+                    byte[] packed = in.readNBytes(LodSection.VOLUME / 2);
+                    if (packed.length != LodSection.VOLUME / 2) return null;
+                    for (int j = 0; j < LodSection.VOLUME; j += 2) {
+                        int b = packed[j >>> 1] & 0xFF;
+                        int p0 = b & 0xF;
+                        int p1 = (b >>> 4) & 0xF;
+                        if (p0 < 0 || p0 >= palSize || p1 < 0 || p1 >= palSize) {
+                            return null;
+                        }
+                        secColors[j] = palColors[p0];
+                        secUvs[j] = palUvs[p0];
+                        if (hasSub) secSubBoxes[j] = palSubs[p0];
+                        if (hasBid) secBlockIds[j] = palBids[p0];
+                        secColors[j + 1] = palColors[p1];
+                        secUvs[j + 1] = palUvs[p1];
+                        if (hasSub) secSubBoxes[j + 1] = palSubs[p1];
+                        if (hasBid) secBlockIds[j + 1] = palBids[p1];
+                    }
+                } else if (bpv == 8) {
+                    byte[] packed = in.readNBytes(LodSection.VOLUME);
+                    if (packed.length != LodSection.VOLUME) return null;
+                    for (int j = 0; j < LodSection.VOLUME; j++) {
+                        int p = packed[j] & 0xFF;
+                        if (p < 0 || p >= palSize) {
+                            return null;
+                        }
+                        secColors[j] = palColors[p];
+                        secUvs[j] = palUvs[p];
+                        if (hasSub) secSubBoxes[j] = palSubs[p];
+                        if (hasBid) secBlockIds[j] = palBids[p];
+                    }
+                } else if (bpv == 16) {
+                    for (int j = 0; j < LodSection.VOLUME; j++) {
+                        int p = in.readUnsignedShort();
+                        if (p < 0 || p >= palSize) {
+                            return null;
+                        }
+                        secColors[j] = palColors[p];
+                        secUvs[j] = palUvs[p];
+                        if (hasSub) secSubBoxes[j] = palSubs[p];
+                        if (hasBid) secBlockIds[j] = palBids[p];
+                    }
+                } else {
                     return null;
                 }
-                skyMode = -2;
-            }
-            byte[] blockLightPacked = null;
-            if (hasBlockLightArray) {
-                blockLightPacked = in.readNBytes(LodSection.BLOCK_LIGHT_PACKED_BYTES);
-                if (blockLightPacked.length != LodSection.BLOCK_LIGHT_PACKED_BYTES) {
+
+                if (in.readNBytes(refinedBytes, 0, 32) != 32) {
                     return null;
                 }
-            }
 
-            LodSection sec = new LodSection(pool, lodLevel, sx, sy, sz);
-            sec.fillFromArray(
-                    secColors, secUvs,
-                    hasSub ? secSubBoxes : null,
-                    hasBid ? secBlockIds : null
-            );
-            if (skyMode != -1) {
-                sec.setPackedSkyLightState(skyMode, skyPacked);
-            }
-            if (blockLightPacked != null) {
-                sec.setPackedBlockLightState(blockLightPacked);
-            }
-            for (int z = 0; z < LodSection.SIZE; z++) {
-                for (int x = 0; x < LodSection.SIZE; x++) {
-                    int bit = (z << 4) | x;
-                    if ((refinedBytes[bit >>> 3] & (1 << (bit & 7))) != 0) {
-                        sec.markColumnRefined(x, z);
+                int[] curveQuads = null;
+                if (hasCurve) {
+                    int curveCount = in.readInt();
+                    if (curveCount < 0 || curveCount > 1_048_576) {
+                        return null;
+                    }
+                    curveQuads = new int[curveCount];
+                    for (int c = 0; c < curveCount; c++) {
+                        curveQuads[c] = in.readInt();
                     }
                 }
+
+                int skyMode = -1;
+                byte[] skyPacked = null;
+                if (hasUniformSky) {
+                    skyMode = in.readUnsignedByte() & 0xF;
+                } else if (hasSkyArray) {
+                    skyPacked = in.readNBytes(LodSection.SKY_LIGHT_PACKED_BYTES);
+                    if (skyPacked.length != LodSection.SKY_LIGHT_PACKED_BYTES) {
+                        return null;
+                    }
+                    skyMode = -2;
+                }
+                byte[] blockLightPacked = null;
+                if (hasBlockLightArray) {
+                    blockLightPacked = in.readNBytes(LodSection.BLOCK_LIGHT_PACKED_BYTES);
+                    if (blockLightPacked.length != LodSection.BLOCK_LIGHT_PACKED_BYTES) {
+                        return null;
+                    }
+                }
+
+                LodSection sec = new LodSection(pool, lodLevel, sx, sy, sz);
+                loaded.add(sec);
+                sec.fillFromArray(
+                        secColors, secUvs,
+                        hasSub ? secSubBoxes : null,
+                        hasBid ? secBlockIds : null
+                );
+                if (skyMode != -1) {
+                    sec.setPackedSkyLightState(skyMode, skyPacked);
+                }
+                if (blockLightPacked != null) {
+                    sec.setPackedBlockLightState(blockLightPacked);
+                }
+                for (int z = 0; z < LodSection.SIZE; z++) {
+                    for (int x = 0; x < LodSection.SIZE; x++) {
+                        int bit = (z << 4) | x;
+                        if ((refinedBytes[bit >>> 3] & (1 << (bit & 7))) != 0) {
+                            sec.markColumnRefined(x, z);
+                        }
+                    }
+                }
+                if (curveQuads != null) {
+                    sec.setCurveModelQuads(curveQuads);
+                }
+                sec.setOriginFlags(originFlags);
+                sec.setRevision(revision);
+                sec.clearDirtyDisk();
             }
-            if (curveQuads != null) {
-                sec.setCurveModelQuads(curveQuads);
+            ok = true;
+            return loaded;
+        } finally {
+            if (!ok) {
+                for (LodSection s : loaded) {
+                    s.close();
+                }
             }
-            sec.setOriginFlags(originFlags);
-            sec.setRevision(revision);
-            sec.clearDirtyDisk();
-            loaded.add(sec);
         }
-        return loaded;
     }
 
     static int crc32(byte[] data) {
