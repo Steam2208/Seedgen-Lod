@@ -2302,4 +2302,95 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void flushDirtyToDiskNeverDeletesEvictedColumnAndRefinedSkyLightMarksDirty(@TempDir Path tempDir) throws Exception {
+        try (LodRegionStorage storage = new LodRegionStorage(tempDir);
+             LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setStorage(storage);
+
+            int sx = 55;
+            int sz = -44;
+            LodSection sec = pyramid.getOrCreateSection(0, sx, 4, sz);
+            int grass = (LodSection.TAG_OPAQUE << 24) | 0x0044AA44;
+            sec.set(2, 3, 4, grass, 123L);
+            sec.clearDirtyMesh();
+            pyramid.flushDirtyToDisk();
+            assertEquals(true, storage.hasColumn(0, sx, sz), "Initial column must be persisted to .sreg");
+            assertFalse(sec.isDirtyDisk());
+
+            // markColumnRefined and setSkyLightGrid must mark dirtyDisk = true so eviction waits for flush
+            sec.markColumnRefined(2, 4);
+            assertEquals(true, sec.isDirtyDisk(), "markColumnRefined must mark section dirtyDisk");
+            pyramid.flushDirtyToDisk();
+            assertFalse(sec.isDirtyDisk());
+
+            byte[] sky = new byte[LodSection.VOLUME];
+            Arrays.fill(sky, (byte) 12);
+            sec.setSkyLightGrid(sky);
+            assertEquals(true, sec.isDirtyDisk(), "setSkyLightGrid must mark section dirtyDisk");
+            pyramid.flushDirtyToDisk();
+            assertFalse(sec.isDirtyDisk());
+            sec.clearDirtyMesh();
+
+            // Simulate a stale dirtyDiskQueue entry remaining after the column is evicted from RAM
+            Method markDirtyDiskCol = LodWorldPyramid.class.getDeclaredMethod("markDirtyDiskColumn", long.class);
+            markDirtyDiskCol.setAccessible(true);
+            markDirtyDiskCol.invoke(pyramid, LodWorldPyramid.packKey(0, sx, 0, sz));
+
+            var evicted = pyramid.evictDistantFineLods(0, 0, 20);
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, sx, 0, sz)));
+            assertNull(pyramid.getSection(0, sx, 4, sz));
+
+            // Flushing after eviction must NOT delete the valid disk column just because colSyBounds is null
+            pyramid.flushDirtyToDisk();
+            assertEquals(true, storage.hasColumn(0, sx, sz),
+                    "flushDirtyToDisk must never delete a persisted .sreg column solely because it was evicted from RAM");
+            assertEquals(true, pyramid.tryLoadColumnFromDisk(0, sx, sz));
+            LodSection reloaded = pyramid.getSection(0, sx, 4, sz);
+            assertNotNull(reloaded);
+            assertEquals(grass, reloaded.get(2, 3, 4));
+
+            // Conversely, when a column IS resident in RAM and carved empty, flushDirtyToDisk must delete it from disk
+            reloaded.clear();
+            pyramid.flushDirtyToDisk();
+            assertFalse(storage.hasColumn(0, sx, sz),
+                    "Carved-empty resident column must be removed from disk on flush");
+        }
+    }
+
+    @Test
+    void evictDistantFineLodsSkipsSectionsCurrentlyInFlightMeshing() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int sx = 60;
+            int sz = 0;
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            colors[LodSection.index(4, 4, 4)] = (LodSection.TAG_OPAQUE << 24) | 0x0066AA55;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, sx, sz, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+            ));
+            LodSection sec = pyramid.getSection(0, sx, 4, sz);
+            assertNotNull(sec);
+            sec.clearDirtyDisk();
+
+            // Simulate LodMeshWorker draining the section and clearing dirtyMesh before meshing finishes
+            long secKey = LodWorldPyramid.packKey(0, sx, 4, sz);
+            var drained = pyramid.drainDirtyMeshKeys(64);
+            assertEquals(true, drained.contains(secKey));
+            sec.clearDirtyMesh();
+
+            // Eviction must NOT close/evict sec while it is still in-flight (pending completion)
+            var evictedWhileMeshing = pyramid.evictDistantFineLods(0, 0, 20);
+            assertFalse(evictedWhileMeshing.contains(LodWorldPyramid.packKey(0, sx, 0, sz)),
+                    "Section drained for meshing must not be evicted before markSectionMeshCompleted");
+            assertNotNull(pyramid.getSection(0, sx, 4, sz));
+
+            // Once meshing completes, eviction succeeds cleanly
+            pyramid.markSectionMeshCompleted(secKey);
+            var evictedAfterComplete = pyramid.evictDistantFineLods(0, 0, 20);
+            assertEquals(true, evictedAfterComplete.contains(LodWorldPyramid.packKey(0, sx, 0, sz)));
+            assertNull(pyramid.getSection(0, sx, 4, sz));
+        }
+    }
+
 }
