@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * and reproduces BCLib's ChunkGeneratorMixin feature-iterator seed rotation when active at runtime.
  */
 public final class DecorationFeatureSequence {
+    public static final int MAX_CONSECUTIVE_FAILURES = 3;
     private static final int MAX_CHUNK_BIOME_CACHE = 8192;
     private static final boolean BCLIB_ROTATION_ACTIVE = detectBclibFeatureRotation();
 
@@ -51,6 +52,7 @@ public final class DecorationFeatureSequence {
     private final boolean bclibRotationActive;
     private final ConcurrentHashMap<Biome, int[][]> biomeStepIndices = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Set<Holder<Biome>>> chunkBiomesCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<PlacedFeature, AtomicInteger> consecutiveFeatureFailures = new ConcurrentHashMap<>();
     private final Set<PlacedFeature> blacklistedFeatures = ConcurrentHashMap.newKeySet();
 
     public DecorationFeatureSequence(
@@ -207,11 +209,17 @@ public final class DecorationFeatureSequence {
                 random.setFeatureSeed(effectiveSeed, idx, stepOrdinal);
                 try {
                     pf.placeWithBiomeCheck(genLevel, generator, random, origin);
+                    recordFeatureSuccess(consecutiveFeatureFailures, pf);
                 } catch (Throwable t) {
-                    blacklistedFeatures.add(pf);
+                    int streak = recordFeatureFailure(consecutiveFeatureFailures, blacklistedFeatures, pf);
                     if (errorCounter.incrementAndGet() <= 5) {
-                        SeedgenLodMod.LOGGER.warn("{} step {} feature {} failed & blacklisted for session at {}: {}",
-                                logPrefix, stepOrdinal, idx, chunkPos, t.toString(), t);
+                        if (streak >= MAX_CONSECUTIVE_FAILURES) {
+                            SeedgenLodMod.LOGGER.warn("{} step {} feature {} failed {} consecutive times & blacklisted for session at {}: {}",
+                                    logPrefix, stepOrdinal, idx, streak, chunkPos, t.toString(), t);
+                        } else {
+                            SeedgenLodMod.LOGGER.warn("{} step {} feature {} failed ({}/{}) at {}: {}",
+                                    logPrefix, stepOrdinal, idx, streak, MAX_CONSECUTIVE_FAILURES, chunkPos, t.toString());
+                        }
                     }
                 }
             }
@@ -219,8 +227,44 @@ public final class DecorationFeatureSequence {
         }
     }
 
+    /**
+     * Resets the consecutive failure streak for {@code feature} after a successful placement.
+     */
+    public static <T> void recordFeatureSuccess(
+            ConcurrentHashMap<T, AtomicInteger> consecutiveFailures,
+            T feature
+    ) {
+        AtomicInteger counter = consecutiveFailures.get(feature);
+        if (counter != null) {
+            counter.set(0);
+        }
+    }
+
+    /**
+     * Increments the consecutive failure streak for {@code feature} and blacklists it once the streak
+     * reaches {@link #MAX_CONSECUTIVE_FAILURES}. Returns the updated consecutive failure count.
+     */
+    public static <T> int recordFeatureFailure(
+            ConcurrentHashMap<T, AtomicInteger> consecutiveFailures,
+            Set<T> blacklisted,
+            T feature
+    ) {
+        int streak = consecutiveFailures
+                .computeIfAbsent(feature, k -> new AtomicInteger(0))
+                .incrementAndGet();
+        if (streak >= MAX_CONSECUTIVE_FAILURES) {
+            blacklisted.add(feature);
+        }
+        return streak;
+    }
+
     public boolean isFeatureBlacklisted(PlacedFeature pf) {
         return blacklistedFeatures.contains(pf);
+    }
+
+    public int getConsecutiveFailureCount(PlacedFeature pf) {
+        AtomicInteger counter = consecutiveFeatureFailures.get(pf);
+        return counter != null ? counter.get() : 0;
     }
 
     public int getBlacklistedFeatureCount() {
