@@ -213,6 +213,10 @@ final class DetailLodChunkGenerator {
             }
         }
 
+        if (clonedSurfaceYs && surfaceSession != null) {
+            surfaceSession = terrain.createSurfaceRuleSession(cx, cz, surfaceYs);
+        }
+
         int[] biomeIds = scratch.biomeIds;
         for (int lz = 0; lz < 16; lz++) {
             int wz = baseWz + lz;
@@ -673,7 +677,7 @@ final class DetailLodChunkGenerator {
                 }
             }
         }
-        if (!resultSections.isEmpty()) {
+        if (!resultSections.isEmpty() && !colorSections.isEmpty()) {
             Int2ObjectOpenHashMap<byte[]> skySections =
                     LodSkyLightSolver.solveColumnSkyLight(colorSections, minVisibleSecY, maxVisibleSecY);
             for (int i = 0; i < resultSections.size(); i++) {
