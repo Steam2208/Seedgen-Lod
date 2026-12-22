@@ -1855,4 +1855,126 @@ final class WorldgenVerificationTest {
                     "LOD0 terrain section must not exceed ground y=189 after prior tree trunk tracking (saw sy=" + sec.sy() + ")");
         }
     }
+
+    @Test
+    void seedgenManagerResetSessionDrainsQueueWithoutInFlightLeakAndResetsStats() throws Exception {
+        var mgr = dev.seedgenlod.worldgen.scheduling.SeedgenManager.createHeadlessForTests();
+        try {
+            Field execField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("executor");
+            execField.setAccessible(true);
+            java.util.concurrent.ThreadPoolExecutor exec = (java.util.concurrent.ThreadPoolExecutor) execField.get(mgr);
+            exec.setCorePoolSize(1);
+            exec.setMaximumPoolSize(1);
+
+            Method submitTracked = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class
+                    .getDeclaredMethod("submitTrackedTask", long.class, Runnable.class);
+            submitTracked.setAccessible(true);
+
+            Field inFlightField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("inFlight");
+            inFlightField.setAccessible(true);
+            AtomicInteger inFlight = (AtomicInteger) inFlightField.get(mgr);
+
+            Field failuresField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("taskFailures");
+            failuresField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Map<Long, Integer> failures = (java.util.Map<Long, Integer>) failuresField.get(mgr);
+
+            Field avgPass1Field = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("avgLod0Pass1Ms");
+            avgPass1Field.setAccessible(true);
+            Field avgUpgradeField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("avgLod0UpgradeMs");
+            avgUpgradeField.setAccessible(true);
+            Field avgCoarseField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("avgCoarseMs");
+            avgCoarseField.setAccessible(true);
+
+            for (int round = 0; round < 3; round++) {
+                var started = new java.util.concurrent.CountDownLatch(1);
+                var release = new java.util.concurrent.CountDownLatch(1);
+                // Block the single worker thread with one tracked task
+                submitTracked.invoke(mgr, (long) (round * 100), (Runnable) () -> {
+                    try {
+                        started.countDown();
+                        release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                    } finally {
+                        inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+                    }
+                });
+                assertEquals(true, started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+                // Enqueue 10 tracked tasks and 2 non-tracked tasks behind the blocker
+                for (int i = 1; i <= 10; i++) {
+                    submitTracked.invoke(mgr, (long) (round * 100 + i), (Runnable) () -> {
+                        inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+                    });
+                }
+                exec.execute(() -> {});
+                exec.execute(() -> {});
+
+                failures.put(42L, 3);
+                avgPass1Field.setDouble(mgr, 12.5);
+                avgUpgradeField.setDouble(mgr, 7.25);
+                avgCoarseField.setDouble(mgr, 3.5);
+
+                // Reset while queue is full: dropped tracked tasks must be decremented immediately
+                mgr.resetSession();
+                assertEquals(1, mgr.getInFlightCount(), "Only the currently executing task should remain inFlight");
+                assertEquals(true, failures.isEmpty(), "resetSession must clear taskFailures");
+                assertEquals(0.0, mgr.getAvgLod0Pass1Ms());
+                assertEquals(0.0, mgr.getAvgLod0UpgradeMs());
+                assertEquals(0.0, mgr.getAvgCoarseMs());
+
+                release.countDown();
+                long deadline = System.currentTimeMillis() + 5000L;
+                while (mgr.getInFlightCount() != 0 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(10);
+                }
+                assertEquals(0, mgr.getInFlightCount(), "inFlight must return to 0 after running task finishes");
+            }
+
+            // Verify new tasks still execute cleanly after repeated resets
+            var done = new java.util.concurrent.CountDownLatch(1);
+            submitTracked.invoke(mgr, 999L, (Runnable) () -> {
+                try {
+                    done.countDown();
+                } finally {
+                    inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+                }
+            });
+            assertEquals(true, done.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            long deadline = System.currentTimeMillis() + 5000L;
+            while (mgr.getInFlightCount() != 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(0, mgr.getInFlightCount());
+
+            // Verify detailUpgradeQueue pruning removes far keys while keeping near/focus keys
+            Field dqField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("detailUpgradeQueue");
+            dqField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Deque<Long> dq = (java.util.Deque<Long>) dqField.get(mgr);
+            Field dqSetField = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredField("detailUpgradeQueuedSet");
+            dqSetField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Set<Long> dqSet = (java.util.Set<Long>) dqSetField.get(mgr);
+
+            long nearKey = LodWorldPyramid.packKey(0, 5, 0, 5);
+            long farKey = LodWorldPyramid.packKey(0, 200, 0, 200);
+            long focusKey = LodWorldPyramid.packKey(0, 120, 0, -80);
+            dq.add(nearKey); dqSet.add(nearKey);
+            dq.add(farKey); dqSet.add(farKey);
+            dq.add(focusKey); dqSet.add(focusKey);
+
+            Method prune = dev.seedgenlod.worldgen.scheduling.SeedgenManager.class.getDeclaredMethod(
+                    "pruneDetailUpgradeQueue", int.class, int.class, int.class, int.class, int.class, int.class);
+            prune.setAccessible(true);
+            prune.invoke(mgr, 0, 0, 32, 120, -80, 10);
+
+            assertEquals(2, mgr.getDetailUpgradeQueueSize());
+            assertEquals(true, dqSet.contains(nearKey));
+            assertEquals(true, dqSet.contains(focusKey));
+            assertEquals(false, dqSet.contains(farKey));
+        } finally {
+            mgr.shutdown();
+        }
+    }
 }
