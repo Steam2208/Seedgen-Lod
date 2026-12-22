@@ -73,7 +73,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
     private final Matrix4f frameExtProj = new Matrix4f();
     private final Matrix4f frameVanillaViewProj = new Matrix4f();
     private final Matrix4f projInvScratch = new Matrix4f();
-    private final FloatBuffer projUniformScratch = MemoryUtil.memAllocFloat(16);
+    private FloatBuffer projUniformScratch = MemoryUtil.memAllocFloat(16);
     private Vec3 frameCamPos = Vec3.ZERO;
 
     private float frameLodNear = 1.0f;
@@ -192,7 +192,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         }
 
         int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
-        if (dims[0] <= 0 || dims[1] <= 0 || dims[2] <= 0 || !depthStage.ensureTargets(dims[0], dims[1], dims[2])) {
+        if (dims[0] <= 0 || dims[1] <= 0 || dims[2] <= 0) {
             return false;
         }
 
@@ -202,7 +202,6 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         frameLodHorizon = lodHorizon;
         frameVanillaViewProj.set(vanillaProj).mul(modelView);
         frameCamPos = camPos;
-        depthStage.setIrisDepthHistory(irisDepthTex, IrisCompat.getIrisNoHandDepthTextureId());
         Minecraft mc = Minecraft.getInstance();
         int vanillaBlocks = mc.gameRenderer != null ? Math.max(16, Math.round(mc.gameRenderer.getRenderDistance()))
                 : 192;
@@ -212,6 +211,10 @@ public final class IrisLodRenderer implements LodRenderPipeline {
 
         GlStateSnapshot saved = GlStateSnapshot.capture();
         try {
+            if (!depthStage.ensureTargets(dims[0], dims[1], dims[2])) {
+                return false;
+            }
+            depthStage.setIrisDepthHistory(irisDepthTex, IrisCompat.getIrisNoHandDepthTextureId());
             depthStage.snapshotVanillaRealDepth(irisDepthTex, dims[0], dims[1]);
             if (profiler != null)
                 profiler.beginPass(LodGpuProfiler.Pass.EXPAND);
@@ -575,6 +578,9 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         }
 
         try {
+            if (projUniformScratch == null) {
+                projUniformScratch = MemoryUtil.memAllocFloat(16);
+            }
             expandTerrainShader = LodShaderProgram
                     .createCompute("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp");
             expandModelShader = LodShaderProgram
@@ -647,6 +653,10 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         if (terrainVaoWater != 0) {
             GL30C.glDeleteVertexArrays(terrainVaoWater);
             terrainVaoWater = 0;
+        }
+        if (projUniformScratch != null) {
+            MemoryUtil.memFree(projUniformScratch);
+            projUniformScratch = null;
         }
         builtOpaqueVersion = -1;
         builtWaterVersion = -1;
