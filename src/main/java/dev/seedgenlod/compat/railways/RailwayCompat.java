@@ -5,6 +5,7 @@ import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.common.ModCompat;
 import dev.seedgenlod.compat.common.ReflectLookup;
 import dev.seedgenlod.lod.LodWorldPyramid;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -23,6 +24,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class RailwayCompat implements ModCompat {
     public static final RailwayCompat INSTANCE = new RailwayCompat();
 
+    private record ActiveTarget(LodWorldPyramid pyramid, @Nullable ResourceKey<Level> dimension) {
+    }
+
+    private static final Object REFLECT_LOCK = new Object();
     private static final DirtyChunkRefreshQueue SERVER_DIRTY_QUEUE = new DirtyChunkRefreshQueue();
 
     private static volatile boolean scanLookupAttempted = false;
@@ -31,7 +36,9 @@ public final class RailwayCompat implements ModCompat {
     private static volatile MethodHandle routesDoneGetter = null;
 
     @Nullable
-    private static volatile LodWorldPyramid activePyramid = null;
+    private static volatile ActiveTarget activeTarget = null;
+    @Nullable
+    private static volatile ResourceKey<Level> activeDimension = null;
     private static volatile int graceTicksRemaining = 0;
 
     private RailwayCompat() {
@@ -53,16 +60,51 @@ public final class RailwayCompat implements ModCompat {
     }
 
     public static void setActivePyramid(@Nullable LodWorldPyramid pyramid) {
-        activePyramid = pyramid;
+        setActivePyramid(pyramid, activeDimension);
+    }
+
+    public static void setActivePyramid(
+            @Nullable LodWorldPyramid pyramid,
+            @Nullable ResourceKey<Level> dimension
+    ) {
+        activeDimension = dimension;
+        activeTarget = pyramid != null ? new ActiveTarget(pyramid, dimension) : null;
         SERVER_DIRTY_QUEUE.clear();
-        // Allow InfiniteRailways ~20 server ticks (1s) on world entry to raise ScanProgress.scanStarted()
-        graceTicksRemaining = (pyramid != null && CompatFlags.HAS_INFINITE_RAILWAYS) ? 20 : 0;
+        // Allow InfiniteRailways ~20 server ticks (1s) on Overworld entry to raise ScanProgress.scanStarted()
+        graceTicksRemaining = (pyramid != null && dimension == Level.OVERWORLD && CompatFlags.HAS_INFINITE_RAILWAYS) ? 20 : 0;
+    }
+
+    public static void setActiveDimension(@Nullable ResourceKey<Level> dimension) {
+        activeDimension = dimension;
+        ActiveTarget cur = activeTarget;
+        if (cur != null && cur.dimension() != dimension) {
+            activeTarget = new ActiveTarget(cur.pyramid(), dimension);
+        }
+        if (dimension != Level.OVERWORLD) {
+            SERVER_DIRTY_QUEUE.clear();
+            graceTicksRemaining = 0;
+        }
+    }
+
+    @Nullable
+    public static ResourceKey<Level> getActiveDimension() {
+        return activeDimension;
     }
 
     public static void clearActivePyramid() {
-        activePyramid = null;
+        activeTarget = null;
+        activeDimension = null;
         SERVER_DIRTY_QUEUE.clear();
         graceTicksRemaining = 0;
+    }
+
+    @Nullable
+    private static LodWorldPyramid getOverworldActivePyramid() {
+        ActiveTarget target = activeTarget;
+        if (target == null || target.dimension() != Level.OVERWORLD) {
+            return null;
+        }
+        return target.pyramid();
     }
 
     /**
@@ -118,18 +160,25 @@ public final class RailwayCompat implements ModCompat {
         if (scanLookupAttempted) {
             return;
         }
-        scanLookupAttempted = true;
-        Class<?> cls = ReflectLookup.findClass("com.infiniterailways.network.ScanProgress");
-        if (cls == null) {
-            return;
+        synchronized (REFLECT_LOCK) {
+            if (scanLookupAttempted) {
+                return;
+            }
+            try {
+                Class<?> cls = ReflectLookup.findClass("com.infiniterailways.network.ScanProgress");
+                if (cls != null) {
+                    scanningHandle = ReflectLookup.findStatic(cls, "scanning");
+                    routesTotalGetter = ReflectLookup.findFieldGetter(cls, "ROUTES_TOTAL");
+                    routesDoneGetter = ReflectLookup.findFieldGetter(cls, "ROUTES_DONE");
+                }
+            } finally {
+                scanLookupAttempted = true;
+            }
         }
-        scanningHandle = ReflectLookup.findStatic(cls, "scanning");
-        routesTotalGetter = ReflectLookup.findFieldGetter(cls, "ROUTES_TOTAL");
-        routesDoneGetter = ReflectLookup.findFieldGetter(cls, "ROUTES_DONE");
     }
 
     public static void markServerBlockChanged(ServerLevel level, int blockX, int blockZ) {
-        if (!CompatFlags.hasAnyRailwayMod() || activePyramid == null || level.dimension() != Level.OVERWORLD) {
+        if (!CompatFlags.hasAnyRailwayMod() || getOverworldActivePyramid() == null || level.dimension() != Level.OVERWORLD) {
             return;
         }
         SERVER_DIRTY_QUEUE.markBlockChangedForced(blockX, blockZ, System.currentTimeMillis());
@@ -139,7 +188,7 @@ public final class RailwayCompat implements ModCompat {
         if (!CompatFlags.hasAnyRailwayMod() || server == null) {
             return;
         }
-        LodWorldPyramid pyramid = activePyramid;
+        LodWorldPyramid pyramid = getOverworldActivePyramid();
         if (pyramid == null) {
             return;
         }
@@ -159,7 +208,7 @@ public final class RailwayCompat implements ModCompat {
         if (!CompatFlags.hasAnyRailwayMod() || server == null) {
             return;
         }
-        LodWorldPyramid pyramid = activePyramid;
+        LodWorldPyramid pyramid = getOverworldActivePyramid();
         if (pyramid == null) {
             return;
         }
@@ -179,7 +228,7 @@ public final class RailwayCompat implements ModCompat {
         if (!CompatFlags.hasAnyRailwayMod() || level.dimension() != Level.OVERWORLD || chunk == null) {
             return;
         }
-        LodWorldPyramid pyramid = activePyramid;
+        LodWorldPyramid pyramid = getOverworldActivePyramid();
         if (pyramid == null) {
             return;
         }
