@@ -23,9 +23,10 @@ final class DhMacros {
         DH_MOD_LOADED = loaded;
     }
 
+    private static final Object MACRO_PAIR_LOCK = new Object();
     private static volatile boolean macroPairInit = false;
     @Nullable
-    private static MethodHandle stringPairCtorHandle;
+    private static volatile MethodHandle stringPairCtorHandle;
 
     private DhMacros() {
     }
@@ -41,10 +42,17 @@ final class DhMacros {
     @Nullable
     static Object createMacroStringPair(String key, String value) {
         if (!macroPairInit) {
-            macroPairInit = true;
-            Class<?> spClass = ReflectLookup.findClass("net.irisshaders.iris.helpers.StringPair");
-            if (spClass != null) {
-                stringPairCtorHandle = ReflectLookup.findConstructor(spClass, String.class, String.class);
+            synchronized (MACRO_PAIR_LOCK) {
+                if (!macroPairInit) {
+                    try {
+                        Class<?> spClass = ReflectLookup.findClass("net.irisshaders.iris.helpers.StringPair");
+                        if (spClass != null) {
+                            stringPairCtorHandle = ReflectLookup.findConstructor(spClass, String.class, String.class);
+                        }
+                    } finally {
+                        macroPairInit = true;
+                    }
+                }
             }
         }
         MethodHandle ctor = stringPairCtorHandle;
