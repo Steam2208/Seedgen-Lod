@@ -1,6 +1,5 @@
 package dev.seedgenlod.client.events;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.WorldBakeManager;
@@ -15,19 +14,16 @@ import dev.seedgenlod.render.vanilla.LodRenderer;
 import dev.seedgenlod.visual.client.ClientVisualBake;
 import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.FogRenderer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.material.FogType;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
-import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.GameShuttingDownEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
@@ -209,25 +205,6 @@ public final class ClientLifecycleHandler {
 
     public void onRenderLevelStage(RenderLevelStageEvent event) {
         lodRenderer.onRenderLevelStage(event);
-    }
-
-    public void onRenderFog(ViewportEvent.RenderFog event) {
-        if (!Config.SPEC.isLoaded() || !Config.SEEDGEN_ENABLED.get() || !Config.PUSH_VANILLA_FOG.get()) {
-            return;
-        }
-        if (event.getMode() == FogRenderer.FogMode.FOG_TERRAIN) {
-            if (event.getType() != FogType.NONE || event.getCamera().getFluidInCamera() != FogType.NONE) {
-                return;
-            }
-            float lodDistBlocks = Config.LOD_DISTANCE_CHUNKS.get() * 16.0f;
-            float near = lodDistBlocks * 0.75f;
-            float far = lodDistBlocks * 1.05f;
-            event.setNearPlaneDistance(near);
-            event.setFarPlaneDistance(far);
-            RenderSystem.setShaderFogStart(near);
-            RenderSystem.setShaderFogEnd(far);
-            event.setCanceled(true);
-        }
     }
 
     public void onChunkLoad(ChunkEvent.Load event) {

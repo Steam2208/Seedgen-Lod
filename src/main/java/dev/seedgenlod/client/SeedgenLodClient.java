@@ -15,7 +15,6 @@ import dev.seedgenlod.visual.client.ClientVisualBake;
 import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
 import net.minecraft.client.Minecraft;
 import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
@@ -84,7 +83,6 @@ public final class SeedgenLodClient {
         NeoForge.EVENT_BUS.addListener(lifecycle::onClientLogout);
         NeoForge.EVENT_BUS.addListener(lifecycle::onChunkLoad);
         NeoForge.EVENT_BUS.addListener(lifecycle::onRenderLevelStage);
-        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, lifecycle::onRenderFog);
         NeoForge.EVENT_BUS.addListener(overlayRenderer::onRenderGui);
         NeoForge.EVENT_BUS.addListener(overlayRenderer::onDebugText);
 
