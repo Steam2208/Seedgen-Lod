@@ -16,7 +16,7 @@
 ---
 
 ## Фаза 0. Фиксация базового состояния
-- [ ] **0.1. Зафиксировать обновлённую документацию и очистить рабочий tree**
+- [x] (92bdd4f, e25860a) **0.1. Зафиксировать обновлённую документацию и очистить рабочий tree**
   - **Файлы:** `ARCHITECTURE_REFERENCE.md`, `src/main/java/dev/seedgenlod/compat/iris/IrisLodRenderer.java`, `src/main/java/dev/seedgenlod/compat/origeon/OrigeonCompat.java`
   - **Что сделать:**
     - Закоммитить актуальный `ARCHITECTURE_REFERENCE.md` отдельным коммитом `docs(arch): update ARCHITECTURE_REFERENCE.md`.
@@ -26,7 +26,7 @@
 
 ## Фаза 1 (P0). Критические краши, Native UAF, дедлок генерации и порча `.sreg`
 
-- [ ] **1.1. Устранить вечную утечку `inFlight` и гонку устаревшего генератора в `SeedgenManager`**
+- [x] (d1bd164) **1.1. Устранить вечную утечку `inFlight` и гонку устаревшего генератора в `SeedgenManager`**
   - **Файлы:** `src/main/java/dev/seedgenlod/worldgen/scheduling/SeedgenManager.java`
   - **Проблема:**
     - `tick()` увеличивает `inFlight` (`L297, L320`) перед `executor.execute(...)`, а `resetSession()` (`L525`) вызывает `executor.getQueue().clear()`, выбрасывая задачи без вызова `finally` (`inFlight.decrementAndGet()`). Счётчик `inFlight` необратимо растёт и останавливает генерацию.
@@ -39,7 +39,7 @@
     - Добавить ограничение/прунинг `detailUpgradeQueue` относительно текущей позиции игрока.
   - **Проверка:** юнит-тест на повторные `resetSession()` с полной очередью: `inFlight` возвращается к `0`, новые задачи продолжают запускаться.
 
-- [ ] **1.2. Добавить epoch-фильтрацию и ожидание остановки воркеров в `LodMeshWorker`**
+- [x] (c14aad9) **1.2. Добавить epoch-фильтрацию и ожидание остановки воркеров в `LodMeshWorker`**
   - **Файлы:** `src/main/java/dev/seedgenlod/render/common/LodMeshWorker.java`, `src/main/java/dev/seedgenlod/render/vanilla/LodRenderer.java`
   - **Проблема:**
     - `LodMeshWorker.clearQueue()` (`L118-L205`) не ведёт `worldEpoch`: уже выполняющиеся потоки `SeedgenLOD-Mesher-*` после смены мира/измерения дописывают меши старого мира в `readyMeshes`, и `drainReadyMeshesWithinBudget` заливает их в GPU нового мира.
@@ -51,7 +51,7 @@
     - Вызывать его из `LodRenderer.clearWorld()`.
   - **Проверка:** юнит-тест на `clearQueue()` во время активного мешинга (ни один результат старой эпохи не попадает в `readyMeshes`).
 
-- [ ] **1.3. Исправить порядок смены измерения/выхода и кросс-измерительную порчу в `ClientLifecycleHandler` и `RailwayCompat`**
+- [x] (5899daa, c27b9af) **1.3. Исправить порядок смены измерения/выхода и кросс-измерительную порчу в `ClientLifecycleHandler` и `RailwayCompat`**
   - **Файлы:** `src/main/java/dev/seedgenlod/client/events/ClientLifecycleHandler.java`, `src/main/java/dev/seedgenlod/compat/railways/RailwayCompat.java`
   - **Проблема:**
     - При смене измерения (`L125-L139`) `lodPyramid.clear()` вызывается **без** предварительного `lodPyramid.flushDirtyToDisk()`, **до** `seedgenManager.resetSession()` и **до** `lodRenderer.clearWorld()` (провоцируя UAF, потерю кэша и запись чанков Оверворлда в Незер/Энд).
@@ -73,7 +73,7 @@
     - Убрать дублирование: если `CompatFlags.hasAnyRailwayMod()`, не дублировать запись в `VANILLA_INSTANCE` или дедуплицировать при drain на logout.
   - **Проверка:** `compileJava test`, проверка отсутствия двойной записи и корректного сброса при смене измерения.
 
-- [ ] **1.4. Закрыть UAF-гонки, потерю `.sreg` при `flushColumns()` и data races в `LodWorldPyramid` и `LodSection`**
+- [x] (67360c1) **1.4. Закрыть UAF-гонки, потерю `.sreg` при `flushColumns()` и data races в `LodWorldPyramid` и `LodSection`**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodWorldPyramid.java`, `src/main/java/dev/seedgenlod/lod/LodSection.java`
   - **Проблема:**
     - `flushColumns()` (`LodWorldPyramid.java:1467-1531`) и вызовы со стороны `LodMeshWorker` (`computeCaveCoveredColumnMask`, `computeNeighborBorderCaveMask`, `computeTopSkyLightBorder`) не берут `lifecycleLock.readLock()` и не проверяют `closed`.
@@ -88,7 +88,7 @@
     - В `LodWorldPyramid` заменить `minWorldY`/`maxWorldY` на `AtomicInteger` (`accumulateAndGet`), а при эвикции удалять `colSyBounds` только если все секции колонки успешно удалены и не находятся в активном мешинге (`meshInFlight` флаг/счётчик).
   - **Проверка:** юнит-тест в `LodPyramidAndQueueTest`: колонка сохранена на диск → помечена `markColumnRefined` → вытеснена из RAM → `flushDirtyToDisk()` **не** удаляет её из `.sreg`.
 
-- [ ] **1.5. Устранить нативные гонки и утечки в `OffHeapSlabArena`, `SvdagBrickPool` и `OffHeapTracker`**
+- [x] (37ef733, da36a23) **1.5. Устранить нативные гонки и утечки в `OffHeapSlabArena`, `SvdagBrickPool` и `OffHeapTracker`**
   - **Файлы:** `src/main/java/dev/seedgenlod/memory/OffHeapSlabArena.java`, `src/main/java/dev/seedgenlod/lod/SvdagBrickPool.java`, `src/main/java/dev/seedgenlod/memory/OffHeapTracker.java` *(разбить на 1.5a: `OffHeapSlabArena` + `OffHeapTracker`, 1.5b: `SvdagBrickPool`)*
   - **Проблема:**
     - `OffHeapSlabArena.addressOf()` (`L155-L169`) читает `slabs[slabId]` без синхронизации, конфликтуя с `allocateSlabLocked` / `releaseSlabLocked` (`nmemFree`).
@@ -101,7 +101,7 @@
     - **1.5b:** В `SvdagBrickPool` кодировать stripe-индекс прямо в handle (или синхронизировать чтение `OFF_HASH` так, чтобы нативный блок не мог быть освобождён до завершения `retain`/`release`); в `close()` освобождать `e.arenaHandle` **всегда** (а `arena.close()` вызывать только если `ownsArena == true`); перевести `uniqueBrickCount` на `AtomicInteger`.
   - **Проверка:** юнит-тесты в `LodPyramidAndQueueTest` на `SvdagBrickPool` с внешним `OffHeapSlabArena` (`ownsArena == false`, 0 утечек после `pool.close()`), многопоточный stress-тест `acquire`/`release` без рассинхрона `uniqueBrickCount`.
 
-- [ ] **1.6a. Исправить dual-open гонку в `LodRegionStorage` и неатомарный `compact()` в `LodRegionFile`**
+- [x] (de98b1b) **1.6a. Исправить dual-open гонку в `LodRegionStorage` и неатомарный `compact()` в `LodRegionFile`**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodRegionFile.java`, `src/main/java/dev/seedgenlod/lod/LodRegionStorage.java`
   - **Проблема:**
     - `LodRegionStorage` вытесняет старый `LodRegionFile` из `openRegions` и закрывает его, после чего другой поток со ссылкой на вытесненный объект вызывает `region.reopen(...)` параллельно с новым `LodRegionFile` в `openRegions` на тот же `.sreg`-файл.
@@ -114,7 +114,7 @@
     - В `tryLoadHeaderAndToc()` проверять `(long) entryCount * 38L > tb.remaining()`.
   - **Проверка:** юнит-тесты в `LodPyramidAndQueueTest`: `entryCount = 0x10000000` безопасно отклоняется без `BufferUnderflowException`; многопоточная работа с >48 регионами не вызывает NPE/порчу.
 
-- [ ] **1.6b. Устранить утечку секций и OOB при десериализации в `LodColumnCodec`**
+- [x] (e5ed5fa) **1.6b. Устранить утечку секций и OOB при десериализации в `LodColumnCodec`**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodColumnCodec.java`, `src/main/java/dev/seedgenlod/lod/LodRegionStorage.java`
   - **Проблема:**
     - `deserializeColumnSections()` (`L244-L397`) при возврате `null` или исключении на N-й секции не вызывает `sec.close()` у уже созданных `0..N-1` секций (утечка off-heap памяти и refcount кирпичей).
@@ -129,7 +129,7 @@
 
 ## Фаза 2 (P1). Рендер, OpenGL-состояние, Iris/DH-мосты и шейдеры
 
-- [ ] **2.1. Исправить порчу FBO в `IrisLodRenderer` / `IrisDepthStage` и утечку `projUniformScratch`**
+- [x] (dfb1d70) **2.1. Исправить порчу FBO в `IrisLodRenderer` / `IrisDepthStage` и утечку `projUniformScratch`**
   - **Файлы:** `src/main/java/dev/seedgenlod/compat/iris/IrisLodRenderer.java`, `src/main/java/dev/seedgenlod/compat/iris/IrisDepthStage.java`
   - **Проблема:**
     - `depthStage.ensureTargets(...)` (`IrisLodRenderer.java:193`) вызывается до `GlStateSnapshot.capture()` (`L213`) и внутри (`IrisDepthStage.java:55-60`) сбрасывает `GL_FRAMEBUFFER` в `0`. В итоге на первом кадре или после ресайза окна `saved.restore(...)` привязывает FBO `0` вместо G-buffer FBO Iris.
@@ -138,7 +138,7 @@
     - В `IrisDepthStage.ensureTargets` сохранять и восстанавливать `prevDrawFbo`/`prevReadFbo` (и `prevTex2D`), а также вызывать `ensureTargets` внутри защищённого блока.
     - В `IrisLodRenderer.destroy()` добавить освобождение `projUniformScratch` (с защитой от double-free и пересозданием при повторном `init()`).
 
-- [ ] **2.2. Исправить восстановление `far` uniform и `GL_TEXTURE3` в `DhCrossFoliagePass` и `GlStateSnapshot`**
+- [x] (7d748d3) **2.2. Исправить восстановление `far` uniform и `GL_TEXTURE3` в `DhCrossFoliagePass` и `GlStateSnapshot`**
   - **Файлы:** `src/main/java/dev/seedgenlod/compat/dh/DhCrossFoliagePass.java`, `src/main/java/dev/seedgenlod/render/common/GlStateSnapshot.java`
   - **Проблема:**
     - `DhCrossFoliagePass.render` (`L269-L306`) восстанавливает `far` uniform в `mc.gameRenderer.getDepthFar()` (4× дистанции) вместо исходного значения Iris `far` (1×), из-за чего кэш Iris оставляет `TERRAIN_CUTOUT` с 4× завышенным `far`; `cutoutShader.clear()` стоит вне `try/finally`.
@@ -150,7 +150,7 @@
     - В `DhCrossFoliagePass.render` считывать исходный `prevFar = GL20C.glGetUniformf(cutoutProgId, farLoc)` перед перезаписью и восстанавливать его и `cutoutShader.clear()` в `finally`.
     - В `renderShadow` перенести восстановление `GL_TEXTURE0`, `GL_COLOR_WRITEMASK`, `GL_DRAW_INDIRECT_BUFFER` и `shadowCutout.clear()` в `finally`.
 
-- [ ] **2.3. Исправить сброс `sodiumHookActive` и гейтинг миксинов Iris без Sodium**
+- [x] (10b8f45) **2.3. Исправить сброс `sodiumHookActive` и гейтинг миксинов Iris без Sodium**
   - **Файлы:** `src/main/java/dev/seedgenlod/compat/iris/IrisSodiumShadowPatcher.java`, `src/main/java/dev/seedgenlod/compat/iris/mixin/IrisMixinPlugin.java`
   - **Проблема:**
     - `IrisSodiumShadowPatcher.resetPipelineHooks()` (`L316-L322`) не сбрасывает `sodiumHookActive = false`.
@@ -160,14 +160,14 @@
     - В `IrisMixinPlugin` требовать `"sodium"` только для `IrisSodiumProgramsMixin`, а `IrisCommonUniformsMixin` и `IrisSamplersPipelineMixin` требовать при наличии `"iris"`.
   - **Проверка:** юнит-тест в `GlslPatchVerificationTest` проверяет, что `resetPipelineHooks()` сбрасывает `isSodiumHookActive()` в `false`.
 
-- [ ] **2.4a. Исправить восстановление GL-состояния в `DhShadowBridge` и `DhDepthMaskPass`**
+- [x] (d7e9fe3) **2.4a. Исправить восстановление GL-состояния в `DhShadowBridge` и `DhDepthMaskPass`**
   - **Файлы:** `src/main/java/dev/seedgenlod/compat/dh/DhShadowBridge.java`, `src/main/java/dev/seedgenlod/compat/dh/DhDepthMaskPass.java`
   - **Проблема:**
     - `DhShadowBridge.renderShadowPassDirect` (`L174-L255`) не сохраняет/не восстанавливает `GL_TEXTURE2` (перезаписанный `SeedgenDhShaderProgram`), `GL_COLOR_WRITEMASK`, `GL_DEPTH_TEST`, `GL_DEPTH_FUNC`, `GL_DEPTH_WRITEMASK`, `GL_CULL_FACE` и `GL_DRAW_INDIRECT_BUFFER` в `finally`.
     - `DhDepthMaskPass.runDhDepthMaskPass` (`L109-L136`) не восстанавливает исходные `GL_DEPTH_TEST`, `GL_DEPTH_WRITEMASK`, `GL_COLOR_WRITEMASK` (жёстко ставит `glColorMask(true,...)`).
   - **Как исправить:** сохранять предыдущие значения перед проходом и гарантированно восстанавливать в `finally`.
 
-- [ ] **2.4b. Исправить `DhShaderBridge`, `SeedgenDhShaderProgram` и `SeedgenDhShadowSourceAdapter`**
+- [x] (2ed8b8d, 789b258) **2.4b. Исправить `DhShaderBridge`, `SeedgenDhShaderProgram` и `SeedgenDhShadowSourceAdapter`**
   - **Файлы:** `src/main/java/dev/seedgenlod/compat/dh/DhShaderBridge.java`, `src/main/java/dev/seedgenlod/compat/dh/SeedgenDhShaderProgram.java`, `src/main/java/dev/seedgenlod/compat/dh/SeedgenDhShadowSourceAdapter.java` *(разбить на 2 подшага: `DhShaderBridge`+`SeedgenDhShaderProgram`, затем `SeedgenDhShadowSourceAdapter`)*
   - **Проблема:**
     - `DhShaderBridge` (`L320-L360, L422-L436`) не использует `finally` при разбиндинге буферов/шейдера; в `renderWaterPass` ошибочный лог `"Iris DH opaque pass active"`.
@@ -178,7 +178,7 @@
     - В `SeedgenDhShaderProgram` завести `boolean buffersFreed` (или обнулять не-`final` поля после `memFree`).
     - В `SeedgenDhShadowSourceAdapter` проверять контекст выражения (есть ли перед вызовом `=`, `(`, `+`, `,` и т. п. — тогда это не standalone-инструкция; для `imageAtomic*` в выражении подставлять `0u` для unsigned-типов или `uint(0)`/проверять тип объявления). Добавить регрессионный юнит-тест в `ShaderResourcesVerificationTest` или `GlslPatchVerificationTest`.
 
-- [ ] **2.5. Исправить GL-утечки и восстановление FBO/текстур в `VanillaLodPipeline` и `FrustumHiZStage`**
+- [x] (075adf6) **2.5. Исправить GL-утечки и восстановление FBO/текстур в `VanillaLodPipeline` и `FrustumHiZStage`**
   - **Файлы:** `src/main/java/dev/seedgenlod/render/vanilla/VanillaLodPipeline.java`, `src/main/java/dev/seedgenlod/render/common/FrustumHiZStage.java`
   - **Проблема:**
     - В обоих классах `mat4Scratch` (`memAllocFloat(16)`) не освобождается в `destroy()`.
@@ -186,12 +186,12 @@
     - В `FrustumHiZStage`: `runFrustumCullForPlanes` (`L253-L260`) не сохраняет `prevActive`/`prevTex3`; `buildHiZPyramid` вызывает `ensureHiZTarget` (`L274`) до сохранения `prevActive`/`prevTex0` (`L280`).
   - **Как исправить:** обернуть проходы в `try/finally`, восстанавливать сохранённые FBO/текстурные юниты, освобождать `mat4Scratch` в `destroy()` с защитой от повторного освобождения.
 
-- [ ] **2.6a. Добавить `LodRenderer.destroy()` и клиентский shutdown-хук**
+- [x] (b61b1be) **2.6a. Добавить `LodRenderer.destroy()` и клиентский shutdown-хук**
   - **Файлы:** `src/main/java/dev/seedgenlod/render/vanilla/LodRenderer.java`, `src/main/java/dev/seedgenlod/client/events/ClientLifecycleHandler.java`
   - **Проблема:** нет `LodRenderer.destroy()` и нет `GameShuttingDownEvent` — при закрытии клиента/выходе GPU-ресурсы, поток `SeedgenLOD-SunShadow`, `chunkIngestExecutor`, `SeedgenManager.executor`, `LodMeshWorker.executor` и грязный кэш `.sreg` не закрываются корректно.
   - **Как исправить:** реализовать `LodRenderer.destroy()` (освобождает все арены, профайлер, Hi-Z, пайплайны, `ShadowPipeline`), подписаться на `GameShuttingDownEvent` (сброс диска, `shutdown()` всех пулов, `lodPyramid.close()`, `lodRenderer.destroy()`).
 
-- [ ] **2.6b. Исправить partial-init утечки, overflow в `LodGpuArena` и `texture()` в compute-шейдере**
+- [x] (1534e3a, 899af75) **2.6b. Исправить partial-init утечки, overflow в `LodGpuArena` и `texture()` в compute-шейдере**
   - **Файлы:** `src/main/java/dev/seedgenlod/render/common/LodShaderProgram.java`, `src/main/java/dev/seedgenlod/compat/dh/DhCompatPipeline.java`, `src/main/java/dev/seedgenlod/render/common/LodGpuArena.java`, `src/main/resources/assets/seedgenlod/shaders/dh/expand_dh_model.comp` *(разбить на 2 подшага по 2 файла)*
   - **Как исправить:**
     - В `LodShaderProgram`: удалять `vert` через `glDeleteShader(vert)` при ошибке компиляции `frag`.
@@ -203,13 +203,13 @@
 
 ## Фаза 3 (P1). Worldgen, Compat-адаптеры, Очереди и Освещение
 
-- [ ] **3.1. Исправить пропуск кольца LOD7 и дубликаты в `SpiralChunkQueue`**
+- [x] (748c8ba) **3.1. Исправить пропуск кольца LOD7 и дубликаты в `SpiralChunkQueue`**
   - **Файлы:** `src/main/java/dev/seedgenlod/worldgen/scheduling/SpiralChunkQueue.java`
   - **Проблема:** `coarseCursor` инициализируется значением `3` (`L83, L99`), из-за чего `pickNextCoarseRing()` (`L662-L671`) проверяет `r = 4, 4, 5, 6` и пропускает `r = 7` (LOD7). `forceEnqueuePriority` не проверяет `backPending`/`demandPending`/`diskPreloadPending`.
   - **Как исправить:** инициализировать `coarseCursor = 4` (и сбрасывать в `4`), поправить арифметику индекса кольца; в `forceEnqueuePriority` вести единый `Set` или проверять все очереди без O(N) скана.
   - **Проверка:** юнит-тест в `LodPyramidAndQueueTest`, проверяющий, что `pickNextCoarseRing` стабильно доходит до кольца `7`, когда `4..6` завершены.
 
-- [ ] **3.2. Убрать двойной запуск `StreamsReflowing` и баги в `ExactSeedTreePlacer`**
+- [x] (a9905ab) **3.2. Убрать двойной запуск `StreamsReflowing` и баги в `ExactSeedTreePlacer`**
   - **Файлы:** `src/main/java/dev/seedgenlod/worldgen/trees/ExactSeedTreePlacer.java`, `src/main/java/dev/seedgenlod/compat/streamsreflowing/StreamsReflowingRunner.java`
   - **Проблема:**
     - `ExactSeedTreePlacer.buildVisualMask()` (`L147-L167`) не исключает `streamsreflowing:*` из `LOCAL_MOD_STEP`, хотя `StreamsReflowingRunner.runPreStructureSteps()` уже выполнил их.
@@ -217,15 +217,15 @@
     - Зашитый `BuiltinDimensionTypes.OVERWORLD` (`L107-L108`) вместо `serverLevel.dimensionType()`.
   - **Как исправить:** исключить namespace `streamsreflowing` из `LOCAL_MOD_STEP` (если `StreamsReflowingRunner` активен), поправить `" moss"` → `"moss"`, использовать реальный `dimensionType()`.
 
-- [ ] **3.3. Устранить гонки ленивой reflection-инициализации в compat-адаптерах**
+- [x] (5a98786, 74dc3d6, 5899daa, 5964a9a, e359165) **3.3. Устранить гонки ленивой reflection-инициализации в compat-адаптерах**
   - Разбить на 4 маленьких коммита (по 2–3 файла):
-    - [ ] **3.3a:** `compat/origeon/OrigeonCompat.java`, `compat/streamsreflowing/StreamsReflowingRunner.java`
-    - [ ] **3.3b:** `compat/reterraforged/ReTerraForgedCompat.java`, `compat/create/CreateTrackCompat.java` *(в `CreateTrackCompat` дополнительно: синхронизировать `PARTIAL_QUAD_CACHE.clear()` в `reset()`, убрать вызов клиентского `Minecraft.getInstance()` с не-клиентских потоков, убрать хардкод `sy < -2` на `L475`)*
-    - [ ] **3.3c:** `compat/railways/RailwayCompat.java`, `compat/dh/DhMacros.java`
-    - [ ] **3.3d:** `compat/iris/IrisBridge.java`, `compat/iris/IrisTaaState.java`, `compat/iris/IrisShadowBridge.java`
+    - [x] (5a98786) **3.3a:** `compat/origeon/OrigeonCompat.java`, `compat/streamsreflowing/StreamsReflowingRunner.java`
+    - [x] (74dc3d6) **3.3b:** `compat/reterraforged/ReTerraForgedCompat.java`, `compat/create/CreateTrackCompat.java` *(в `CreateTrackCompat` дополнительно: синхронизировать `PARTIAL_QUAD_CACHE.clear()` в `reset()`, убрать вызов клиентского `Minecraft.getInstance()` с не-клиентских потоков, убрать хардкод `sy < -2` на `L475`)*
+    - [x] (5899daa, 5964a9a) **3.3c:** `compat/railways/RailwayCompat.java`, `compat/dh/DhMacros.java`
+    - [x] (5964a9a, e359165) **3.3d:** `compat/iris/IrisBridge.java`, `compat/iris/IrisTaaState.java`, `compat/iris/IrisShadowBridge.java`
   - **Как исправить:** в каждом адаптере делать ленивую инициализацию через `synchronized` double-checked locking и выставлять `volatile boolean *Attempted = true` строго **в самом конце** инициализации (после записи всех `MethodHandle` / `Class<?>` полей).
 
-- [ ] **3.4. Исправить баги Origeon, снежных шапок и пула массивов в `CoarseLodColumnGenerator` и `Lod1ExactFeatureOverlay`**
+- [x] (e874056) **3.4. Исправить баги Origeon, снежных шапок и пула массивов в `CoarseLodColumnGenerator` и `Lod1ExactFeatureOverlay`**
   - **Файлы:** `src/main/java/dev/seedgenlod/worldgen/CoarseLodColumnGenerator.java`, `src/main/java/dev/seedgenlod/worldgen/Lod1ExactFeatureOverlay.java`
   - **Проблема:**
     - Запись снежной шапки на `canopyTop + 1` (`L820-L874`) не выставляет `any = true` (теряется секция при переходе через границу `ly == 15 -> 0`), а `maxCanopyReach` на LOD3 (`scaleY=4`) равен `2`, тогда как шапка требует `3`.
@@ -234,13 +234,13 @@
     - `Lod1ExactFeatureOverlay` не запрашивает `OrigeonCompat` и не возвращает заимствованные `int[4096]` в `DetailChunkScratch.int4096Pool`.
   - **Как исправить:** выставлять `any = true` при записи снега и учитывать `+1` в `maxCanopyReach`; кешировать сэмпл Origeon на колонку и считать `minOrigeonSpanVY`; передавать вырезанную высоту реки в сетку соседей Tier 2/3; подключить Origeon-сэмплинг и возврат `int[4096]` в `finally` в `Lod1ExactFeatureOverlay`.
 
-- [ ] **3.5. Исправить рассинхрон `HeightStubChunk`, инвертированный `solveColumnSkyLight` и off-thread `getChunkNow`**
+- [x] (3230efe, 914b066) **3.5. Исправить рассинхрон `HeightStubChunk`, инвертированный `solveColumnSkyLight` и off-thread `getChunkNow`**
   - **Файлы:** `src/main/java/dev/seedgenlod/worldgen/DetailLodChunkGenerator.java`, `src/main/java/dev/seedgenlod/worldgen/structures/ExactSeedStructurePlacer.java`, `src/main/java/dev/seedgenlod/worldgen/terrain/SeedTierDetector.java` *(разбить на 3.5a: `DetailLodChunkGenerator` + `SeedTierDetector`, 3.5b: `ExactSeedStructurePlacer`)*
   - **Как исправить:**
     - **3.5a:** В `DetailLodChunkGenerator` при клонировании/модификации `surfaceYs` (грейдинг структур, врезка рек) обновлять высоты и в `SurfaceRuleSession`'s `HeightStubChunk` (или открывать `SurfaceRuleSession` после модификации `surfaceYs`); перед `LodSkyLightSolver.solveColumnSkyLight` проверять `!colorSections.isEmpty()`; в `SeedTierDetector.detectCustomTier` проверять не только `getBaseHeight`, но и непустой `getBaseColumn`.
     - **3.5b:** В `ExactSeedStructurePlacer.getOrGenerateStarts()` убрать небезопасный вызов `serverLevel.getChunkSource().getChunkNow(...)` с воркер-потоков (полагаться на детерминированный `Structure.generate` / кеш стартов).
 
-- [ ] **3.6. Исправить кэши биомов и tint-зонд в `ClientVisualBake` и `BlockVisualResolver`**
+- [x] (6eaab26) **3.6. Исправить кэши биомов и tint-зонд в `ClientVisualBake` и `BlockVisualResolver`**
   - **Файлы:** `src/main/java/dev/seedgenlod/visual/client/ClientVisualBake.java`, `src/main/java/dev/seedgenlod/visual/BlockVisualResolver.java`
   - **Проблема:**
     - `customBiomeTintCache` (`int[]`) читается/пишется с воркеров без синхронизации, а `directBiomeTintCache` и `customBiomeTintCache` не очищаются при смене мира.
@@ -250,13 +250,13 @@
     - Добавить метод `ClientVisualBake.clearWorldBiomeCaches()` (вызывать при смене мира в `ClientLifecycleHandler`); защитить запись в `customBiomeTintCache`; в `ProbeBlockTintGetter` хранить `currentPos` (или возвращать `currentState` для `pos.equals(currentPos)`); в `TINT_WATER` сохранять `shapeTag`.
     - В `BlockVisualResolver.resolveAtlasUv()` не записывать `0L` в `ATLAS_UV_CACHE` внутри `catch (Throwable)`.
 
-- [ ] **3.7. Исправить баги инджеста, `Config.SPEC.isLoaded()` и `TAG_CROSS` в `LodColumnIngestor` и `LodVoxelDownsampler`**
+- [x] (cd291bf) **3.7. Исправить баги инджеста, `Config.SPEC.isLoaded()` и `TAG_CROSS` в `LodColumnIngestor` и `LodVoxelDownsampler`**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodColumnIngestor.java`, `src/main/java/dev/seedgenlod/lod/LodVoxelDownsampler.java`
   - **Как исправить:**
     - В `LodColumnIngestor`: добавить `Config.SPEC.isLoaded()` в `recomputeSectionColumnSkyLight` (`L750`) + помечать диск грязным; заменить `addDirtyMeshKeyOnly` на `markSectionMeshDirty` в `ingestDirectLodColumnLocked` (`L268`); брать `overhangLock` вокруг `pendingCurveQuads` в `ingestSectionsInternal` (`L1170-L1178`) и ограничить размер `pendingCurveQuads`/`pendingOverhangs`; вызывать `markDirtyDiskColumn` в `applyCurveQuadsToChunk` и `applyOverhangBlocksToChunk`.
     - В `LodVoxelDownsampler.downsampleUvBoxArrayForTag` (`L510`): заменить `a == LodSection.TAG_CROSS` на `LodSection.baseShapeTag(a) == LodSection.TAG_CROSS`.
 
-- [ ] **3.8. Исправить гонки освещения и пропагации в `LodBlockLightSolver` и `LodPyramidPropagator`**
+- [x] (968d19a) **3.8. Исправить гонки освещения и пропагации в `LodBlockLightSolver` и `LodPyramidPropagator`**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodBlockLightSolver.java`, `src/main/java/dev/seedgenlod/lod/LodPyramidPropagator.java`
   - **Как исправить:**
     - В `LodBlockLightSolver`: проверять `!sec.isClosed()` перед коммитом и передачей в `propagator.propagateUpward`, убрать мёртвую ветку `step >= 15` (`L96-L99`), сериализовать перекрывающиеся 3×3×3 записи (например, по полосам/ключам секций или merge при записи).
@@ -267,18 +267,18 @@
 
 ## Фаза 4 (P1/P2). Клиент, UI, команды и профайлер
 
-- [ ] **4.1. Исправить `/seedlod seed`, защиту `DiagnosticOverlayRenderer` и F5-raycast**
+- [x] (9d493f0) **4.1. Исправить `/seedlod seed`, защиту `DiagnosticOverlayRenderer` и F5-raycast**
   - **Файлы:** `src/main/java/dev/seedgenlod/client/commands/SeedlodClientCommands.java`, `src/main/java/dev/seedgenlod/client/ui/DiagnosticOverlayRenderer.java`
   - **Как исправить:**
     - В `/seedlod seed <value>` и `clear`: выполнять полную переинициализацию сессии (сброс `seedgenManager`, `lodRenderer.clearWorld()`, `lodPyramid.clear()`, обновление `expectedContentStamp` с новым сидом); при `key == null` в `clear` возвращать ошибку (`0`). Заменить магические `0xD4` и `24` на `LodSection.TAG_PARTIAL` и `BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD`.
     - В `DiagnosticOverlayRenderer.onDebugText`: `if (!Config.SPEC.isLoaded() || !Config.DEBUG_F3_OVERLAY.get()) return;`.
     - В обоих файлах использовать направление камеры (`camera.getLookVector()`) вместо `mc.player.getViewVector(1.0f)`.
 
-- [ ] **4.2. Исправить двойной подсчёт `CpuPhase.SHADOW` и синхронизацию в `SeedlodPerfLogger`**
+- [x] (ee934c2) **4.2. Исправить двойной подсчёт `CpuPhase.SHADOW` и синхронизацию в `SeedlodPerfLogger`**
   - **Файлы:** `src/main/java/dev/seedgenlod/client/ui/SeedlodPerfLogger.java`, `src/main/java/dev/seedgenlod/render/vanilla/LodRenderer.java`
   - **Как исправить:** не суммировать `SHADOW` поверх `TOTAL`, когда `SHADOW` измерялся внутри интервала `TOTAL` (либо вычитать вложенное время, либо фиксировать фазы без перекрытия); синхронизировать `sampleGcDelta()` в `setPeriodicLogging`; в `/seedlod perf` использовать кэшированное асинхронное значение CPU, чтобы не блокировать render-поток.
 
-- [ ] **4.3. Исправить валидацию, `DoubleSlider` и вкладку Server в `SeedgenConfigScreen`**
+- [x] (e098e6f) **4.3. Исправить валидацию, `DoubleSlider` и вкладку Server в `SeedgenConfigScreen`**
   - **Файлы:** `src/main/java/dev/seedgenlod/client/ui/SeedgenConfigScreen.java`
   - **Как исправить:**
     - Вкладку Server разрешать редактировать только в одиночной игре / с правами оператора (и пометить серверные опции как experimental/preview до реализации сетевого протокола).
