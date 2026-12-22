@@ -55,6 +55,7 @@ uniform float u_ModelMaxDist;
 uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
+uniform uint u_VanillaLoadedMask[128];
 
 uniform int u_HiZEnabled;
 uniform mat4 u_PrevViewProj;
