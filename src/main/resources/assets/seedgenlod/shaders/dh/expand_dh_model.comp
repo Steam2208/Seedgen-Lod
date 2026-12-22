@@ -87,12 +87,12 @@ float sampleSunVisibility(vec3 worldPos) {
     vec2 nearUv = (worldPos.xz - u_ShadowNearOrigin) / u_ShadowNearSpan;
     vec2 sh = vec2(1.0, -2000.0);
     if (nearUv.x >= 0.02 && nearUv.x <= 0.98 && nearUv.y >= 0.02 && nearUv.y <= 0.98) {
-        vec2 sNear = texture(u_SunShadowNear, nearUv).rg;
+        vec2 sNear = textureLod(u_SunShadowNear, nearUv, 0.0).rg;
         vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
         if (farUv.x >= 0.01 && farUv.x <= 0.99 && farUv.y >= 0.01 && farUv.y <= 0.99) {
             float edge = min(min(nearUv.x, 1.0 - nearUv.x), min(nearUv.y, 1.0 - nearUv.y));
             float blend = smoothstep(0.02, 0.22, edge);
-            vec2 sFar = texture(u_SunShadowFar, farUv).rg;
+            vec2 sFar = textureLod(u_SunShadowFar, farUv, 0.0).rg;
             sh = mix(sFar, sNear, blend);
         } else {
             sh = sNear;
@@ -100,7 +100,7 @@ float sampleSunVisibility(vec3 worldPos) {
     } else {
         vec2 farUv = (worldPos.xz - u_ShadowFarOrigin) / u_ShadowFarSpan;
         if (farUv.x >= 0.005 && farUv.x <= 0.995 && farUv.y >= 0.005 && farUv.y <= 0.995) {
-            sh = texture(u_SunShadowFar, farUv).rg;
+            sh = textureLod(u_SunShadowFar, farUv, 0.0).rg;
         } else {
             return 1.0;
         }

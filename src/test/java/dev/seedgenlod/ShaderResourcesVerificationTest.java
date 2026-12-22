@@ -405,4 +405,35 @@ final class ShaderResourcesVerificationTest {
         }
     }
 
+    @Test
+    void shadowSourceAdapterNeutralizesImageAtomicExpressionsWithMatchingUnsignedLiteral() {
+        String vert = """
+                #version 430 compatibility
+                layout(r32ui) uniform uimage3D voxel_img;
+                layout(r32i) uniform iimage3D signed_img;
+                uint helper(ivec3 p) {
+                    return imageAtomicAdd(voxel_img, p, 1u);
+                }
+                void main() {
+                    uint prev = imageAtomicAdd(voxel_img, ivec3(1, 2, 3), 1u);
+                    uint sum = 1u + imageAtomicMax(voxel_img, ivec3(1, 2, 3), prev);
+                    int signedPrev = imageAtomicAdd(signed_img, ivec3(1, 2, 3), 1);
+                    imageAtomicOr(voxel_img, ivec3(1, 2, 3), sum);
+                    imageStore(voxel_img, ivec3(0), uvec4(uint(signedPrev)));
+                    gl_Position = vec4(0.0);
+                }
+                """;
+        String adapted = dev.seedgenlod.compat.dh.SeedgenDhShadowSourceAdapter.adaptShadowVertexSource(vert);
+        assertFalse(adapted.contains("imageAtomic"));
+        assertFalse(adapted.contains("imageStore"));
+        assertEquals(true, adapted.contains("return 0u;"),
+                "Unsigned imageAtomicAdd in return expression must emit 0u");
+        assertEquals(true, adapted.contains("uint prev = 0u;"),
+                "Unsigned imageAtomicAdd in assignment must emit 0u rather than signed 0");
+        assertEquals(true, adapted.contains("uint sum = 1u + 0u;"),
+                "Unsigned imageAtomicMax in binary expression must emit 0u");
+        assertEquals(true, adapted.contains("int signedPrev = 0;"),
+                "Signed iimage3D imageAtomicAdd in int assignment must emit signed 0");
+    }
+
 }

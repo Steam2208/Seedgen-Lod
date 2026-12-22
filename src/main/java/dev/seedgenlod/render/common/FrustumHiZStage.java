@@ -27,7 +27,7 @@ public final class FrustumHiZStage {
 
     private final Matrix4f prevViewProj = new Matrix4f();
     private Vec3 prevCamPos = Vec3.ZERO;
-    private final FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
+    private FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
 
     private int hiZTex = 0;
     private int hiZWidth = 0;
@@ -38,6 +38,9 @@ public final class FrustumHiZStage {
     private boolean hiZValid = false;
 
     public void init() {
+        if (mat4Scratch == null) {
+            mat4Scratch = MemoryUtil.memAllocFloat(16);
+        }
         cullShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/common/cull.comp");
         hiZShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/common/hiz_downsample.comp");
     }
@@ -212,103 +215,124 @@ public final class FrustumHiZStage {
         arena.resetDrawCounter();
         arena.bindStorageBuffers();
 
-        cullShader.bind();
-        GL20C.glUniform1i(cullShader.getUniformLocation("u_SectionCount"), sectionCount);
-        GL20C.glUniform3f(cullShader.getUniformLocation("u_CameraPos"), (float) camPos.x, (float) camPos.y, (float) camPos.z);
-        for (int i = 0; i < 6; i++) {
-            Vector4f p = planes[i];
-            GL20C.glUniform4f(cullShader.getUniformLocation("u_FrustumPlanes[" + i + "]"), p.x, p.y, p.z, p.w);
-        }
-        GL20C.glUniform1f(cullShader.getUniformLocation("u_VanillaCutoffSq"), vanillaCutoffBlocks);
-        int vertCutoffLoc = cullShader.getUniformLocation("u_VanillaVertCutoff");
-        if (vertCutoffLoc >= 0) {
-            GL20C.glUniform1f(vertCutoffLoc, vanillaVertCutoffBlocks);
-        }
-        GL20C.glUniform1f(cullShader.getUniformLocation("u_MaxLodDistSq"), maxLodDistBlocks);
-        int modelMaxLoc = cullShader.getUniformLocation("u_ModelMaxDist");
-        if (modelMaxLoc >= 0) {
-            GL20C.glUniform1f(modelMaxLoc, modelMaxDistBlocks);
-        }
-        int strictLoc = cullShader.getUniformLocation("u_StrictVanillaShadowCull");
-        if (strictLoc >= 0) {
-            GL20C.glUniform1i(strictLoc, strictBorderCull ? 1 : 0);
-        }
-        uploadVanillaChunkMask(cullShader, vanillaCoverage);
-
         boolean useHiZ = allowHiZ && hiZValid && hiZTex != 0 && hiZShader != null;
-        GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZEnabled"), useHiZ ? 1 : 0);
+        int prevActive = 0;
+        int prevTex3 = 0;
         if (useHiZ) {
-            uploadMat4(cullShader.getUniformLocation("u_PrevViewProj"), prevViewProj);
-            GL20C.glUniform3f(cullShader.getUniformLocation("u_PrevCameraPos"),
-                    (float) prevCamPos.x, (float) prevCamPos.y, (float) prevCamPos.z);
+            prevActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hiZTex);
-            GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZTex"), 3);
-            GL20C.glUniform2i(cullShader.getUniformLocation("u_HiZSize"), hiZWidth, hiZHeight);
-            GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZMaxLevel"), Math.max(0, hiZMipCount - 1));
-            GL20C.glUniform1f(cullShader.getUniformLocation("u_HiZRenderScale"), hiZRenderScale);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            prevTex3 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+            GL13C.glActiveTexture(prevActive);
         }
+        try {
+            cullShader.bind();
+            GL20C.glUniform1i(cullShader.getUniformLocation("u_SectionCount"), sectionCount);
+            GL20C.glUniform3f(cullShader.getUniformLocation("u_CameraPos"), (float) camPos.x, (float) camPos.y, (float) camPos.z);
+            for (int i = 0; i < 6; i++) {
+                Vector4f p = planes[i];
+                GL20C.glUniform4f(cullShader.getUniformLocation("u_FrustumPlanes[" + i + "]"), p.x, p.y, p.z, p.w);
+            }
+            GL20C.glUniform1f(cullShader.getUniformLocation("u_VanillaCutoffSq"), vanillaCutoffBlocks);
+            int vertCutoffLoc = cullShader.getUniformLocation("u_VanillaVertCutoff");
+            if (vertCutoffLoc >= 0) {
+                GL20C.glUniform1f(vertCutoffLoc, vanillaVertCutoffBlocks);
+            }
+            GL20C.glUniform1f(cullShader.getUniformLocation("u_MaxLodDistSq"), maxLodDistBlocks);
+            int modelMaxLoc = cullShader.getUniformLocation("u_ModelMaxDist");
+            if (modelMaxLoc >= 0) {
+                GL20C.glUniform1f(modelMaxLoc, modelMaxDistBlocks);
+            }
+            int strictLoc = cullShader.getUniformLocation("u_StrictVanillaShadowCull");
+            if (strictLoc >= 0) {
+                GL20C.glUniform1i(strictLoc, strictBorderCull ? 1 : 0);
+            }
+            uploadVanillaChunkMask(cullShader, vanillaCoverage);
 
-        int groups = (sectionCount + 63) / 64;
-        GL43C.glDispatchCompute(groups, 1, 1);
-        GL42C.glMemoryBarrier(GL42C.GL_COMMAND_BARRIER_BIT | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
-        LodShaderProgram.unbind();
+            GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZEnabled"), useHiZ ? 1 : 0);
+            if (useHiZ) {
+                uploadMat4(cullShader.getUniformLocation("u_PrevViewProj"), prevViewProj);
+                GL20C.glUniform3f(cullShader.getUniformLocation("u_PrevCameraPos"),
+                        (float) prevCamPos.x, (float) prevCamPos.y, (float) prevCamPos.z);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hiZTex);
+                GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZTex"), 3);
+                GL20C.glUniform2i(cullShader.getUniformLocation("u_HiZSize"), hiZWidth, hiZHeight);
+                GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZMaxLevel"), Math.max(0, hiZMipCount - 1));
+                GL20C.glUniform1f(cullShader.getUniformLocation("u_HiZRenderScale"), hiZRenderScale);
+            }
+
+            int groups = (sectionCount + 63) / 64;
+            GL43C.glDispatchCompute(groups, 1, 1);
+            GL42C.glMemoryBarrier(GL42C.GL_COMMAND_BARRIER_BIT | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+        } finally {
+            LodShaderProgram.unbind();
+            if (useHiZ) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex3);
+                GL13C.glActiveTexture(prevActive);
+            }
+        }
     }
 
     public void buildHiZPyramid(LodGpuProfiler gpuProfiler, int depthTex, int srcW, int srcH, Matrix4f vp, Vec3 camPos) {
         if (hiZShader == null || depthTex <= 0 || srcW < 4 || srcH < 4) {
             return;
         }
-        if (!ensureHiZTarget(srcW, srcH)) {
-            return;
-        }
-        gpuProfiler.beginPass(LodGpuProfiler.Pass.HIZ);
-        GL42C.glMemoryBarrier(GL42C.GL_TEXTURE_FETCH_BARRIER_BIT | GL42C.GL_FRAMEBUFFER_BARRIER_BIT);
-
         int prevActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
         int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        boolean passBegun = false;
+        try {
+            if (!ensureHiZTarget(srcW, srcH)) {
+                return;
+            }
+            gpuProfiler.beginPass(LodGpuProfiler.Pass.HIZ);
+            passBegun = true;
+            GL42C.glMemoryBarrier(GL42C.GL_TEXTURE_FETCH_BARRIER_BIT | GL42C.GL_FRAMEBUFFER_BARRIER_BIT);
 
-        hiZShader.bind();
-        GL20C.glUniform1i(hiZShader.getUniformLocation("u_DepthSrc"), 0);
+            hiZShader.bind();
+            GL20C.glUniform1i(hiZShader.getUniformLocation("u_DepthSrc"), 0);
 
-        // Mip 0: copy & downsample full-res opaque depth to half-res R32F Hi-Z base
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, depthTex);
-        GL42C.glBindImageTexture(0, hiZTex, 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R32F);
-        GL20C.glUniform1i(hiZShader.getUniformLocation("u_Pass"), 0);
-        GL20C.glUniform1i(hiZShader.getUniformLocation("u_SrcMip"), 0);
-        GL20C.glUniform2i(hiZShader.getUniformLocation("u_SrcSize"), srcW, srcH);
-        GL20C.glUniform2i(hiZShader.getUniformLocation("u_DstSize"), hiZWidth, hiZHeight);
-        GL43C.glDispatchCompute((hiZWidth + 7) / 8, (hiZHeight + 7) / 8, 1);
-        GL42C.glMemoryBarrier(GL42C.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL42C.GL_TEXTURE_FETCH_BARRIER_BIT);
-
-        // Mip 1..N-1: MAX downsample pyramid
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hiZTex);
-        GL20C.glUniform1i(hiZShader.getUniformLocation("u_Pass"), 1);
-        int prevW = hiZWidth;
-        int prevH = hiZHeight;
-        for (int mip = 1; mip < hiZMipCount; mip++) {
-            int dstW = Math.max(1, prevW >> 1);
-            int dstH = Math.max(1, prevH >> 1);
-            GL42C.glBindImageTexture(0, hiZTex, mip, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R32F);
-            GL20C.glUniform1i(hiZShader.getUniformLocation("u_SrcMip"), mip - 1);
-            GL20C.glUniform2i(hiZShader.getUniformLocation("u_SrcSize"), prevW, prevH);
-            GL20C.glUniform2i(hiZShader.getUniformLocation("u_DstSize"), dstW, dstH);
-            GL43C.glDispatchCompute((dstW + 7) / 8, (dstH + 7) / 8, 1);
+            // Mip 0: copy & downsample full-res opaque depth to half-res R32F Hi-Z base
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, depthTex);
+            GL42C.glBindImageTexture(0, hiZTex, 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R32F);
+            GL20C.glUniform1i(hiZShader.getUniformLocation("u_Pass"), 0);
+            GL20C.glUniform1i(hiZShader.getUniformLocation("u_SrcMip"), 0);
+            GL20C.glUniform2i(hiZShader.getUniformLocation("u_SrcSize"), srcW, srcH);
+            GL20C.glUniform2i(hiZShader.getUniformLocation("u_DstSize"), hiZWidth, hiZHeight);
+            GL43C.glDispatchCompute((hiZWidth + 7) / 8, (hiZHeight + 7) / 8, 1);
             GL42C.glMemoryBarrier(GL42C.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL42C.GL_TEXTURE_FETCH_BARRIER_BIT);
-            prevW = dstW;
-            prevH = dstH;
+
+            // Mip 1..N-1: MAX downsample pyramid
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hiZTex);
+            GL20C.glUniform1i(hiZShader.getUniformLocation("u_Pass"), 1);
+            int prevW = hiZWidth;
+            int prevH = hiZHeight;
+            for (int mip = 1; mip < hiZMipCount; mip++) {
+                int dstW = Math.max(1, prevW >> 1);
+                int dstH = Math.max(1, prevH >> 1);
+                GL42C.glBindImageTexture(0, hiZTex, mip, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R32F);
+                GL20C.glUniform1i(hiZShader.getUniformLocation("u_SrcMip"), mip - 1);
+                GL20C.glUniform2i(hiZShader.getUniformLocation("u_SrcSize"), prevW, prevH);
+                GL20C.glUniform2i(hiZShader.getUniformLocation("u_DstSize"), dstW, dstH);
+                GL43C.glDispatchCompute((dstW + 7) / 8, (dstH + 7) / 8, 1);
+                GL42C.glMemoryBarrier(GL42C.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL42C.GL_TEXTURE_FETCH_BARRIER_BIT);
+                prevW = dstW;
+                prevH = dstH;
+            }
+
+            prevViewProj.set(vp);
+            prevCamPos = camPos;
+            hiZValid = true;
+        } finally {
+            LodShaderProgram.unbind();
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex0);
+            GL13C.glActiveTexture(prevActive);
+            if (passBegun) {
+                gpuProfiler.endPass();
+            }
         }
-        LodShaderProgram.unbind();
-
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex0);
-        GL13C.glActiveTexture(prevActive);
-        gpuProfiler.endPass();
-
-        prevViewProj.set(vp);
-        prevCamPos = camPos;
-        hiZValid = true;
     }
 
     private boolean ensureHiZTarget(int srcW, int srcH) {
@@ -384,6 +408,10 @@ public final class FrustumHiZStage {
         if (cullShader != null) { cullShader.destroy(); cullShader = null; }
         if (hiZShader != null) { hiZShader.destroy(); hiZShader = null; }
         if (hiZTex != 0) { GL11C.glDeleteTextures(hiZTex); hiZTex = 0; }
+        if (mat4Scratch != null) {
+            MemoryUtil.memFree(mat4Scratch);
+            mat4Scratch = null;
+        }
         hiZValid = false;
     }
 }

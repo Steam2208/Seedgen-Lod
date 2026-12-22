@@ -20,23 +20,33 @@ public final class LodShaderProgram {
 
     public static LodShaderProgram createGraphics(String vertPath, String fragPath) {
         int vert = compileShader(GL20C.GL_VERTEX_SHADER, vertPath);
-        int frag = compileShader(GL20C.GL_FRAGMENT_SHADER, fragPath);
-        int program = GL20C.glCreateProgram();
-        GL20C.glAttachShader(program, vert);
-        GL20C.glAttachShader(program, frag);
-        GL20C.glLinkProgram(program);
+        int frag = 0;
+        int program = 0;
+        try {
+            frag = compileShader(GL20C.GL_FRAGMENT_SHADER, fragPath);
+            program = GL20C.glCreateProgram();
+            GL20C.glAttachShader(program, vert);
+            GL20C.glAttachShader(program, frag);
+            GL20C.glLinkProgram(program);
 
-        if (GL20C.glGetProgrami(program, GL20C.GL_LINK_STATUS) == GL20C.GL_FALSE) {
-            String log = GL20C.glGetProgramInfoLog(program);
-            GL20C.glDeleteProgram(program);
+            if (GL20C.glGetProgrami(program, GL20C.GL_LINK_STATUS) == GL20C.GL_FALSE) {
+                String log = GL20C.glGetProgramInfoLog(program);
+                GL20C.glDeleteProgram(program);
+                program = 0;
+                throw new IllegalStateException("Failed to link graphics shader: " + log);
+            }
+            return new LodShaderProgram(program);
+        } catch (RuntimeException e) {
+            if (program != 0) {
+                GL20C.glDeleteProgram(program);
+            }
+            throw e;
+        } finally {
             GL20C.glDeleteShader(vert);
-            GL20C.glDeleteShader(frag);
-            throw new IllegalStateException("Failed to link graphics shader: " + log);
+            if (frag != 0) {
+                GL20C.glDeleteShader(frag);
+            }
         }
-
-        GL20C.glDeleteShader(vert);
-        GL20C.glDeleteShader(frag);
-        return new LodShaderProgram(program);
     }
 
     public static LodShaderProgram createCompute(String compPath) {

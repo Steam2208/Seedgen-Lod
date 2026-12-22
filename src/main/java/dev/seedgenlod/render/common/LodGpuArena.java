@@ -73,7 +73,23 @@ public final class LodGpuArena {
 
     private static int powerOfTwoCeil(int n) {
         if (n <= 1) return 1;
+        if (n > (1 << 30)) return Integer.MAX_VALUE;
         return Integer.highestOneBit(n - 1) << 1;
+    }
+
+    private static int computeNextCapacity(int currentCapacity, long required) {
+        if (required > Integer.MAX_VALUE) {
+            throw new IllegalStateException("GPU arena capacity overflow: required=" + required);
+        }
+        long newCap = Math.max(1L, (long) currentCapacity);
+        while (newCap < required) {
+            if (newCap >= (Integer.MAX_VALUE / 2L)) {
+                newCap = Integer.MAX_VALUE;
+                break;
+            }
+            newCap <<= 1;
+        }
+        return (int) newCap;
     }
 
     private void pushFreeQuad(int offset, int capacity) {
@@ -398,11 +414,9 @@ public final class LodGpuArena {
             return offset;
         }
 
-        if (quadUsedTail + neededQuads > quadCapacity) {
-            int newCap = quadCapacity * 2;
-            while (quadUsedTail + neededQuads > newCap) {
-                newCap *= 2;
-            }
+        long required = (long) quadUsedTail + (long) neededQuads;
+        if (required > quadCapacity) {
+            int newCap = computeNextCapacity(quadCapacity, required);
             growQuadBuffer(newCap);
         }
 
@@ -427,11 +441,9 @@ public final class LodGpuArena {
             return offset;
         }
 
-        if (modelQuadUsedTail + neededQuads > modelQuadCapacity) {
-            int newCap = modelQuadCapacity * 2;
-            while (modelQuadUsedTail + neededQuads > newCap) {
-                newCap *= 2;
-            }
+        long required = (long) modelQuadUsedTail + (long) neededQuads;
+        if (required > modelQuadCapacity) {
+            int newCap = computeNextCapacity(modelQuadCapacity, required);
             modelQuadSsbo = growSsboCopy(
                     modelQuadSsbo,
                     (long) modelQuadUsedTail * BYTES_PER_MODEL_QUAD,
@@ -473,7 +485,7 @@ public final class LodGpuArena {
 
     private void growSectionBuffers() {
         int oldCapacity = sectionCapacity;
-        int newCap = oldCapacity * 2;
+        int newCap = computeNextCapacity(oldCapacity, Math.max((long) sectionCount, (long) oldCapacity + 1L));
         long copyBytes = computeSectionCopyBytes(oldCapacity, sectionCount);
 
         int newMeta = GL15C.glGenBuffers();

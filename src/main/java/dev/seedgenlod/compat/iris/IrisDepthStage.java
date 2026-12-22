@@ -48,26 +48,34 @@ final class IrisDepthStage {
         if (lodDepthFbo != 0 && w == depthWidth && h == depthHeight && irisFmt == irisDepthFormat) {
             return true;
         }
-        releaseTargets();
-        lodDepthTex = createDepth32fTexture(w, h);
-        lodSolidDepthTex = createDepth32fTexture(w, h);
-        postLodOpaqueDepthTex = GlTextureUtils.createMatchingDepthTexture(w, h, irisFmt);
-        vanillaRealDepthTex = GlTextureUtils.createMatchingDepthTexture(w, h, irisFmt);
-        lodDepthFbo = GL30C.glGenFramebuffers();
-        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, lodDepthFbo);
-        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, lodDepthTex, 0);
-        GL11C.glDrawBuffer(GL11C.GL_NONE);
-        GL11C.glReadBuffer(GL11C.GL_NONE);
-        boolean ok = GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) == GL30C.GL_FRAMEBUFFER_COMPLETE;
-        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, 0);
-        if (!ok) {
+        int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
+        int prevTex2D = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        try {
             releaseTargets();
-            return false;
+            lodDepthTex = createDepth32fTexture(w, h);
+            lodSolidDepthTex = createDepth32fTexture(w, h);
+            postLodOpaqueDepthTex = GlTextureUtils.createMatchingDepthTexture(w, h, irisFmt);
+            vanillaRealDepthTex = GlTextureUtils.createMatchingDepthTexture(w, h, irisFmt);
+            lodDepthFbo = GL30C.glGenFramebuffers();
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, lodDepthFbo);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, lodDepthTex, 0);
+            GL11C.glDrawBuffer(GL11C.GL_NONE);
+            GL11C.glReadBuffer(GL11C.GL_NONE);
+            boolean ok = GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) == GL30C.GL_FRAMEBUFFER_COMPLETE;
+            if (!ok) {
+                releaseTargets();
+                return false;
+            }
+            depthWidth = w;
+            depthHeight = h;
+            irisDepthFormat = irisFmt;
+            return true;
+        } finally {
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex2D);
+            GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+            GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, prevReadFbo);
         }
-        depthWidth = w;
-        depthHeight = h;
-        irisDepthFormat = irisFmt;
-        return true;
     }
 
     void snapshotVanillaRealDepth(int irisDepthTex, int w, int h) {

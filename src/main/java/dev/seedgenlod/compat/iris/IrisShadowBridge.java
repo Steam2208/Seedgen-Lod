@@ -16,6 +16,7 @@ import java.util.function.Supplier;
  * Sodium G-buffer and deferred/composite pipelines.
  */
 final class IrisShadowBridge {
+    private static final Object SHADOW_BRIDGE_LOCK = new Object();
     private static volatile boolean sodiumShadowBridgeAttempted = false;
     private static final AtomicBoolean SODIUM_SHADOW_WARNED = new AtomicBoolean(false);
     private static volatile Object uniformFreqPerFrame = null;
@@ -110,33 +111,41 @@ final class IrisShadowBridge {
         if (sodiumShadowBridgeAttempted) {
             return;
         }
-        sodiumShadowBridgeAttempted = true;
-        Class<?> uniformHolderClass = ReflectLookup.findClass("net.irisshaders.iris.gl.uniform.UniformHolder");
-        Class<?> freqClass = ReflectLookup.findClass("net.irisshaders.iris.gl.uniform.UniformUpdateFrequency");
-        Class<?> samplerHolderClass = ReflectLookup.findClass("net.irisshaders.iris.gl.sampler.SamplerHolder");
-        if (uniformHolderClass == null || freqClass == null || samplerHolderClass == null) {
-            return;
+        synchronized (SHADOW_BRIDGE_LOCK) {
+            if (sodiumShadowBridgeAttempted) {
+                return;
+            }
+            try {
+                Class<?> uniformHolderClass = ReflectLookup.findClass("net.irisshaders.iris.gl.uniform.UniformHolder");
+                Class<?> freqClass = ReflectLookup.findClass("net.irisshaders.iris.gl.uniform.UniformUpdateFrequency");
+                Class<?> samplerHolderClass = ReflectLookup.findClass("net.irisshaders.iris.gl.sampler.SamplerHolder");
+                if (uniformHolderClass == null || freqClass == null || samplerHolderClass == null) {
+                    return;
+                }
+
+                Object perFrame = ReflectLookup.readEnum(freqClass, "PER_FRAME");
+                MethodHandle u1i = ReflectLookup.findVirtual(uniformHolderClass, "uniform1i", freqClass, String.class, IntSupplier.class);
+                MethodHandle u1f = ReflectLookup.findVirtual(uniformHolderClass, "uniform1f", freqClass, String.class, DoubleSupplier.class);
+                MethodHandle u2f = ReflectLookup.findVirtual(uniformHolderClass, "uniform2f", freqClass, String.class, Supplier.class);
+                MethodHandle u3f = ReflectLookup.findVirtual(uniformHolderClass, "uniform3f", freqClass, String.class, Supplier.class);
+                MethodHandle addSampler = ReflectLookup.findVirtual(samplerHolderClass, "addDynamicSampler", IntSupplier.class, String[].class);
+
+                if (perFrame == null || u1i == null || u1f == null || u2f == null || u3f == null || addSampler == null) {
+                    ReflectLookup.warnOnce(SODIUM_SHADOW_WARNED, "Failed resolving Iris uniform/sampler bridge for sun shadows",
+                            new IllegalStateException("Missing Iris uniform/sampler method handles"));
+                    return;
+                }
+
+                uniformFreqPerFrame = perFrame;
+                dynUniform1iHandle = u1i;
+                dynUniform1fDoubleHandle = u1f;
+                dynUniform2fHandle = u2f;
+                dynUniform3fHandle = u3f;
+                samplerAddDynamicHandle = addSampler;
+            } finally {
+                sodiumShadowBridgeAttempted = true;
+            }
         }
-
-        Object perFrame = ReflectLookup.readEnum(freqClass, "PER_FRAME");
-        MethodHandle u1i = ReflectLookup.findVirtual(uniformHolderClass, "uniform1i", freqClass, String.class, IntSupplier.class);
-        MethodHandle u1f = ReflectLookup.findVirtual(uniformHolderClass, "uniform1f", freqClass, String.class, DoubleSupplier.class);
-        MethodHandle u2f = ReflectLookup.findVirtual(uniformHolderClass, "uniform2f", freqClass, String.class, Supplier.class);
-        MethodHandle u3f = ReflectLookup.findVirtual(uniformHolderClass, "uniform3f", freqClass, String.class, Supplier.class);
-        MethodHandle addSampler = ReflectLookup.findVirtual(samplerHolderClass, "addDynamicSampler", IntSupplier.class, String[].class);
-
-        if (perFrame == null || u1i == null || u1f == null || u2f == null || u3f == null || addSampler == null) {
-            ReflectLookup.warnOnce(SODIUM_SHADOW_WARNED, "Failed resolving Iris uniform/sampler bridge for sun shadows",
-                    new IllegalStateException("Missing Iris uniform/sampler method handles"));
-            return;
-        }
-
-        uniformFreqPerFrame = perFrame;
-        dynUniform1iHandle = u1i;
-        dynUniform1fDoubleHandle = u1f;
-        dynUniform2fHandle = u2f;
-        dynUniform3fHandle = u3f;
-        samplerAddDynamicHandle = addSampler;
     }
 }
 

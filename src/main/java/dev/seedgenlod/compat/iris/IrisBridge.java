@@ -17,11 +17,13 @@ import java.util.function.Supplier;
  * render targets, and block material mappings.
  */
 final class IrisBridge {
+    private static final Object API_LOCK = new Object();
     private static volatile boolean apiLookupAttempted = false;
     private static volatile Object apiInstance = null;
     private static volatile MethodHandle isShaderPackInUseHandle = null;
     private static volatile MethodHandle isRenderingShadowPassHandle = null;
 
+    private static final Object SHADER_CFG_LOCK = new Object();
     private static volatile boolean shaderCfgLookupAttempted = false;
     private static volatile MethodHandle irisGetConfigHandle = null;
     private static volatile MethodHandle irisAreShadersEnabledHandle = null;
@@ -29,6 +31,7 @@ final class IrisBridge {
     private static volatile MethodHandle irisIsPackInUseQuickHandle = null;
     private static volatile MethodHandle irisReloadHandle = null;
 
+    private static final Object PIPELINE_LOCK = new Object();
     private static volatile boolean pipelineLookupAttempted = false;
     private static volatile MethodHandle getPipelineManagerHandle = null;
     private static volatile MethodHandle getPipelineNullableHandle = null;
@@ -280,25 +283,33 @@ final class IrisBridge {
         if (apiLookupAttempted) {
             return;
         }
-        apiLookupAttempted = true;
-        Class<?> irisApiClass = ReflectLookup.findClass("net.irisshaders.iris.api.v0.IrisApi");
-        if (irisApiClass == null) {
-            return;
-        }
-        MethodHandle getInstance = ReflectLookup.findStatic(irisApiClass, "getInstance");
-        MethodHandle inUse = ReflectLookup.findVirtual(irisApiClass, "isShaderPackInUse");
-        MethodHandle shadow = ReflectLookup.findVirtual(irisApiClass, "isRenderingShadowPass");
-        if (getInstance == null || inUse == null || shadow == null) {
-            return;
-        }
-        try {
-            apiInstance = getInstance.invoke();
-            isShaderPackInUseHandle = inUse;
-            isRenderingShadowPassHandle = shadow;
-        } catch (Throwable ignored) {
-            apiInstance = null;
-            isShaderPackInUseHandle = null;
-            isRenderingShadowPassHandle = null;
+        synchronized (API_LOCK) {
+            if (apiLookupAttempted) {
+                return;
+            }
+            try {
+                Class<?> irisApiClass = ReflectLookup.findClass("net.irisshaders.iris.api.v0.IrisApi");
+                if (irisApiClass == null) {
+                    return;
+                }
+                MethodHandle getInstance = ReflectLookup.findStatic(irisApiClass, "getInstance");
+                MethodHandle inUse = ReflectLookup.findVirtual(irisApiClass, "isShaderPackInUse");
+                MethodHandle shadow = ReflectLookup.findVirtual(irisApiClass, "isRenderingShadowPass");
+                if (getInstance == null || inUse == null || shadow == null) {
+                    return;
+                }
+                try {
+                    apiInstance = getInstance.invoke();
+                    isShaderPackInUseHandle = inUse;
+                    isRenderingShadowPassHandle = shadow;
+                } catch (Throwable ignored) {
+                    apiInstance = null;
+                    isShaderPackInUseHandle = null;
+                    isRenderingShadowPassHandle = null;
+                }
+            } finally {
+                apiLookupAttempted = true;
+            }
         }
     }
 
@@ -306,82 +317,98 @@ final class IrisBridge {
         if (shaderCfgLookupAttempted) {
             return;
         }
-        shaderCfgLookupAttempted = true;
-        Class<?> irisClass = ReflectLookup.findClass("net.irisshaders.iris.Iris");
-        Class<?> cfgClass = ReflectLookup.findClass("net.irisshaders.iris.config.IrisConfig");
-        if (irisClass == null || cfgClass == null) {
-            return;
+        synchronized (SHADER_CFG_LOCK) {
+            if (shaderCfgLookupAttempted) {
+                return;
+            }
+            try {
+                Class<?> irisClass = ReflectLookup.findClass("net.irisshaders.iris.Iris");
+                Class<?> cfgClass = ReflectLookup.findClass("net.irisshaders.iris.config.IrisConfig");
+                if (irisClass == null || cfgClass == null) {
+                    return;
+                }
+                irisGetConfigHandle = ReflectLookup.findStatic(irisClass, "getIrisConfig");
+                irisIsPackInUseQuickHandle = ReflectLookup.findStatic(irisClass, "isPackInUseQuick");
+                irisReloadHandle = ReflectLookup.findStatic(irisClass, "reload");
+                irisAreShadersEnabledHandle = ReflectLookup.findVirtual(cfgClass, "areShadersEnabled");
+                irisGetShaderPackNameHandle = ReflectLookup.findVirtual(cfgClass, "getShaderPackName");
+            } finally {
+                shaderCfgLookupAttempted = true;
+            }
         }
-        irisGetConfigHandle = ReflectLookup.findStatic(irisClass, "getIrisConfig");
-        irisIsPackInUseQuickHandle = ReflectLookup.findStatic(irisClass, "isPackInUseQuick");
-        irisReloadHandle = ReflectLookup.findStatic(irisClass, "reload");
-        irisAreShadersEnabledHandle = ReflectLookup.findVirtual(cfgClass, "areShadersEnabled");
-        irisGetShaderPackNameHandle = ReflectLookup.findVirtual(cfgClass, "getShaderPackName");
     }
 
     private static void ensurePipelineBridge() {
         if (pipelineLookupAttempted) {
             return;
         }
-        pipelineLookupAttempted = true;
-        Class<?> irisClass = ReflectLookup.findClass("net.irisshaders.iris.Iris");
-        Class<?> mgrClass = ReflectLookup.findClass("net.irisshaders.iris.pipeline.PipelineManager");
-        Class<?> pipeClass = ReflectLookup.findClass("net.irisshaders.iris.pipeline.IrisRenderingPipeline");
-        Class<?> shaderMapClass = ReflectLookup.findClass("net.irisshaders.iris.pipeline.programs.ShaderMap");
-        Class<?> shaderKeyClass = ReflectLookup.findClass("net.irisshaders.iris.pipeline.programs.ShaderKey");
-        Class<?> rtClass = ReflectLookup.findClass("net.irisshaders.iris.targets.RenderTargets");
-        Class<?> depthTexClass = ReflectLookup.findClass("net.irisshaders.iris.targets.DepthTexture");
-        Class<?> formatsClass = ReflectLookup.findClass("net.irisshaders.iris.vertices.IrisVertexFormats");
-        Class<?> wrsClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.materialmap.WorldRenderingSettings");
-        if (irisClass == null || mgrClass == null || pipeClass == null || shaderMapClass == null
-                || shaderKeyClass == null || rtClass == null || depthTexClass == null
-                || formatsClass == null || wrsClass == null) {
-            irisTerrainVertexFormat = null;
-            return;
+        synchronized (PIPELINE_LOCK) {
+            if (pipelineLookupAttempted) {
+                return;
+            }
+            try {
+                Class<?> irisClass = ReflectLookup.findClass("net.irisshaders.iris.Iris");
+                Class<?> mgrClass = ReflectLookup.findClass("net.irisshaders.iris.pipeline.PipelineManager");
+                Class<?> pipeClass = ReflectLookup.findClass("net.irisshaders.iris.pipeline.IrisRenderingPipeline");
+                Class<?> shaderMapClass = ReflectLookup.findClass("net.irisshaders.iris.pipeline.programs.ShaderMap");
+                Class<?> shaderKeyClass = ReflectLookup.findClass("net.irisshaders.iris.pipeline.programs.ShaderKey");
+                Class<?> rtClass = ReflectLookup.findClass("net.irisshaders.iris.targets.RenderTargets");
+                Class<?> depthTexClass = ReflectLookup.findClass("net.irisshaders.iris.targets.DepthTexture");
+                Class<?> formatsClass = ReflectLookup.findClass("net.irisshaders.iris.vertices.IrisVertexFormats");
+                Class<?> wrsClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.materialmap.WorldRenderingSettings");
+                if (irisClass == null || mgrClass == null || pipeClass == null || shaderMapClass == null
+                        || shaderKeyClass == null || rtClass == null || depthTexClass == null
+                        || formatsClass == null || wrsClass == null) {
+                    irisTerrainVertexFormat = null;
+                    return;
+                }
+
+                MethodHandle getMgr = ReflectLookup.findStatic(irisClass, "getPipelineManager");
+                MethodHandle getPipe = ReflectLookup.findVirtual(mgrClass, "getPipelineNullable");
+                MethodHandle getMap = ReflectLookup.findVirtual(pipeClass, "getShaderMap");
+                MethodHandle getSunRot = ReflectLookup.findVirtual(pipeClass, "getSunPathRotation");
+                MethodHandle getShader = ReflectLookup.findVirtual(shaderMapClass, "getShader", shaderKeyClass);
+                Object cutout = ReflectLookup.readEnum(shaderKeyClass, "TERRAIN_CUTOUT");
+                Object translucent = ReflectLookup.readEnum(shaderKeyClass, "TERRAIN_TRANSLUCENT");
+                Object shadowCutout = ReflectLookup.readEnum(shaderKeyClass, "SHADOW_TERRAIN_CUTOUT");
+                MethodHandle rtGetter = ReflectLookup.findFieldGetter(pipeClass, "renderTargets");
+                MethodHandle getDepthTex = ReflectLookup.findVirtual(rtClass, "getDepthTexture");
+                MethodHandle getNoTransDepth = ReflectLookup.findVirtual(rtClass, "getDepthTextureNoTranslucents");
+                MethodHandle getNoHandDepth = ReflectLookup.findVirtual(rtClass, "getDepthTextureNoHand");
+                MethodHandle getGlId = ReflectLookup.findVirtual(depthTexClass, "getTextureId");
+                Object terrainFmtObj = ReflectLookup.readStaticField(formatsClass, "TERRAIN");
+                Object wrsInst = ReflectLookup.readStaticField(wrsClass, "INSTANCE");
+                MethodHandle getBlockIds = ReflectLookup.findVirtual(wrsClass, "getBlockStateIds");
+
+                if (!(terrainFmtObj instanceof VertexFormat terrainFmt) || getMgr == null || getPipe == null || getMap == null
+                        || getShader == null || cutout == null || translucent == null || rtGetter == null
+                        || getDepthTex == null || getNoTransDepth == null || getGlId == null || wrsInst == null
+                        || getBlockIds == null) {
+                    irisTerrainVertexFormat = null;
+                    return;
+                }
+
+                getPipelineManagerHandle = getMgr;
+                getPipelineNullableHandle = getPipe;
+                irisPipelineClass = pipeClass;
+                getShaderMapHandle = getMap;
+                getSunPathRotationHandle = getSunRot;
+                getShaderHandle = getShader;
+                keyTerrainCutout = cutout;
+                keyTerrainTranslucent = translucent;
+                keyShadowTerrainCutout = shadowCutout;
+                renderTargetsGetter = rtGetter;
+                getDepthTextureHandle = getDepthTex;
+                getNoTranslucentsDepthHandle = getNoTransDepth;
+                getNoHandDepthHandle = getNoHandDepth;
+                getDepthTextureIdHandle = getGlId;
+                irisTerrainVertexFormat = terrainFmt;
+                worldRenderingSettingsInstance = wrsInst;
+                getBlockStateIdsHandle = getBlockIds;
+            } finally {
+                pipelineLookupAttempted = true;
+            }
         }
-
-        MethodHandle getMgr = ReflectLookup.findStatic(irisClass, "getPipelineManager");
-        MethodHandle getPipe = ReflectLookup.findVirtual(mgrClass, "getPipelineNullable");
-        MethodHandle getMap = ReflectLookup.findVirtual(pipeClass, "getShaderMap");
-        MethodHandle getSunRot = ReflectLookup.findVirtual(pipeClass, "getSunPathRotation");
-        MethodHandle getShader = ReflectLookup.findVirtual(shaderMapClass, "getShader", shaderKeyClass);
-        Object cutout = ReflectLookup.readEnum(shaderKeyClass, "TERRAIN_CUTOUT");
-        Object translucent = ReflectLookup.readEnum(shaderKeyClass, "TERRAIN_TRANSLUCENT");
-        Object shadowCutout = ReflectLookup.readEnum(shaderKeyClass, "SHADOW_TERRAIN_CUTOUT");
-        MethodHandle rtGetter = ReflectLookup.findFieldGetter(pipeClass, "renderTargets");
-        MethodHandle getDepthTex = ReflectLookup.findVirtual(rtClass, "getDepthTexture");
-        MethodHandle getNoTransDepth = ReflectLookup.findVirtual(rtClass, "getDepthTextureNoTranslucents");
-        MethodHandle getNoHandDepth = ReflectLookup.findVirtual(rtClass, "getDepthTextureNoHand");
-        MethodHandle getGlId = ReflectLookup.findVirtual(depthTexClass, "getTextureId");
-        Object terrainFmtObj = ReflectLookup.readStaticField(formatsClass, "TERRAIN");
-        Object wrsInst = ReflectLookup.readStaticField(wrsClass, "INSTANCE");
-        MethodHandle getBlockIds = ReflectLookup.findVirtual(wrsClass, "getBlockStateIds");
-
-        if (!(terrainFmtObj instanceof VertexFormat terrainFmt) || getMgr == null || getPipe == null || getMap == null
-                || getShader == null || cutout == null || translucent == null || rtGetter == null
-                || getDepthTex == null || getNoTransDepth == null || getGlId == null || wrsInst == null
-                || getBlockIds == null) {
-            irisTerrainVertexFormat = null;
-            return;
-        }
-
-        getPipelineManagerHandle = getMgr;
-        getPipelineNullableHandle = getPipe;
-        irisPipelineClass = pipeClass;
-        getShaderMapHandle = getMap;
-        getSunPathRotationHandle = getSunRot;
-        getShaderHandle = getShader;
-        keyTerrainCutout = cutout;
-        keyTerrainTranslucent = translucent;
-        keyShadowTerrainCutout = shadowCutout;
-        renderTargetsGetter = rtGetter;
-        getDepthTextureHandle = getDepthTex;
-        getNoTranslucentsDepthHandle = getNoTransDepth;
-        getNoHandDepthHandle = getNoHandDepth;
-        getDepthTextureIdHandle = getGlId;
-        irisTerrainVertexFormat = terrainFmt;
-        worldRenderingSettingsInstance = wrsInst;
-        getBlockStateIdsHandle = getBlockIds;
     }
 }
 

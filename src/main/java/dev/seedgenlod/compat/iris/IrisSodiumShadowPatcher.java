@@ -314,6 +314,7 @@ public final class IrisSodiumShadowPatcher {
     }
 
     public static void resetPipelineHooks() {
+        sodiumHookActive = false;
         sodiumShadowFragActive = false;
         vanillaTerrainShadowFragActive = false;
         compositeShadowHookActive = false;

@@ -59,6 +59,8 @@ final class DhShaderBridge {
     private static int validatedWaterDepthTex = 0;
     private static final java.util.concurrent.atomic.AtomicBoolean loggedOpaqueOnce =
             new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final java.util.concurrent.atomic.AtomicBoolean loggedWaterOnce =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private DhShaderBridge() {
     }
@@ -326,38 +328,49 @@ final class DhShaderBridge {
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
 
             boolean ranDepthPrepass = false;
-            if (solidProgram.hasDepthPrepass()) {
-                GL11C.glColorMask(false, false, false, false);
-                GL11C.glDepthFunc(GL11C.GL_LEQUAL);
-                GL11C.glDepthMask(true);
-                if (solidProgram.bindDepthPrepassUniforms(
-                        dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY)) {
-                    GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
-                    SeedgenDhShaderProgram.unbindDepthPrepass();
-                    ranDepthPrepass = true;
+            boolean depthPrepassBound = false;
+            boolean solidBound = false;
+            try {
+                if (solidProgram.hasDepthPrepass()) {
+                    GL11C.glColorMask(false, false, false, false);
+                    GL11C.glDepthFunc(GL11C.GL_LEQUAL);
+                    GL11C.glDepthMask(true);
+                    if (solidProgram.bindDepthPrepassUniforms(
+                            dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY)) {
+                        depthPrepassBound = true;
+                        GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
+                        SeedgenDhShaderProgram.unbindDepthPrepass();
+                        depthPrepassBound = false;
+                        ranDepthPrepass = true;
+                    }
+                    GL11C.glColorMask(true, true, true, true);
                 }
-                GL11C.glColorMask(true, true, true, true);
-            }
 
-            if (ranDepthPrepass) {
-                GL11C.glDepthFunc(GL11C.GL_EQUAL);
-                GL11C.glDepthMask(false);
-            }
-            solidProgram.bindAndFillUniforms(dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY);
-            GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
-            if (ranDepthPrepass) {
+                if (ranDepthPrepass) {
+                    GL11C.glDepthFunc(GL11C.GL_EQUAL);
+                    GL11C.glDepthMask(false);
+                }
+                solidProgram.bindAndFillUniforms(dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY);
+                solidBound = true;
+                GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
+                if (loggedOpaqueOnce.compareAndSet(false, true)) {
+                    SeedgenLodMod.LOGGER.info(
+                            "Iris DH opaque pass active ({}x{}, fboStatus={}, near={}, far={}, vanillaDepthTex={}, zPrepass={})",
+                            width, height, status, dhNearPlane, dhFarPlane, vanillaDepthTex, ranDepthPrepass
+                    );
+                }
+            } finally {
+                GL11C.glColorMask(true, true, true, true);
                 GL11C.glDepthFunc(GL11C.GL_LEQUAL);
                 GL11C.glDepthMask(true);
+                GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
+                GL30C.glBindVertexArray(0);
+                if (solidBound) {
+                    SeedgenDhShaderProgram.unbind();
+                } else if (depthPrepassBound) {
+                    SeedgenDhShaderProgram.unbindDepthPrepass();
+                }
             }
-            if (loggedOpaqueOnce.compareAndSet(false, true)) {
-                SeedgenLodMod.LOGGER.info(
-                        "Iris DH opaque pass active ({}x{}, fboStatus={}, near={}, far={}, vanillaDepthTex={}, zPrepass={})",
-                        width, height, status, dhNearPlane, dhFarPlane, vanillaDepthTex, ranDepthPrepass
-                );
-            }
-            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
-            GL30C.glBindVertexArray(0);
-            SeedgenDhShaderProgram.unbind();
 
             if (vanillaDepthTex > 0) {
                 DhDepthMaskPass.runDhDepthMaskPass(1, vanillaDepthTex, width, height);
@@ -420,19 +433,26 @@ final class DhShaderBridge {
             float offY = (float) (renderOriginY - camPos.y);
             float offZ = (float) (renderOriginZ - camPos.z);
 
-            translucentProgram.bindAndFillUniforms(dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY);
-            GL30C.glBindVertexArray(vaoId);
-            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
-            GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
-            if (loggedOpaqueOnce.compareAndSet(false, true)) {
-                SeedgenLodMod.LOGGER.info(
-                        "Iris DH opaque pass active ({}x{}, fboStatus={}, near={}, far={}, vanillaDepthTex={})",
-                        width, height, status, dhNearPlane, dhFarPlane, vanillaDepthTex
-                );
+            boolean waterBound = false;
+            try {
+                translucentProgram.bindAndFillUniforms(dhProjection, modelView, offX, offY, offZ, dhClipNearDist, minY);
+                waterBound = true;
+                GL30C.glBindVertexArray(vaoId);
+                GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
+                GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
+                if (loggedWaterOnce.compareAndSet(false, true)) {
+                    SeedgenLodMod.LOGGER.info(
+                            "Iris DH water pass active ({}x{}, fboStatus={}, near={}, far={}, vanillaDepthTex={})",
+                            width, height, status, dhNearPlane, dhFarPlane, vanillaDepthTex
+                    );
+                }
+            } finally {
+                GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
+                GL30C.glBindVertexArray(0);
+                if (waterBound) {
+                    SeedgenDhShaderProgram.unbind();
+                }
             }
-            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
-            GL30C.glBindVertexArray(0);
-            SeedgenDhShaderProgram.unbind();
 
             if (vanillaDepthTex > 0) {
                 DhDepthMaskPass.runDhDepthMaskPass(1, vanillaDepthTex, width, height);
@@ -455,6 +475,7 @@ final class DhShaderBridge {
         // Iris RenderTargets/ShadowRenderTargets own createDHFramebuffer instances in ownedFramebuffers
         // and destroy them during IrisRenderingPipeline.destroy(); releasing early causes double-destroy crashes.
         loggedOpaqueOnce.set(false);
+        loggedWaterOnce.set(false);
         dhTerrainFramebuffer = null;
         dhWaterFramebuffer = null;
         validatedOpaqueDepthTex = 0;

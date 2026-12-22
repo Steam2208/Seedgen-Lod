@@ -7,14 +7,17 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4fc;
 import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL13C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
 import org.lwjgl.opengl.GL32C;
 import org.lwjgl.opengl.GL40C;
+import org.lwjgl.system.MemoryStack;
 
 import javax.annotation.Nullable;
 import java.lang.invoke.MethodHandle;
+import java.nio.ByteBuffer;
 
 /**
  * Manages Iris {@code dh_shadow} (or adapted {@code shadow_solid}/{@code shadow} fallback) compilation,
@@ -189,11 +192,34 @@ final class DhShadowBridge {
         int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
         int prevProg = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
+        int prevDrawIndirectBuf = GL11C.glGetInteger(GL40C.GL_DRAW_INDIRECT_BUFFER_BINDING);
+        int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
+        int prevTex2 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        GL13C.glActiveTexture(prevActiveTex);
         boolean prevBlend = GL11C.glIsEnabled(GL11C.GL_BLEND);
+        boolean prevDepthTest = GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST);
+        int prevDepthFunc = GL11C.glGetInteger(GL11C.GL_DEPTH_FUNC);
+        boolean prevDepthMask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK);
+        boolean prevCull = GL11C.glIsEnabled(GL11C.GL_CULL_FACE);
+        int prevCullFaceMode = GL11C.glGetInteger(GL11C.GL_CULL_FACE_MODE);
         boolean prevDepthClamp = GL11C.glIsEnabled(GL32C.GL_DEPTH_CLAMP);
         boolean prevPolyOffset = GL11C.glIsEnabled(GL11C.GL_POLYGON_OFFSET_FILL);
         float prevPolyFactor = GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_FACTOR);
         float prevPolyUnits = GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_UNITS);
+        boolean prevColorMaskR;
+        boolean prevColorMaskG;
+        boolean prevColorMaskB;
+        boolean prevColorMaskA;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            ByteBuffer colorMask = stack.malloc(4);
+            GL11C.glGetBooleanv(GL11C.GL_COLOR_WRITEMASK, colorMask);
+            prevColorMaskR = colorMask.get(0) != 0;
+            prevColorMaskG = colorMask.get(1) != 0;
+            prevColorMaskB = colorMask.get(2) != 0;
+            prevColorMaskA = colorMask.get(3) != 0;
+        }
+        boolean programBound = false;
         try {
             glFbBind.invoke(dhShadowFramebuffer);
             int status = GL30C.GL_FRAMEBUFFER_COMPLETE;
@@ -225,6 +251,7 @@ final class DhShadowBridge {
             float offZ = (float) (originZ - camPos.z);
 
             shadowProgram.bindAndFillUniforms(shadowProjection, shadowModelView, offX, offY, offZ, 0.5f, minY);
+            programBound = true;
             GL30C.glBindVertexArray(vaoId);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, drawSsbo);
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdOffset);
@@ -234,21 +261,26 @@ final class DhShadowBridge {
                         status, originX, originY, originZ
                 );
             }
-            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
-            SeedgenDhShaderProgram.unbind();
         } catch (Throwable t) {
             SeedgenLodMod.LOGGER.warn("Error rendering Iris near-LOD shadow pass", t);
         } finally {
+            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, prevDrawIndirectBuf);
+            if (programBound) {
+                SeedgenDhShaderProgram.unbind();
+            }
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex2);
+            GL13C.glActiveTexture(prevActiveTex);
             GL11C.glPolygonOffset(prevPolyFactor, prevPolyUnits);
-            if (!prevPolyOffset) {
-                GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
-            }
-            if (!prevDepthClamp) {
-                GL11C.glDisable(GL32C.GL_DEPTH_CLAMP);
-            }
-            if (prevBlend) {
-                GL11C.glEnable(GL11C.GL_BLEND);
-            }
+            if (prevPolyOffset) GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL); else GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+            if (prevDepthClamp) GL11C.glEnable(GL32C.GL_DEPTH_CLAMP); else GL11C.glDisable(GL32C.GL_DEPTH_CLAMP);
+            GL11C.glCullFace(prevCullFaceMode);
+            if (prevCull) GL11C.glEnable(GL11C.GL_CULL_FACE); else GL11C.glDisable(GL11C.GL_CULL_FACE);
+            GL11C.glDepthMask(prevDepthMask);
+            GL11C.glDepthFunc(prevDepthFunc);
+            if (prevDepthTest) GL11C.glEnable(GL11C.GL_DEPTH_TEST); else GL11C.glDisable(GL11C.GL_DEPTH_TEST);
+            GL11C.glColorMask(prevColorMaskR, prevColorMaskG, prevColorMaskB, prevColorMaskA);
+            if (prevBlend) GL11C.glEnable(GL11C.GL_BLEND); else GL11C.glDisable(GL11C.GL_BLEND);
             GL30C.glBindVertexArray(prevVao);
             GL20C.glUseProgram(prevProg);
             GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);

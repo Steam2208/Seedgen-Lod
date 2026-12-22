@@ -487,11 +487,12 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         try {
             expandDhTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
             expandDhModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_model.comp");
+            DhCrossFoliagePass crossPass = new DhCrossFoliagePass();
             try {
-                DhCrossFoliagePass crossPass = new DhCrossFoliagePass();
                 crossPass.init(expandedArena.getSharedEbo());
                 crossFoliagePass = crossPass;
             } catch (Throwable crossErr) {
+                crossPass.destroy();
                 SeedgenLodMod.LOGGER.warn("Disabling DH LOD0 cross-foliage pass cleanly", crossErr);
                 crossFoliagePass = null;
             }

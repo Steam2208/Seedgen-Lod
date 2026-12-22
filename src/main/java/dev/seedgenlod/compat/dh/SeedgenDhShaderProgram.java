@@ -119,8 +119,9 @@ public final class SeedgenDhShaderProgram {
     private final int normalMatrix3fUniform;
     private final int clipDistanceUniform;
 
-    private final FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
-    private final FloatBuffer mat3Scratch = MemoryUtil.memAllocFloat(9);
+    private FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
+    private FloatBuffer mat3Scratch = MemoryUtil.memAllocFloat(9);
+    private boolean destroyed = false;
     private final Matrix4f invScratch = new Matrix4f();
     private final Matrix3f normScratch = new Matrix3f();
 
@@ -843,6 +844,9 @@ public final class SeedgenDhShaderProgram {
             float nearClipDist,
             int worldYOffset
     ) {
+        if (destroyed) {
+            return;
+        }
         GL20C.glUseProgram(programId);
         try {
             if (blendOverride != null) {
@@ -940,7 +944,7 @@ public final class SeedgenDhShaderProgram {
             float nearClipDist,
             int worldYOffset
     ) {
-        if (depthPrepass == null) {
+        if (destroyed || depthPrepass == null) {
             return false;
         }
         GL20C.glUseProgram(depthPrepass.programId);
@@ -985,16 +989,26 @@ public final class SeedgenDhShaderProgram {
     }
 
     public void destroy() {
+        if (destroyed) {
+            return;
+        }
+        destroyed = true;
         if (depthPrepass != null) {
             depthPrepass.destroy();
         }
         GL20C.glDeleteProgram(programId);
-        MemoryUtil.memFree(mat4Scratch);
-        MemoryUtil.memFree(mat3Scratch);
+        if (mat4Scratch != null) {
+            MemoryUtil.memFree(mat4Scratch);
+            mat4Scratch = null;
+        }
+        if (mat3Scratch != null) {
+            MemoryUtil.memFree(mat3Scratch);
+            mat3Scratch = null;
+        }
     }
 
     private void uploadMat4(int loc, Matrix4fc mat) {
-        if (loc < 0) {
+        if (loc < 0 || mat4Scratch == null) {
             return;
         }
         mat4Scratch.clear();

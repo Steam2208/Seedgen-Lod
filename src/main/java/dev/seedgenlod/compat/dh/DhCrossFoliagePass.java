@@ -31,6 +31,7 @@ import org.lwjgl.opengl.GL33C;
 import org.lwjgl.opengl.GL40C;
 import org.lwjgl.opengl.GL42C;
 import org.lwjgl.opengl.GL43C;
+import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import javax.annotation.Nullable;
@@ -273,61 +274,71 @@ final class DhCrossFoliagePass {
         RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
         cutoutShader.setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, vanillaProj, mc.getWindow());
         cutoutShader.apply();
-        int cutoutProgId = cutoutShader.getId();
-        if (cutoutProgId != lastLoggedCutoutProgId) {
-            lastLoggedCutoutProgId = cutoutProgId;
-            SeedgenLodMod.LOGGER.info(
-                    "Iris DH LOD0 cross-foliage cutout shader uniforms (prog={}, shadowEnabledLoc={}, shadowNearLoc={}, camPosLoc={})",
-                    cutoutProgId,
-                    GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenShadowEnabled"),
-                    GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenShadowNear"),
-                    GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenCamPos"));
-        }
-        if (cutoutProgId != lastLoggedRuntimeProgId && ShadowResources.getShadowEnabledInt() == 1) {
-            lastLoggedRuntimeProgId = cutoutProgId;
-            logRuntimeClipmapState(cutoutProgId);
-        }
-        // Override Iris's vanilla 'far' uniform for LOD0 cross-foliage so shaderpack DH-blending
-        // fadeouts (e.g. Complementary #ifdef DH_BLENDING discard near vanilla far) do not clip
-        // LOD0 grass in a tight vanilla-radius ring around the player.
-        int farLoc = GL20C.glGetUniformLocation(cutoutProgId, "far");
-        if (farLoc >= 0) {
-            GL20C.glUniform1f(farLoc, Math.max(4096.0f, vanFar * 4.0f));
-        }
-        if (cutoutShader.CHUNK_OFFSET != null) {
-            cutoutShader.CHUNK_OFFSET.set(0.0f, 0.0f, 0.0f);
-            cutoutShader.CHUNK_OFFSET.upload();
-        }
-
-        RenderSystem.disableScissor();
-        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
-        RenderSystem.enableDepthTest();
-        RenderSystem.depthFunc(GL11C.GL_LEQUAL);
-        RenderSystem.depthMask(true);
-        RenderSystem.enableCull();
-        GL11C.glCullFace(GL11C.GL_BACK);
-
-        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-        int prevSampler0 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
-        if (crossAtlasSampler != 0) {
-            GL33C.glBindSampler(0, crossAtlasSampler);
-        }
+        int farLoc = -1;
+        float prevFar = vanFar;
+        boolean savedFar = false;
+        int prevSampler0 = 0;
+        boolean savedSampler0 = false;
         try {
+            int cutoutProgId = cutoutShader.getId();
+            if (cutoutProgId != lastLoggedCutoutProgId) {
+                lastLoggedCutoutProgId = cutoutProgId;
+                SeedgenLodMod.LOGGER.info(
+                        "Iris DH LOD0 cross-foliage cutout shader uniforms (prog={}, shadowEnabledLoc={}, shadowNearLoc={}, camPosLoc={})",
+                        cutoutProgId,
+                        GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenShadowEnabled"),
+                        GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenShadowNear"),
+                        GL20C.glGetUniformLocation(cutoutProgId, "u_SeedgenCamPos"));
+            }
+            if (cutoutProgId != lastLoggedRuntimeProgId && ShadowResources.getShadowEnabledInt() == 1) {
+                lastLoggedRuntimeProgId = cutoutProgId;
+                logRuntimeClipmapState(cutoutProgId);
+            }
+            // Override Iris's vanilla 'far' uniform for LOD0 cross-foliage so shaderpack DH-blending
+            // fadeouts (e.g. Complementary #ifdef DH_BLENDING discard near vanilla far) do not clip
+            // LOD0 grass in a tight vanilla-radius ring around the player.
+            farLoc = GL20C.glGetUniformLocation(cutoutProgId, "far");
+            if (farLoc >= 0) {
+                prevFar = GL20C.glGetUniformf(cutoutProgId, farLoc);
+                savedFar = true;
+                GL20C.glUniform1f(farLoc, Math.max(4096.0f, vanFar * 4.0f));
+            }
+            if (cutoutShader.CHUNK_OFFSET != null) {
+                cutoutShader.CHUNK_OFFSET.set(0.0f, 0.0f, 0.0f);
+                cutoutShader.CHUNK_OFFSET.upload();
+            }
+
+            RenderSystem.disableScissor();
+            GL11C.glDisable(GL11C.GL_STENCIL_TEST);
+            RenderSystem.enableDepthTest();
+            RenderSystem.depthFunc(GL11C.GL_LEQUAL);
+            RenderSystem.depthMask(true);
+            RenderSystem.enableCull();
+            GL11C.glCullFace(GL11C.GL_BACK);
+
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+            prevSampler0 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+            savedSampler0 = true;
+            if (crossAtlasSampler != 0) {
+                GL33C.glBindSampler(0, crossAtlasSampler);
+            }
             GL30C.glBindVertexArray(crossVao);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, crossDrawSsbo);
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, DRAW_CMD_OFFSET);
+        } finally {
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             GL30C.glBindVertexArray(0);
-        } finally {
-            // Restore 'far' so Iris's cached FloatUniform does not leak the inflated value to later draws.
-            if (farLoc >= 0) {
-                GL20C.glUniform1f(farLoc, vanFar);
+            // Restore original 'far' uniform so Iris's cached FloatUniform does not leak the inflated value to later draws.
+            if (savedFar && farLoc >= 0) {
+                GL20C.glUniform1f(farLoc, prevFar);
             }
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-            GL33C.glBindSampler(0, prevSampler0);
+            if (savedSampler0) {
+                RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+                GL33C.glBindSampler(0, prevSampler0);
+            }
+            cutoutShader.clear();
+            RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
         }
-        cutoutShader.clear();
-        RenderSystem.setProjectionMatrix(vanillaProj, VertexSorting.DISTANCE_TO_ORIGIN);
 
         GL43C.glCopyImageSubData(
                 irisDepthTex, GL11C.GL_TEXTURE_2D, 0, 0, 0, 0,
@@ -412,6 +423,8 @@ final class DhCrossFoliagePass {
 
         int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
+        int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
+        int prevDrawIndirectBuf = GL11C.glGetInteger(GL40C.GL_DRAW_INDIRECT_BUFFER_BINDING);
         int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
         int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
@@ -425,6 +438,18 @@ final class DhCrossFoliagePass {
         boolean prevDepthMask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK);
         boolean prevDepthClamp = GL11C.glIsEnabled(GL32C.GL_DEPTH_CLAMP);
         boolean prevCull = GL11C.glIsEnabled(GL11C.GL_CULL_FACE);
+        boolean prevColorMaskR;
+        boolean prevColorMaskG;
+        boolean prevColorMaskB;
+        boolean prevColorMaskA;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            ByteBuffer colorMask = stack.malloc(4);
+            GL11C.glGetBooleanv(GL11C.GL_COLOR_WRITEMASK, colorMask);
+            prevColorMaskR = colorMask.get(0) != 0;
+            prevColorMaskG = colorMask.get(1) != 0;
+            prevColorMaskB = colorMask.get(2) != 0;
+            prevColorMaskA = colorMask.get(3) != 0;
+        }
 
         Minecraft mc = Minecraft.getInstance();
         int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
@@ -461,25 +486,27 @@ final class DhCrossFoliagePass {
             GL30C.glBindVertexArray(crossVao);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, crossDrawSsbo);
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, DRAW_CMD_OFFSET);
-            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
-            GL30C.glBindVertexArray(0);
             if (!loggedShadowOnce) {
                 loggedShadowOnce = true;
                 SeedgenLodMod.LOGGER.info("Iris DH LOD0 cross-foliage shadow pass active (maxShadowDist={})",
                         Math.round(maxShadowDist));
             }
         } finally {
+            GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, prevDrawIndirectBuf);
+            GL30C.glBindVertexArray(prevVao);
             RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
             GL33C.glBindSampler(0, prevSampler0);
             if (shaderApplied) {
                 shadowCutout.clear();
             }
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
             RenderSystem.setShaderTexture(0, prevShaderTex0);
             RenderSystem.bindTexture(prevTex0);
             RenderSystem.activeTexture(prevActiveTex);
             RenderSystem.setProjectionMatrix(prevProj, prevSorting);
             GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
             GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, prevReadFbo);
+            GL11C.glColorMask(prevColorMaskR, prevColorMaskG, prevColorMaskB, prevColorMaskA);
             if (prevScissor) GL11C.glEnable(GL11C.GL_SCISSOR_TEST); else GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             if (prevDepthTest) GL11C.glEnable(GL11C.GL_DEPTH_TEST); else GL11C.glDisable(GL11C.GL_DEPTH_TEST);
             GL11C.glDepthFunc(prevDepthFunc);

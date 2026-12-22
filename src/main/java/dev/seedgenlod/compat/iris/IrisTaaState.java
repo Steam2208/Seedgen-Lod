@@ -10,6 +10,7 @@ import java.util.Optional;
  * Queries and caches shaderpack TAA / TAAU render-scale options from the active Iris pipeline.
  */
 final class IrisTaaState {
+    private static final Object TAA_LOOKUP_LOCK = new Object();
     private static volatile boolean taaLookupAttempted = false;
     private static volatile MethodHandle getCurrentPackHandle = null;
     private static volatile MethodHandle getShaderPackOptionsHandle = null;
@@ -96,23 +97,31 @@ final class IrisTaaState {
         if (taaLookupAttempted) {
             return;
         }
-        taaLookupAttempted = true;
-        Class<?> irisClass = ReflectLookup.findClass("net.irisshaders.iris.Iris");
-        Class<?> spClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.ShaderPack");
-        Class<?> spoClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.option.ShaderPackOptions");
-        Class<?> osClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.option.OptionSet");
-        Class<?> ovClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.option.values.OptionValues");
-        if (irisClass == null || spClass == null || spoClass == null || osClass == null || ovClass == null) {
-            return;
+        synchronized (TAA_LOOKUP_LOCK) {
+            if (taaLookupAttempted) {
+                return;
+            }
+            try {
+                Class<?> irisClass = ReflectLookup.findClass("net.irisshaders.iris.Iris");
+                Class<?> spClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.ShaderPack");
+                Class<?> spoClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.option.ShaderPackOptions");
+                Class<?> osClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.option.OptionSet");
+                Class<?> ovClass = ReflectLookup.findClass("net.irisshaders.iris.shaderpack.option.values.OptionValues");
+                if (irisClass == null || spClass == null || spoClass == null || osClass == null || ovClass == null) {
+                    return;
+                }
+                getCurrentPackHandle = ReflectLookup.findStatic(irisClass, "getCurrentPack");
+                getShaderPackOptionsHandle = ReflectLookup.findVirtual(spClass, "getShaderPackOptions");
+                getOptionSetHandle = ReflectLookup.findVirtual(spoClass, "getOptionSet");
+                getOptionValuesHandle = ReflectLookup.findVirtual(spoClass, "getOptionValues");
+                getBooleanOptionsHandle = ReflectLookup.findVirtual(osClass, "getBooleanOptions");
+                getStringOptionsHandle = ReflectLookup.findVirtual(osClass, "getStringOptions");
+                getBooleanValueOrDefaultHandle = ReflectLookup.findVirtual(ovClass, "getBooleanValueOrDefault", String.class);
+                getStringValueOrDefaultHandle = ReflectLookup.findVirtual(ovClass, "getStringValueOrDefault", String.class);
+            } finally {
+                taaLookupAttempted = true;
+            }
         }
-        getCurrentPackHandle = ReflectLookup.findStatic(irisClass, "getCurrentPack");
-        getShaderPackOptionsHandle = ReflectLookup.findVirtual(spClass, "getShaderPackOptions");
-        getOptionSetHandle = ReflectLookup.findVirtual(spoClass, "getOptionSet");
-        getOptionValuesHandle = ReflectLookup.findVirtual(spoClass, "getOptionValues");
-        getBooleanOptionsHandle = ReflectLookup.findVirtual(osClass, "getBooleanOptions");
-        getStringOptionsHandle = ReflectLookup.findVirtual(osClass, "getStringOptions");
-        getBooleanValueOrDefaultHandle = ReflectLookup.findVirtual(ovClass, "getBooleanValueOrDefault", String.class);
-        getStringValueOrDefaultHandle = ReflectLookup.findVirtual(ovClass, "getStringValueOrDefault", String.class);
     }
 }
 
