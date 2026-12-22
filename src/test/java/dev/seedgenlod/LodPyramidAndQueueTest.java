@@ -1,57 +1,22 @@
 package dev.seedgenlod;
 
-import dev.seedgenlod.render.common.LodViewMath;
-
-import dev.seedgenlod.render.common.DepthRangeMath;
-
-import dev.seedgenlod.render.common.ProjectionMath;
-
-import dev.seedgenlod.bake.BakedCacheStorage;
-import dev.seedgenlod.bake.BakedFingerprint;
-import dev.seedgenlod.bake.BakedTemplate;
-import dev.seedgenlod.visual.BiomeColorMap;
-import dev.seedgenlod.visual.BlockPalette;
-import dev.seedgenlod.visual.BlockShapeKind;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.compat.common.CompatFlags;
-import dev.seedgenlod.compat.create.CreateTrackCompat;
-import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.iris.IrisCompat;
-import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
-import dev.seedgenlod.compat.railways.RailwayCompat;
-import dev.seedgenlod.visual.BakedQuadTemplate;
-import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.lod.SvdagBrickPool;
 import dev.seedgenlod.memory.OffHeapSlabArena;
 import dev.seedgenlod.memory.OffHeapTracker;
-import dev.seedgenlod.compat.iris.IrisLodRenderer;
 import dev.seedgenlod.render.common.LodGreedyMesher;
-import dev.seedgenlod.render.vanilla.LodRenderer;
-import dev.seedgenlod.structure.BoxOctree;
-import dev.seedgenlod.structure.TemplatePoolDeduplicator;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
-import dev.seedgenlod.worldgen.context.ZeroLockPrng;
-import net.minecraft.world.level.biome.Climate;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.levelgen.LegacyRandomSource;
-import net.minecraft.world.level.levelgen.WorldgenRandom;
-import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.shapes.BooleanOp;
-import net.minecraft.world.phys.shapes.Shapes;
-import net.minecraft.world.phys.shapes.VoxelShape;
-import org.joml.Matrix4f;
-import org.joml.Vector4f;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -59,16 +24,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.fail;
 
 
 final class LodPyramidAndQueueTest {
@@ -92,32 +53,33 @@ final class LodPyramidAndQueueTest {
 
     @Test
     void raycastTargetIdentifiesActiveLodRingAndSection() {
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        // Place a solid block inside LOD0 sector (2, 4, 0) -> world X=[32..47], Y=[64..79], Z=[0..15]
-        LodSection sec0 = pyramid.getOrCreateSection(0, 2, 4, 0);
-        sec0.set(8, 5, 8, 0xFF44AA44, 0L);
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // Place a solid block inside LOD0 sector (2, 4, 0) -> world X=[32..47], Y=[64..79], Z=[0..15]
+            LodSection sec0 = pyramid.getOrCreateSection(0, 2, 4, 0);
+            sec0.set(8, 5, 8, 0xFF44AA44, 0L);
 
-        // Camera at (0, 69, 8) looking +X should hit LOD0 (N=1) at X=40 -> distance 40m
-        LodWorldPyramid.RaycastTarget hit0 = pyramid.raycastTarget(0.0, 69.0, 8.0, 1.0, 0.0, 0.0, 0.0, 2000.0);
-        assertNotNull(hit0);
-        assertEquals(0, hit0.lodLevel());
-        assertEquals(1, hit0.stepN());
-        assertEquals(2, hit0.sx());
-        assertEquals(4, hit0.sy());
-        assertEquals(0, hit0.sz());
+            // Camera at (0, 69, 8) looking +X should hit LOD0 (N=1) at X=40 -> distance 40m
+            LodWorldPyramid.RaycastTarget hit0 = pyramid.raycastTarget(0.0, 69.0, 8.0, 1.0, 0.0, 0.0, 0.0, 2000.0);
+            assertNotNull(hit0);
+            assertEquals(0, hit0.lodLevel());
+            assertEquals(1, hit0.stepN());
+            assertEquals(2, hit0.sx());
+            assertEquals(4, hit0.sy());
+            assertEquals(0, hit0.sz());
 
-        // Far section in LOD2 (chebDist 896..2048, scaleXZ=4, scaleY=4 -> 64m/sec): sector (16, 1, 0) covers Y=[64..127]
-        LodSection sec2 = pyramid.getOrCreateSection(2, 16, 1, 0);
-        sec2.set(2, 1, 2, 0xFF338833, 0L);
-        LodWorldPyramid.RaycastTarget hit2 = pyramid.raycastTarget(0.0, 69.0, 8.0, 1.0, 0.0, 0.0, 900.0, 2000.0);
-        assertNotNull(hit2);
-        assertEquals(2, hit2.lodLevel());
-        assertEquals(4, hit2.stepN());
-        assertEquals(16, hit2.sx());
-        assertEquals(1, hit2.sy());
-        assertEquals(0, hit2.sz());
+            // Far section in LOD2 (chebDist 896..2048, scaleXZ=4, scaleY=4 -> 64m/sec): sector (16, 1, 0) covers Y=[64..127]
+            LodSection sec2 = pyramid.getOrCreateSection(2, 16, 1, 0);
+            sec2.set(2, 1, 2, 0xFF338833, 0L);
+            LodWorldPyramid.RaycastTarget hit2 = pyramid.raycastTarget(0.0, 69.0, 8.0, 1.0, 0.0, 0.0, 900.0, 2000.0);
+            assertNotNull(hit2);
+            assertEquals(2, hit2.lodLevel());
+            assertEquals(4, hit2.stepN());
+            assertEquals(16, hit2.sx());
+            assertEquals(1, hit2.sy());
+            assertEquals(0, hit2.sz());
 
-        assertNull(pyramid.raycastTarget(0.0, 69.0, 8.0, -1.0, 0.0, 0.0, 0.0, 2000.0));
+            assertNull(pyramid.raycastTarget(0.0, 69.0, 8.0, -1.0, 0.0, 0.0, 0.0, 2000.0));
+        }
     }
 
     @Test
@@ -131,59 +93,59 @@ final class LodPyramidAndQueueTest {
 
     @Test
     void partialPropagateUpwardDoesNotEraseOrBlockCoarseColumns() {
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-
-        // 1. Pre-populate coarse LOD2 (0, 4, 0) with grass ground at ly=0..3
-        int coarseGrass = 0xFF64B245;
-        int[] coarseColors = new int[LodSection.VOLUME];
-        long[] coarseUvs = new long[LodSection.VOLUME];
-        for (int z = 0; z < 16; z++) {
-            for (int x = 0; x < 16; x++) {
-                for (int y = 0; y < 4; y++) {
-                    int idx = LodSection.index(x, y, z);
-                    coarseColors[idx] = coarseGrass;
-                    coarseUvs[idx] = 42L;
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // 1. Pre-populate coarse LOD2 (0, 4, 0) with grass ground at ly=0..3
+            int coarseGrass = 0xFF64B245;
+            int[] coarseColors = new int[LodSection.VOLUME];
+            long[] coarseUvs = new long[LodSection.VOLUME];
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    for (int y = 0; y < 4; y++) {
+                        int idx = LodSection.index(x, y, z);
+                        coarseColors[idx] = coarseGrass;
+                        coarseUvs[idx] = 42L;
+                    }
                 }
             }
-        }
-        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
-                2, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(1, coarseColors, coarseUvs))
-        ));
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    2, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(1, coarseColors, coarseUvs))
+            ));
 
-        // 2. Single LOD0 chunk (0, 4, 0) arrives and propagates up (0 -> 1 -> 2), touching ONLY 1/16 of LOD2 (sy=1)
-        int detailGrass = 0xFF70C050;
-        int[] detailColors = new int[LodSection.VOLUME];
-        long[] detailUvs = new long[LodSection.VOLUME];
-        for (int z = 0; z < 16; z++) {
-            for (int x = 0; x < 16; x++) {
-                for (int y = 0; y < 4; y++) {
-                    int idx = LodSection.index(x, y, z);
-                    detailColors[idx] = detailGrass;
-                    detailUvs[idx] = 77L;
+            // 2. Single LOD0 chunk (0, 4, 0) arrives and propagates up (0 -> 1 -> 2), touching ONLY 1/16 of LOD2 (sy=1)
+            int detailGrass = 0xFF70C050;
+            int[] detailColors = new int[LodSection.VOLUME];
+            long[] detailUvs = new long[LodSection.VOLUME];
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    for (int y = 0; y < 4; y++) {
+                        int idx = LodSection.index(x, y, z);
+                        detailColors[idx] = detailGrass;
+                        detailUvs[idx] = 77L;
+                    }
                 }
             }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, detailColors, detailUvs))
+            ));
+
+            LodSection lod2 = pyramid.getSection(LodWorldPyramid.packKey(2, 0, 1, 0));
+            assertNotNull(lod2);
+            // Column (0,0) must have propagated LOD0 data, while sibling columns in that quadrant MUST keep coarse data!
+            assertEquals(detailGrass, lod2.get(0, 0, 0));
+            assertEquals(coarseGrass, lod2.get(4, 0, 0));
+            assertEquals(coarseGrass, lod2.get(0, 0, 4));
+            assertEquals(coarseGrass, lod2.get(15, 0, 15));
+
+            // 3. Partial LOD1 (sy=2, octant y=0..7) must ALSO accept coarse LOD1 fill for remaining 3/4 columns
+            LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
+            assertNotNull(lod1);
+            assertEquals(0, lod1.get(8, 0, 8));
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    1, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(2, coarseColors, coarseUvs))
+            ));
+            assertEquals(detailGrass, lod1.get(0, 0, 0)); // refined LOD0 column preserved
+            assertEquals(coarseGrass, lod1.get(8, 0, 8)); // previously empty quadrant filled!
         }
-        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
-                0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, detailColors, detailUvs))
-        ));
-
-        LodSection lod2 = pyramid.getSection(LodWorldPyramid.packKey(2, 0, 1, 0));
-        assertNotNull(lod2);
-        // Column (0,0) must have propagated LOD0 data, while sibling columns in that quadrant MUST keep coarse data!
-        assertEquals(detailGrass, lod2.get(0, 0, 0));
-        assertEquals(coarseGrass, lod2.get(4, 0, 0));
-        assertEquals(coarseGrass, lod2.get(0, 0, 4));
-        assertEquals(coarseGrass, lod2.get(15, 0, 15));
-
-        // 3. Partial LOD1 (sy=2, octant y=0..7) must ALSO accept coarse LOD1 fill for remaining 3/4 columns
-        LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
-        assertNotNull(lod1);
-        assertEquals(0, lod1.get(8, 0, 8));
-        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
-                1, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(2, coarseColors, coarseUvs))
-        ));
-        assertEquals(detailGrass, lod1.get(0, 0, 0)); // refined LOD0 column preserved
-        assertEquals(coarseGrass, lod1.get(8, 0, 8)); // previously empty quadrant filled!
     }
 
     @Test
@@ -215,47 +177,49 @@ final class LodPyramidAndQueueTest {
 
     @Test
     void downsamplePreservesSingleColumnTreeTrunksAtLod1() {
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        int[] colors = new int[LodSection.VOLUME];
-        long[] uvs = new long[LodSection.VOLUME];
-        int logColor = (LodSection.TAG_OPAQUE << 24) | 0x006B4F2B;
-        for (int y = 1; y <= 4; y++) {
-            colors[LodSection.index(4, y, 4)] = logColor;
-            uvs[LodSection.index(4, y, 4)] = 42L;
-        }
-        AutonomousWorldGenEngine.GeneratedSectionData secData =
-                new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null);
-        AutonomousWorldGenEngine.GeneratedLodColumn col =
-                new AutonomousWorldGenEngine.GeneratedLodColumn(0, 0, 0, List.of(secData));
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            int logColor = (LodSection.TAG_OPAQUE << 24) | 0x006B4F2B;
+            for (int y = 1; y <= 4; y++) {
+                colors[LodSection.index(4, y, 4)] = logColor;
+                uvs[LodSection.index(4, y, 4)] = 42L;
+            }
+            AutonomousWorldGenEngine.GeneratedSectionData secData =
+                    new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null);
+            AutonomousWorldGenEngine.GeneratedLodColumn col =
+                    new AutonomousWorldGenEngine.GeneratedLodColumn(0, 0, 0, List.of(secData));
 
-        pyramid.ingestAutonomousColumn(col);
-        LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
-        assertFalse(lod1 == null, "LOD1 section should be propagated from LOD0");
-        assertEquals(logColor, lod1.get(2, 1, 2));
+            pyramid.ingestAutonomousColumn(col);
+            LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
+            assertFalse(lod1 == null, "LOD1 section should be propagated from LOD0");
+            assertEquals(logColor, lod1.get(2, 1, 2));
+        }
     }
 
     @Test
     void downsampleNeverTurnsInteriorCliffUnderSnowIntoSkyHole() {
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        int[] colors = new int[LodSection.VOLUME];
-        long[] uvs = new long[LodSection.VOLUME];
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
 
-        // Simulate sloped snowy cliff in LOD0: (0, y=5, 0) has snow plate, while (1, y=5, 0) is buried interior rock
-        int snowThin = (LodSection.TAG_THIN << 24) | 0x00FFFFFF;
-        colors[LodSection.index(0, 4, 0)] = (LodSection.TAG_OPAQUE << 24) | 0x00707070;
-        colors[LodSection.index(0, 5, 0)] = snowThin;
-        colors[LodSection.index(1, 5, 0)] = LodSection.SOLID_INTERIOR_SENTINEL;
-        colors[LodSection.index(0, 5, 1)] = LodSection.SOLID_INTERIOR_SENTINEL;
-        colors[LodSection.index(1, 5, 1)] = LodSection.SOLID_INTERIOR_SENTINEL;
+            // Simulate sloped snowy cliff in LOD0: (0, y=5, 0) has snow plate, while (1, y=5, 0) is buried interior rock
+            int snowThin = (LodSection.TAG_THIN << 24) | 0x00FFFFFF;
+            colors[LodSection.index(0, 4, 0)] = (LodSection.TAG_OPAQUE << 24) | 0x00707070;
+            colors[LodSection.index(0, 5, 0)] = snowThin;
+            colors[LodSection.index(1, 5, 0)] = LodSection.SOLID_INTERIOR_SENTINEL;
+            colors[LodSection.index(0, 5, 1)] = LodSection.SOLID_INTERIOR_SENTINEL;
+            colors[LodSection.index(1, 5, 1)] = LodSection.SOLID_INTERIOR_SENTINEL;
 
-        AutonomousWorldGenEngine.GeneratedSectionData secData =
-                new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null);
-        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(0, 0, 0, List.of(secData)));
+            AutonomousWorldGenEngine.GeneratedSectionData secData =
+                    new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null);
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(0, 0, 0, List.of(secData)));
 
-        LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
-        int cell = lod1.get(0, 2, 0);
-        assertEquals(LodSection.TAG_OPAQUE, (cell >>> 24) & 0xFF,
-                "Partially interior cliff box next to snow must materialize as solid opaque stone, not thin snow or sentinel");
+            LodSection lod1 = pyramid.getSection(LodWorldPyramid.packKey(1, 0, 2, 0));
+            int cell = lod1.get(0, 2, 0);
+            assertEquals(LodSection.TAG_OPAQUE, (cell >>> 24) & 0xFF,
+                    "Partially interior cliff box next to snow must materialize as solid opaque stone, not thin snow or sentinel");
+        }
     }
 
     @Test
@@ -303,20 +267,21 @@ final class LodPyramidAndQueueTest {
         assertNotNull(sec.getCurveModelQuads());
         assertEquals(2 * BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD, sec.getCurveModelQuads().length);
 
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        int[] colors = new int[LodSection.VOLUME];
-        long[] uvs = new long[LodSection.VOLUME];
-        int[] blockIds = new int[LodSection.VOLUME];
-        int idx = LodSection.index(2, 3, 4);
-        colors[idx] = (LodSection.TAG_PARTIAL << 24) | 0x00FFFFFF;
-        blockIds[idx] = 999;
-        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
-                0, 3, 3,
-                List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null, blockIds))
-        ));
-        LodSection autoSec = pyramid.getSection(0, 3, 4, 3);
-        assertNotNull(autoSec);
-        assertEquals(999, autoSec.getBlockId(2, 3, 4));
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            int[] blockIds = new int[LodSection.VOLUME];
+            int idx = LodSection.index(2, 3, 4);
+            colors[idx] = (LodSection.TAG_PARTIAL << 24) | 0x00FFFFFF;
+            blockIds[idx] = 999;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 3, 3,
+                    List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs, null, blockIds))
+            ));
+            LodSection autoSec = pyramid.getSection(0, 3, 4, 3);
+            assertNotNull(autoSec);
+            assertEquals(999, autoSec.getBlockId(2, 3, 4));
+        }
     }
 
     @Test
@@ -337,34 +302,35 @@ final class LodPyramidAndQueueTest {
 
     @Test
     void evictDistantFineLodsQueuesGpuReclamationAndKeepsCoarseRings() {
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        int[] colors = new int[LodSection.VOLUME];
-        long[] uvs = new long[LodSection.VOLUME];
-        colors[LodSection.index(2, 4, 2)] = 0xFF55AA44;
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            colors[LodSection.index(2, 4, 2)] = 0xFF55AA44;
 
-        // Ingest distant LOD0 chunk at (40, 0), clean up dirty flags so eviction can run
-        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
-                0, 40, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
-        ));
-        LodSection farLod0 = pyramid.getSection(0, 40, 4, 0);
-        assertNotNull(farLod0);
-        farLod0.clearDirtyDisk();
-        farLod0.clearDirtyMesh();
+            // Ingest distant LOD0 chunk at (40, 0), clean up dirty flags so eviction can run
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 40, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+            ));
+            LodSection farLod0 = pyramid.getSection(0, 40, 4, 0);
+            assertNotNull(farLod0);
+            farLod0.clearDirtyDisk();
+            farLod0.clearDirtyMesh();
 
-        // LOD7 section at the far horizon must remain loaded
-        LodSection horizonLod7 = pyramid.getOrCreateSection(7, 5, 0, 0);
-        horizonLod7.set(1, 1, 1, 0xFF337744, 0L);
-        horizonLod7.clearDirtyDisk();
-        horizonLod7.clearDirtyMesh();
+            // LOD7 section at the far horizon must remain loaded
+            LodSection horizonLod7 = pyramid.getOrCreateSection(7, 5, 0, 0);
+            horizonLod7.set(1, 1, 1, 0xFF337744, 0L);
+            horizonLod7.clearDirtyDisk();
+            horizonLod7.clearDirtyMesh();
 
-        var evicted = pyramid.evictDistantFineLods(0, 0, 20);
-        assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, 40, 0, 0)));
-        assertNull(pyramid.getSection(0, 40, 4, 0));
-        assertNotNull(pyramid.getSection(7, 5, 0, 0), "Coarse LOD7 must stay resident");
+            var evicted = pyramid.evictDistantFineLods(0, 0, 20);
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(0, 40, 0, 0)));
+            assertNull(pyramid.getSection(0, 40, 4, 0));
+            assertNotNull(pyramid.getSection(7, 5, 0, 0), "Coarse LOD7 must stay resident");
 
-        List<Long> gpuEvicted = new java.util.ArrayList<>();
-        pyramid.drainGpuEvictions(16, gpuEvicted::add);
-        assertEquals(true, gpuEvicted.contains(LodWorldPyramid.packKey(0, 40, 4, 0)));
+            List<Long> gpuEvicted = new java.util.ArrayList<>();
+            pyramid.drainGpuEvictions(16, gpuEvicted::add);
+            assertEquals(true, gpuEvicted.contains(LodWorldPyramid.packKey(0, 40, 4, 0)));
+        }
     }
 
     @Test
@@ -373,21 +339,22 @@ final class LodPyramidAndQueueTest {
         assertEquals(128, LodWorldPyramid.scaleXZ(7));
         assertEquals(128, LodWorldPyramid.scaleY(7));
 
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        int[] colors = new int[LodSection.VOLUME];
-        long[] uvs = new long[LodSection.VOLUME];
-        colors[LodSection.index(4, 4, 4)] = 0xFF44AA44;
-        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
-                0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
-        ));
-        // Cubic sy=4 at LOD0 -> sy=2 (LOD1) -> sy=1 (LOD2) -> sy=0 (LOD3..LOD7)
-        assertNotNull(pyramid.getSection(1, 0, 2, 0));
-        assertNotNull(pyramid.getSection(2, 0, 1, 0));
-        assertNotNull(pyramid.getSection(3, 0, 0, 0));
-        assertNotNull(pyramid.getSection(5, 0, 0, 0));
-        LodSection sec7 = pyramid.getSection(7, 0, 0, 0);
-        assertNotNull(sec7);
-        assertEquals(false, sec7.isEmpty(), "LOD7 section should receive propagated surface voxel");
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            colors[LodSection.index(4, 4, 4)] = 0xFF44AA44;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, colors, uvs))
+            ));
+            // Cubic sy=4 at LOD0 -> sy=2 (LOD1) -> sy=1 (LOD2) -> sy=0 (LOD3..LOD7)
+            assertNotNull(pyramid.getSection(1, 0, 2, 0));
+            assertNotNull(pyramid.getSection(2, 0, 1, 0));
+            assertNotNull(pyramid.getSection(3, 0, 0, 0));
+            assertNotNull(pyramid.getSection(5, 0, 0, 0));
+            LodSection sec7 = pyramid.getSection(7, 0, 0, 0);
+            assertNotNull(sec7);
+            assertEquals(false, sec7.isEmpty(), "LOD7 section should receive propagated surface voxel");
+        }
     }
 
     @Test
@@ -574,65 +541,66 @@ final class LodPyramidAndQueueTest {
 
     @Test
     void evictDistantFineLodsIsAtomicPerColumn() {
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        LodSection cleanBottom = pyramid.getOrCreateSection(0, 50, -2, 0);
-        cleanBottom.set(0, 0, 0, (LodSection.TAG_OPAQUE << 24) | 0x00888888, 1L);
-        cleanBottom.clearDirtyMesh();
-        cleanBottom.clearDirtyDisk();
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            LodSection cleanBottom = pyramid.getOrCreateSection(0, 50, -2, 0);
+            cleanBottom.set(0, 0, 0, (LodSection.TAG_OPAQUE << 24) | 0x00888888, 1L);
+            cleanBottom.clearDirtyMesh();
+            cleanBottom.clearDirtyDisk();
 
-        LodSection dirtyTop = pyramid.getOrCreateSection(0, 50, 4, 0);
-        dirtyTop.set(0, 0, 0, (LodSection.TAG_OPAQUE << 24) | 0x0044AA44, 1L);
-        // dirtyTop still has dirtyMesh = true and dirtyDisk = true
+            LodSection dirtyTop = pyramid.getOrCreateSection(0, 50, 4, 0);
+            dirtyTop.set(0, 0, 0, (LodSection.TAG_OPAQUE << 24) | 0x0044AA44, 1L);
+            // dirtyTop still has dirtyMesh = true and dirtyDisk = true
 
-        var evictedWhileDirty = pyramid.evictDistantFineLods(0, 0, 30);
-        assertEquals(0, evictedWhileDirty.size(), "Must never evict bottom section while top section of same column is dirty");
-        assertNotNull(pyramid.getSection(0, 50, -2, 0));
+            var evictedWhileDirty = pyramid.evictDistantFineLods(0, 0, 30);
+            assertEquals(0, evictedWhileDirty.size(), "Must never evict bottom section while top section of same column is dirty");
+            assertNotNull(pyramid.getSection(0, 50, -2, 0));
 
-        dirtyTop.clearDirtyMesh();
-        dirtyTop.clearDirtyDisk();
-        var evictedAfterClean = pyramid.evictDistantFineLods(0, 0, 30);
-        assertEquals(true, evictedAfterClean.contains(LodWorldPyramid.packKey(0, 50, 0, 0)));
-        assertEquals(false, pyramid.hasAnyNonEmptySection(0, 50, 0));
+            dirtyTop.clearDirtyMesh();
+            dirtyTop.clearDirtyDisk();
+            var evictedAfterClean = pyramid.evictDistantFineLods(0, 0, 30);
+            assertEquals(true, evictedAfterClean.contains(LodWorldPyramid.packKey(0, 50, 0, 0)));
+            assertEquals(false, pyramid.hasAnyNonEmptySection(0, 50, 0));
+        }
     }
 
     @Test
     void flyingAwayRetainsAndPropagatesCoarseLayersBehindPlayerWithoutDonutHoles() {
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        int[] colors = new int[LodSection.VOLUME];
-        long[] uvs = new long[LodSection.VOLUME];
-        colors[LodSection.index(2, 4, 2)] = (LodSection.TAG_OPAQUE << 24) | 0x00448833;
-        uvs[LodSection.index(2, 4, 2)] = 1L;
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            colors[LodSection.index(2, 4, 2)] = (LodSection.TAG_OPAQUE << 24) | 0x00448833;
+            uvs[LodSection.index(2, 4, 2)] = 1L;
 
-        // Coarse LOD2 (scaleY=4) column at sy=1 (world y=64..127) generated at (sx=10, sz=10)
-        pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
-                2, 10, 10, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(1, colors, uvs))
-        ));
-        // Coarse propagation must immediately populate LOD3..LOD7 above (10,10) without marking LOD0-refined
-        LodSection lod3 = pyramid.getSection(3, 5, 0, 5);
-        assertNotNull(lod3, "Coarse LOD2 must propagate upward to LOD3");
-        assertEquals(false, lod3.isColumnRefined(2, 2), "Coarse propagation must not block later LOD0 refinement");
-        assertNotNull(pyramid.getSection(4, 2, 0, 2), "Coarse LOD2 must populate LOD4 behind player");
+            // Coarse LOD2 (scaleY=4) column at sy=1 (world y=64..127) generated at (sx=10, sz=10)
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    2, 10, 10, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(1, colors, uvs))
+            ));
+            // Coarse propagation must immediately populate LOD3..LOD7 above (10,10) without marking LOD0-refined
+            LodSection lod3 = pyramid.getSection(3, 5, 0, 5);
+            assertNotNull(lod3, "Coarse LOD2 must propagate upward to LOD3");
+            assertEquals(false, lod3.isColumnRefined(2, 2), "Coarse propagation must not block later LOD0 refinement");
+            assertNotNull(pyramid.getSection(4, 2, 0, 2), "Coarse LOD2 must populate LOD4 behind player");
 
-        // Clean flags and simulate player flying 200 chunks away -> LOD2 (dist > 80) evicts safely while LOD4 stays!
-        for (int lvl = 2; lvl <= 3; lvl++) {
-            int s = 1 << (lvl - 2);
-            LodSection sec = pyramid.getSection(lvl, 10 / s, lvl == 2 ? 1 : 0, 10 / s);
-            if (sec != null) {
-                sec.clearDirtyDisk();
-                sec.clearDirtyMesh();
+            // Clean flags and simulate player flying 200 chunks away -> LOD2 (dist > 80) evicts safely while LOD4 stays!
+            for (int lvl = 2; lvl <= 3; lvl++) {
+                int s = 1 << (lvl - 2);
+                LodSection sec = pyramid.getSection(lvl, 10 / s, lvl == 2 ? 1 : 0, 10 / s);
+                if (sec != null) {
+                    sec.clearDirtyDisk();
+                    sec.clearDirtyMesh();
+                }
+            }
+            var evicted = pyramid.evictDistantFineLods(0, -200, 30);
+            assertEquals(true, evicted.contains(LodWorldPyramid.packKey(2, 10, 0, 10)));
+            assertNull(pyramid.getSection(2, 10, 1, 10), "Fine LOD2 far behind player should reclaim RAM");
+            assertNotNull(pyramid.getSection(4, 2, 0, 2), "Coarse LOD4 must stay resident to render terrain behind player");
+
+            // All spiral rings must cover down to distance 0 so flying away leaves zero inner donut holes
+            for (int k = 0; k <= LodWorldPyramid.MAX_LOD_LEVEL; k++) {
+                assertEquals(0, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMinChunks(k),
+                        "Ring " + k + " must have minChunks=0 to prevent behind-player donut gaps");
             }
         }
-        var evicted = pyramid.evictDistantFineLods(0, -200, 30);
-        assertEquals(true, evicted.contains(LodWorldPyramid.packKey(2, 10, 0, 10)));
-        assertNull(pyramid.getSection(2, 10, 1, 10), "Fine LOD2 far behind player should reclaim RAM");
-        assertNotNull(pyramid.getSection(4, 2, 0, 2), "Coarse LOD4 must stay resident to render terrain behind player");
-
-        // All spiral rings must cover down to distance 0 so flying away leaves zero inner donut holes
-        for (int k = 0; k <= LodWorldPyramid.MAX_LOD_LEVEL; k++) {
-            assertEquals(0, dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.getRingMinChunks(k),
-                    "Ring " + k + " must have minChunks=0 to prevent behind-player donut gaps");
-        }
-        pyramid.close();
     }
 
     @Test

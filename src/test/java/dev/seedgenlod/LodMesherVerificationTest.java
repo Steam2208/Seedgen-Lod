@@ -1,73 +1,20 @@
 package dev.seedgenlod;
 
-import dev.seedgenlod.render.common.LodViewMath;
-
-import dev.seedgenlod.render.common.DepthRangeMath;
-
-import dev.seedgenlod.render.common.ProjectionMath;
-
-import dev.seedgenlod.bake.BakedCacheStorage;
-import dev.seedgenlod.bake.BakedFingerprint;
-import dev.seedgenlod.bake.BakedTemplate;
-import dev.seedgenlod.visual.BiomeColorMap;
-import dev.seedgenlod.visual.BlockPalette;
-import dev.seedgenlod.visual.BlockShapeKind;
-import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.compat.common.CompatFlags;
-import dev.seedgenlod.compat.create.CreateTrackCompat;
-import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
-import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
-import dev.seedgenlod.compat.railways.RailwayCompat;
-import dev.seedgenlod.visual.BakedQuadTemplate;
-import dev.seedgenlod.visual.BlockVisualResolver;
-import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
-import dev.seedgenlod.lod.SvdagBrickPool;
-import dev.seedgenlod.memory.OffHeapSlabArena;
-import dev.seedgenlod.memory.OffHeapTracker;
-import dev.seedgenlod.compat.iris.IrisLodRenderer;
 import dev.seedgenlod.render.common.LodGreedyMesher;
-import dev.seedgenlod.render.vanilla.LodRenderer;
-import dev.seedgenlod.structure.BoxOctree;
-import dev.seedgenlod.structure.TemplatePoolDeduplicator;
-import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
-import dev.seedgenlod.worldgen.context.ZeroLockPrng;
-import net.minecraft.world.level.biome.Climate;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.levelgen.LegacyRandomSource;
-import net.minecraft.world.level.levelgen.WorldgenRandom;
-import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.shapes.BooleanOp;
-import net.minecraft.world.phys.shapes.Shapes;
-import net.minecraft.world.phys.shapes.VoxelShape;
-import org.joml.Matrix4f;
-import org.joml.Vector4f;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BlockVisualResolver;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.fail;
 
 
@@ -315,51 +262,52 @@ final class LodMesherVerificationTest {
 
     @Test
     void doubleTallCrossPlantsEmitCrossQuadsWithoutCullingGroundOrPromotingToCoarseCubes() {
-        LodWorldPyramid pyramid = new LodWorldPyramid();
-        LodSection sec0 = pyramid.getOrCreateSection(0, 0, 4, 0);
-        int grassBlock = (LodSection.TAG_OPAQUE << 24) | 0x00589C3C;
-        int tallGrass = (LodSection.TAG_CROSS << 24) | 0x00589C3C;
-        sec0.set(4, 2, 4, grassBlock, 0x0001000100010001L);
-        sec0.set(4, 3, 4, tallGrass, 0x0002000200020002L); // lower half
-        sec0.set(4, 4, 4, tallGrass, 0x0003000300030003L); // upper half
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            LodSection sec0 = pyramid.getOrCreateSection(0, 0, 4, 0);
+            int grassBlock = (LodSection.TAG_OPAQUE << 24) | 0x00589C3C;
+            int tallGrass = (LodSection.TAG_CROSS << 24) | 0x00589C3C;
+            sec0.set(4, 2, 4, grassBlock, 0x0001000100010001L);
+            sec0.set(4, 3, 4, tallGrass, 0x0002000200020002L); // lower half
+            sec0.set(4, 4, 4, tallGrass, 0x0003000300030003L); // upper half
 
-        LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec0, null);
-        int crossQuads = 0;
-        boolean groundTopEmitted = false;
-        int[] q = mesh.packedQuads();
-        for (int i = 0; i < mesh.quadCount(); i++) {
-            int w0 = q[i * 4];
-            int qx = w0 & 0xF;
-            int qy = (w0 >>> 4) & 0xF;
-            int qz = (w0 >>> 8) & 0xF;
-            int face = (w0 >>> 20) & 0x7;
-            if (face >= 6) {
-                crossQuads++;
-            } else if (qx == 4 && qy == 2 && qz == 4 && face == LodGreedyMesher.FACE_POS_Y) {
-                groundTopEmitted = true;
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec0, null);
+            int crossQuads = 0;
+            boolean groundTopEmitted = false;
+            int[] q = mesh.packedQuads();
+            for (int i = 0; i < mesh.quadCount(); i++) {
+                int w0 = q[i * 4];
+                int qx = w0 & 0xF;
+                int qy = (w0 >>> 4) & 0xF;
+                int qz = (w0 >>> 8) & 0xF;
+                int face = (w0 >>> 20) & 0x7;
+                if (face >= 6) {
+                    crossQuads++;
+                } else if (qx == 4 && qy == 2 && qz == 4 && face == LodGreedyMesher.FACE_POS_Y) {
+                    groundTopEmitted = true;
+                }
             }
-        }
-        assertEquals(8, crossQuads, "2 stacked cross-plant halves must emit 8 diagonal cross quads (4 per voxel)");
-        assertEquals(true, groundTopEmitted, "Cross plants must not cull the grass_block top face below them");
+            assertEquals(8, crossQuads, "2 stacked cross-plant halves must emit 8 diagonal cross quads (4 per voxel)");
+            assertEquals(true, groundTopEmitted, "Cross plants must not cull the grass_block top face below them");
 
-        // Verify upward downsampling does not turn double-tall cross plants into coarse opaque cubes
-        LodSection col = pyramid.getOrCreateSection(0, 0, 4, 0);
-        int upperColor = LodSection.TAG_CROSS << 24 | 0x00589C3C;
-        col.set(0, 1, 0, upperColor, 1L);
-        col.set(0, 2, 0, upperColor, 1L);
-        // Directly invoke ingest chunk path equivalent via downsample check through pyramid propagateUpward
-        var propMethod = java.util.Arrays.stream(LodWorldPyramid.class.getDeclaredMethods())
-                .filter(m -> m.getName().equals("propagateUpward"))
-                .findFirst().orElseThrow();
-        propMethod.setAccessible(true);
-        try {
-            propMethod.invoke(pyramid, 0, 0, 4, 0, sec0);
-        } catch (Exception e) {
-            fail(e);
+            // Verify upward downsampling does not turn double-tall cross plants into coarse opaque cubes
+            LodSection col = pyramid.getOrCreateSection(0, 0, 4, 0);
+            int upperColor = LodSection.TAG_CROSS << 24 | 0x00589C3C;
+            col.set(0, 1, 0, upperColor, 1L);
+            col.set(0, 2, 0, upperColor, 1L);
+            // Directly invoke ingest chunk path equivalent via downsample check through pyramid propagateUpward
+            var propMethod = java.util.Arrays.stream(LodWorldPyramid.class.getDeclaredMethods())
+                    .filter(m -> m.getName().equals("propagateUpward"))
+                    .findFirst().orElseThrow();
+            propMethod.setAccessible(true);
+            try {
+                propMethod.invoke(pyramid, 0, 0, 4, 0, sec0);
+            } catch (Exception e) {
+                fail(e);
+            }
+            LodSection lod1 = pyramid.getSection(1, 0, 2, 0);
+            assertNotNull(lod1);
+            assertEquals(0, lod1.get(2, 3, 2), "Cross plant in LOD1 sy=2 must not become a coarse opaque block");
         }
-        LodSection lod1 = pyramid.getSection(1, 0, 2, 0);
-        assertNotNull(lod1);
-        assertEquals(0, lod1.get(2, 3, 2), "Cross plant in LOD1 sy=2 must not become a coarse opaque block");
     }
 
     @Test

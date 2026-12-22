@@ -1,8 +1,6 @@
 package dev.seedgenlod.render.mixin;
 
 import dev.seedgenlod.compat.iris.IrisLodRenderer;
-
-import dev.seedgenlod.compat.iris.IrisLodRenderer;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;

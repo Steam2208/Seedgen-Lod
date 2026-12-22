@@ -118,12 +118,6 @@ configurations {
 }
 
 dependencies {
-    // Sodium (NeoForge 1.21.1) from the local instance mods folder for compile-time integration
-    def sodiumJar = file('../mods/sodium-neoforge-0.8.13+mc1.21.1.jar')
-    if (sodiumJar.exists()) {
-        compileOnly files(sodiumJar)
-    }
-
     // Fast Zstd compression for LOD region storage (.sreg)
     implementation 'com.github.luben:zstd-jni:1.5.7-6'
     jarJar(group: 'com.github.luben', name: 'zstd-jni', version: '[1.5.6,2.0)')

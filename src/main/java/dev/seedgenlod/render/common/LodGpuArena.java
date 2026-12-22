@@ -795,15 +795,5 @@ public final class LodGpuArena {
             active = false;
         }
     }
-
-    private static final class FreeQuadBlock {
-        int offset;
-        int capacity;
-
-        FreeQuadBlock(int offset, int capacity) {
-            this.offset = offset;
-            this.capacity = capacity;
-        }
-    }
 }
 
