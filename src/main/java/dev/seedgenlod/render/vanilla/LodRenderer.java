@@ -440,10 +440,12 @@ public final class LodRenderer {
                 arena, gpuProfiler, camPos, vanillaCutoffBlocks, vanillaVertCutoff, maxLodDistBlocks, modelMaxDist,
                 sectionCount, frustumPlanes, allowHiZ, hiZRenderScale, vanillaCoverage);
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CULL, System.nanoTime() - cpuCullStartNs);
+        long nestedShadowNs = 0L;
         if (!sunShadowsUpdatedThisFrame) {
             long shStart = System.nanoTime();
             updateSunShadowsForFrame(mc.level, camPos, shaderActive);
-            gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.SHADOW, System.nanoTime() - shStart);
+            nestedShadowNs = System.nanoTime() - shStart;
+            gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.SHADOW, nestedShadowNs);
         }
 
         boolean hasSunShadows = shaderActive
@@ -490,7 +492,9 @@ public final class LodRenderer {
         }
         long nowEndNs = System.nanoTime();
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.DRAW, nowEndNs - cpuDrawStartNs);
-        gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.TOTAL, nowEndNs - cpuTotalStartNs);
+        gpuProfiler.recordCpuPhaseNs(
+                LodGpuProfiler.CpuPhase.TOTAL,
+                Math.max(0L, (nowEndNs - cpuTotalStartNs) - nestedShadowNs));
     }
 
     public static float computeModelMaxDist(
