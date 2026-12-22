@@ -105,7 +105,8 @@ final class CoarseLodColumnGenerator {
         int scaleXZ = LodWorldPyramid.scaleXZ(lodLevel);
         int scaleY = LodWorldPyramid.scaleY(lodLevel);
         int seaLevel = terrain.getSeaLevel();
-        int minFloorVY = Math.floorDiv(-48, scaleY);
+        int minBuildY = terrain.getMinY();
+        int minFloorVY = Math.floorDiv(minBuildY, scaleY);
 
         CoarseGridScratch gs = GRID_SCRATCH.get();
         int[] surfaceYs = gs.colSurfaceYs;
@@ -467,7 +468,7 @@ final class CoarseLodColumnGenerator {
                                 : (h < seaLevel ? seaLevel : Integer.MIN_VALUE);
                         int ruleTop = session.sampleBlockId(wx, h, wz, 1, 64, waterH);
                         int ruleSub = session.sampleBlockId(wx, h - 1, wz, 2, 64, waterH);
-                        int cliffY = Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, Math.min(h - 4, (h + minNeighborH) >> 1));
+                        int cliffY = Math.max(minBuildY, Math.min(h - 4, (h + minNeighborH) >> 1));
                         int cliffDepthAbove = Math.max(5, h - cliffY + 1);
                         int ruleCliff = session.sampleBlockId(wx, cliffY, wz, cliffDepthAbove, 64, waterH);
                         int chosenCliff = ruleCliff >= 0 ? ruleCliff : (cliffY < 0 ? engine.deepslateId : coarseCliff);
@@ -661,8 +662,7 @@ final class CoarseLodColumnGenerator {
         int topReachY = Math.max(maxVoxelY + maxCanopyReach, Math.max(maxWaterVY, Math.max(maxStructureVY, maxOrigeonSpanVY)));
         int bottomReachY = Math.max(minFloorVY, Math.min(minVoxelY - 3, minColBottomVY));
         if (minOrigeonSpanVY != Integer.MAX_VALUE) {
-            int minWorldVY = Math.floorDiv(terrain.getMinY(), scaleY);
-            bottomReachY = Math.min(bottomReachY, Math.max(minWorldVY, minOrigeonSpanVY));
+            bottomReachY = Math.min(bottomReachY, Math.max(minFloorVY, minOrigeonSpanVY));
         }
         if (lod1Overlay != null && lod1Overlay.minReachVY != Integer.MAX_VALUE) {
             bottomReachY = Math.min(bottomReachY, lod1Overlay.minReachVY);

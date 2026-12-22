@@ -131,7 +131,7 @@ final class CoarseCaveCarver {
             return null;
         }
 
-        int floorVY = Math.floorDiv(-60, scaleY);
+        int floorVY = Math.floorDiv(engine.getMinBuildY() + 4, scaleY);
         int minFloorBlockY = floorVY * scaleY;
         int ceilProtectVoxels = Math.max(1, 2 / scaleY);
         int[] colSealVY = new int[18 * 18];
@@ -374,12 +374,16 @@ final class CoarseCaveCarver {
     }
 
     static int computeDetailShellMinY(int sy, int minNeighbor8, boolean fastSurfaceOnly) {
+        return computeDetailShellMinY(sy, minNeighbor8, fastSurfaceOnly, AutonomousWorldGenEngine.DEFAULT_SECTION_SY_MIN * 16);
+    }
+
+    static int computeDetailShellMinY(int sy, int minNeighbor8, boolean fastSurfaceOnly, int minBuildY) {
         // Neighbors running full 3D shell evaluation may carve overhang alcoves down to (neighborSy - 16);
         // back the adjacent wall down past (minNeighbor8 - SURFACE_SHELL_DEPTH - 2) so no sky windows open.
         int neighborDepth = fastSurfaceOnly ? 2 : (NoiseGraphCompiler.SURFACE_SHELL_DEPTH + 2);
-        int minNeighborFloor = Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, minNeighbor8 - neighborDepth);
+        int minNeighborFloor = Math.max(minBuildY, minNeighbor8 - neighborDepth);
         int baseDepth = fastSurfaceOnly ? (sy - 3) : (sy - NoiseGraphCompiler.SURFACE_SHELL_DEPTH);
-        return Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, Math.min(baseDepth, minNeighborFloor));
+        return Math.max(minBuildY, Math.min(baseDepth, minNeighborFloor));
     }
 
     void extractChunkSparseCavityShell(
@@ -391,7 +395,8 @@ final class CoarseCaveCarver {
             Int2ObjectOpenHashMap<int[]> biomeSections,
             Int2ObjectOpenHashMap<long[]> caveShellMask
     ) {
-        int baseY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16; // -64
+        int baseY = Math.floorDiv(engine.getMinBuildY(), 8) * 8;
+        int minSy = Math.floorDiv(baseY, 16);
         int topY = Math.min(engine.terrain.getMaxY(), ((maxFillFloorY + 8) & ~7));
         if (topY <= baseY + 8) {
             return;
@@ -430,7 +435,7 @@ final class CoarseCaveCarver {
                 cellBiomeIds[cellIdx] = bId;
             }
             int blockId = isFloorCap ? engine.deepslateId : pickCaveWallBlockId(bId, lx, wy, lz);
-            setVoxel(blockSections, biomeSections, lx, wy, lz, blockId, bId);
+            setVoxel(blockSections, biomeSections, lx, wy, lz, blockId, bId, minSy);
             markCaveShellBit(caveShellMask, lx, wy, lz);
         });
     }
@@ -651,8 +656,18 @@ final class CoarseCaveCarver {
             int lx, int wy, int lz,
             int blockId, int biomeId
     ) {
-        int sy = wy >> 4;
-        if (sy < AutonomousWorldGenEngine.SECTION_SY_MIN) {
+        setVoxel(blockSections, biomeSections, lx, wy, lz, blockId, biomeId, Integer.MIN_VALUE);
+    }
+
+    static void setVoxel(
+            Int2ObjectOpenHashMap<int[]> blockSections,
+            Int2ObjectOpenHashMap<int[]> biomeSections,
+            int lx, int wy, int lz,
+            int blockId, int biomeId,
+            int minSy
+    ) {
+        int sy = Math.floorDiv(wy, 16);
+        if (sy < minSy) {
             return;
         }
         int[] blocks = blockSections.get(sy);
