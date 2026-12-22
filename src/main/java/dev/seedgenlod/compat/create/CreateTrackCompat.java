@@ -75,6 +75,7 @@ public final class CreateTrackCompat implements ModCompat {
     private static volatile Method isTiltedMethod = null;
     private static volatile Method getModelDataMethod = null;
     private static volatile Method mcGetInstanceMethod = null;
+    private static volatile Method mcIsSameThreadMethod = null;
     private static volatile Method mcGetBlockRendererMethod = null;
     private static volatile Method getBlockModelMethod = null;
     private static volatile Method bakedModelGetQuadsWithDataMethod = null;
@@ -109,7 +110,18 @@ public final class CreateTrackCompat implements ModCompat {
 
     @Override
     public void reset() {
-        PARTIAL_QUAD_CACHE.clear();
+        synchronized (PARTIAL_QUAD_CACHE) {
+            PARTIAL_QUAD_CACHE.clear();
+        }
+    }
+
+    private static boolean isClientDist() {
+        try {
+            return net.neoforged.fml.loading.FMLEnvironment.dist != null
+                    && net.neoforged.fml.loading.FMLEnvironment.dist.isClient();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public static Map<Long, List<TrackVoxel>> extractTrackVoxels(LevelChunk chunk) {
@@ -232,7 +244,10 @@ public final class CreateTrackCompat implements ModCompat {
                 if (!cls.isInstance(be)) {
                     continue;
                 }
-                if (isTiltedMethod != null && getModelDataMethod != null
+                boolean allowClientTiltedExtract = isClientDist()
+                        && chunk.getLevel() != null
+                        && chunk.getLevel().isClientSide();
+                if (allowClientTiltedExtract && isTiltedMethod != null && getModelDataMethod != null
                         && mcGetInstanceMethod != null && mcGetBlockRendererMethod != null
                         && getBlockModelMethod != null && bakedModelGetQuadsWithDataMethod != null) {
                     try {
@@ -240,9 +255,11 @@ public final class CreateTrackCompat implements ModCompat {
                             BlockPos bePos = be.getBlockPos();
                             BlockState beState = be.getBlockState();
                             Object mc = mcGetInstanceMethod.invoke(null);
-                            Object dispatcher = mc != null ? mcGetBlockRendererMethod.invoke(mc) : null;
+                            boolean onClientThread = mc != null
+                                    && (mcIsSameThreadMethod == null || Boolean.TRUE.equals(mcIsSameThreadMethod.invoke(mc)));
+                            Object dispatcher = onClientThread ? mcGetBlockRendererMethod.invoke(mc) : null;
                             Object model = dispatcher != null ? getBlockModelMethod.invoke(dispatcher, beState) : null;
-                            Object modelData = getModelDataMethod.invoke(be);
+                            Object modelData = model != null ? getModelDataMethod.invoke(be) : null;
                             if (model != null && modelData != null) {
                                 List<float[]> tiltedQuads = extractTiltedBlockQuads(model, beState, modelData, null);
                                 if (tiltedQuads.isEmpty() && cutoutMippedRenderType != null) {
@@ -464,9 +481,6 @@ public final class CreateTrackCompat implements ModCompat {
             int sx = Mth.floor(cx) >> 4;
             int sy = Mth.floor(cy) >> 4;
             int sz = Mth.floor(cz) >> 4;
-            if (sy < -2) {
-                continue;
-            }
             float baseX = sx * 16.0f;
             float baseY = sy * 16.0f;
             float baseZ = sz * 16.0f;
@@ -650,83 +664,92 @@ public final class CreateTrackCompat implements ModCompat {
         if (lookupAttempted) {
             return;
         }
-        lookupAttempted = true;
-        Class<?> cls = ReflectLookup.findClass(TRACK_BE_CLASS);
-        if (cls == null) {
-            trackBeClass = null;
-            return;
-        }
-        try {
-            Method mConns = cls.getMethod("getConnections");
-            Class<?> connCls = Class.forName("com.simibubi.create.content.trains.track.BezierConnection");
-            Method mLen = connCls.getMethod("getLength");
-            Method mPos = connCls.getMethod("getPosition", double.class);
-            trackBeClass = cls;
-            getConnectionsMethod = mConns;
-            getLengthMethod = mLen;
-            getPositionMethod = mPos;
-
-            isPrimaryMethod = connCls.getMethod("isPrimary");
-            bePositionsField = connCls.getField("bePositions");
-            Class<?> coupleCls = Class.forName("net.createmod.catnip.data.Couple");
-            coupleGetFirstMethod = coupleCls.getMethod("getFirst");
-            coupleGetMethod = coupleCls.getMethod("get", boolean.class);
-            getBakedSegmentsMethod = connCls.getMethod("getBakedSegments");
-            Class<?> segCls = Class.forName("com.simibubi.create.content.trains.track.BezierConnection$SegmentAngles");
-            segLengthField = segCls.getField("length");
-            segTieTransformField = segCls.getField("tieTransform");
-            segRailTransformsField = segCls.getField("railTransforms");
-            Class<?> poseCls = Class.forName("com.mojang.blaze3d.vertex.PoseStack$Pose");
-            poseMatrixMethod = poseCls.getMethod("pose");
-
-            getMaterialMethod = connCls.getMethod("getMaterial");
-            Class<?> matCls = Class.forName("com.simibubi.create.content.trains.track.TrackMaterial");
-            getModelHolderMethod = matCls.getMethod("getModelHolder");
-            Class<?> holderCls = Class.forName("com.simibubi.create.content.trains.track.TrackMaterial$TrackModelHolder");
-            holderTieMethod = holderCls.getMethod("tie");
-            holderLeftMethod = holderCls.getMethod("leftSegment");
-            holderRightMethod = holderCls.getMethod("rightSegment");
-            Class<?> partialCls = Class.forName("dev.engine_room.flywheel.lib.model.baked.PartialModel");
-            partialGetMethod = partialCls.getMethod("get");
-
-            Class<?> bakedModelCls = Class.forName("net.minecraft.client.resources.model.BakedModel");
-            bakedModelGetQuadsMethod = bakedModelCls.getMethod("getQuads", BlockState.class, Direction.class, RandomSource.class);
-            Class<?> bakedQuadCls = Class.forName("net.minecraft.client.renderer.block.model.BakedQuad");
-            bakedQuadVerticesMethod = bakedQuadCls.getMethod("getVertices");
-            bakedQuadIsShadeMethod = bakedQuadCls.getMethod("isShade");
-
-            try {
-                isTiltedMethod = cls.getMethod("isTilted");
-                getModelDataMethod = cls.getMethod("getModelData");
-                Class<?> mcCls = Class.forName("net.minecraft.client.Minecraft");
-                mcGetInstanceMethod = mcCls.getMethod("getInstance");
-                mcGetBlockRendererMethod = mcCls.getMethod("getBlockRenderer");
-                Class<?> blockRendererCls = Class.forName("net.minecraft.client.renderer.block.BlockRenderDispatcher");
-                getBlockModelMethod = blockRendererCls.getMethod("getBlockModel", BlockState.class);
-                Class<?> modelDataCls = Class.forName("net.neoforged.neoforge.client.model.data.ModelData");
-                Class<?> renderTypeCls = Class.forName("net.minecraft.client.renderer.RenderType");
-                try {
-                    cutoutMippedRenderType = renderTypeCls.getMethod("cutoutMipped").invoke(null);
-                } catch (Throwable ignored) {
-                }
-                Method mWithData;
-                try {
-                    Class<?> bakedModelExtCls = Class.forName("net.neoforged.neoforge.client.extensions.IBakedModelExtension");
-                    mWithData = bakedModelExtCls.getMethod(
-                            "getQuads", BlockState.class, Direction.class, RandomSource.class, modelDataCls, renderTypeCls);
-                } catch (Throwable ignored) {
-                    mWithData = bakedModelCls.getMethod(
-                            "getQuads", BlockState.class, Direction.class, RandomSource.class, modelDataCls, renderTypeCls);
-                }
-                bakedModelGetQuadsWithDataMethod = mWithData;
-            } catch (Throwable t) {
-                if (!loggedTiltedInitError) {
-                    loggedTiltedInitError = true;
-                    SeedgenLodMod.LOGGER.warn("Failed to initialize Create tilted TrackModel reflection", t);
-                }
+        synchronized (CreateTrackCompat.class) {
+            if (lookupAttempted) {
+                return;
             }
-        } catch (Throwable ignored) {
-            trackBeClass = null;
+            try {
+                Class<?> cls = ReflectLookup.findClass(TRACK_BE_CLASS);
+                if (cls == null) {
+                    trackBeClass = null;
+                    return;
+                }
+                Method mConns = cls.getMethod("getConnections");
+                Class<?> connCls = Class.forName("com.simibubi.create.content.trains.track.BezierConnection");
+                Method mLen = connCls.getMethod("getLength");
+                Method mPos = connCls.getMethod("getPosition", double.class);
+                getConnectionsMethod = mConns;
+                getLengthMethod = mLen;
+                getPositionMethod = mPos;
+
+                isPrimaryMethod = connCls.getMethod("isPrimary");
+                bePositionsField = connCls.getField("bePositions");
+                Class<?> coupleCls = Class.forName("net.createmod.catnip.data.Couple");
+                coupleGetFirstMethod = coupleCls.getMethod("getFirst");
+                coupleGetMethod = coupleCls.getMethod("get", boolean.class);
+                getBakedSegmentsMethod = connCls.getMethod("getBakedSegments");
+                Class<?> segCls = Class.forName("com.simibubi.create.content.trains.track.BezierConnection$SegmentAngles");
+                segLengthField = segCls.getField("length");
+                segTieTransformField = segCls.getField("tieTransform");
+                segRailTransformsField = segCls.getField("railTransforms");
+                Class<?> poseCls = Class.forName("com.mojang.blaze3d.vertex.PoseStack$Pose");
+                poseMatrixMethod = poseCls.getMethod("pose");
+
+                getMaterialMethod = connCls.getMethod("getMaterial");
+                Class<?> matCls = Class.forName("com.simibubi.create.content.trains.track.TrackMaterial");
+                getModelHolderMethod = matCls.getMethod("getModelHolder");
+                Class<?> holderCls = Class.forName("com.simibubi.create.content.trains.track.TrackMaterial$TrackModelHolder");
+                holderTieMethod = holderCls.getMethod("tie");
+                holderLeftMethod = holderCls.getMethod("leftSegment");
+                holderRightMethod = holderCls.getMethod("rightSegment");
+                Class<?> partialCls = Class.forName("dev.engine_room.flywheel.lib.model.baked.PartialModel");
+                partialGetMethod = partialCls.getMethod("get");
+
+                if (isClientDist()) {
+                    Class<?> bakedModelCls = Class.forName("net.minecraft.client.resources.model.BakedModel");
+                    bakedModelGetQuadsMethod = bakedModelCls.getMethod("getQuads", BlockState.class, Direction.class, RandomSource.class);
+                    Class<?> bakedQuadCls = Class.forName("net.minecraft.client.renderer.block.model.BakedQuad");
+                    bakedQuadVerticesMethod = bakedQuadCls.getMethod("getVertices");
+                    bakedQuadIsShadeMethod = bakedQuadCls.getMethod("isShade");
+
+                    try {
+                        isTiltedMethod = cls.getMethod("isTilted");
+                        getModelDataMethod = cls.getMethod("getModelData");
+                        Class<?> mcCls = Class.forName("net.minecraft.client.Minecraft");
+                        mcGetInstanceMethod = mcCls.getMethod("getInstance");
+                        mcIsSameThreadMethod = mcCls.getMethod("isSameThread");
+                        mcGetBlockRendererMethod = mcCls.getMethod("getBlockRenderer");
+                        Class<?> blockRendererCls = Class.forName("net.minecraft.client.renderer.block.BlockRenderDispatcher");
+                        getBlockModelMethod = blockRendererCls.getMethod("getBlockModel", BlockState.class);
+                        Class<?> modelDataCls = Class.forName("net.neoforged.neoforge.client.model.data.ModelData");
+                        Class<?> renderTypeCls = Class.forName("net.minecraft.client.renderer.RenderType");
+                        try {
+                            cutoutMippedRenderType = renderTypeCls.getMethod("cutoutMipped").invoke(null);
+                        } catch (Throwable ignored) {
+                        }
+                        Method mWithData;
+                        try {
+                            Class<?> bakedModelExtCls = Class.forName("net.neoforged.neoforge.client.extensions.IBakedModelExtension");
+                            mWithData = bakedModelExtCls.getMethod(
+                                    "getQuads", BlockState.class, Direction.class, RandomSource.class, modelDataCls, renderTypeCls);
+                        } catch (Throwable ignored) {
+                            mWithData = bakedModelCls.getMethod(
+                                    "getQuads", BlockState.class, Direction.class, RandomSource.class, modelDataCls, renderTypeCls);
+                        }
+                        bakedModelGetQuadsWithDataMethod = mWithData;
+                    } catch (Throwable t) {
+                        if (!loggedTiltedInitError) {
+                            loggedTiltedInitError = true;
+                            SeedgenLodMod.LOGGER.warn("Failed to initialize Create tilted TrackModel reflection", t);
+                        }
+                    }
+                }
+                trackBeClass = cls;
+            } catch (Throwable ignored) {
+                trackBeClass = null;
+            } finally {
+                lookupAttempted = true;
+            }
         }
     }
 }
