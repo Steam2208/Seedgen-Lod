@@ -166,14 +166,6 @@ float sampleSunVisibility(vec3 worldPos) {
     return mix(1.0, sunOcc, inShadowCone);
 }
 
-uint applyDhSunShadowColor(uint inColor, vec3 shadeTint) {
-    float r = clamp((float(inColor & 0xFFu) / 255.0) * shadeTint.r, 0.0, 1.0);
-    float g = clamp((float((inColor >> 8u) & 0xFFu) / 255.0) * shadeTint.g, 0.0, 1.0);
-    float b = clamp((float((inColor >> 16u) & 0xFFu) / 255.0) * shadeTint.b, 0.0, 1.0);
-    uint a = inColor & 0xFF000000u;
-    return uint(round(r * 255.0)) | (uint(round(g * 255.0)) << 8u) | (uint(round(b * 255.0)) << 16u) | a;
-}
-
 uint dhLightMeta(uint baseAtten, uint blockLight, float sunVis) {
     uint atten = min(15u, baseAtten + uint(round((1.0 - sunVis) * 3.8)));
     uint skyLight = max(2u, 15u - atten);
@@ -265,27 +257,6 @@ void writeDhVertexQuad(
 
 uvec3 encodeDhPos(vec3 worldPos) {
     return uvec3(max(ivec3(0), ivec3(round(worldPos)) - u_DhRenderOrigin));
-}
-
-uint allocOutputQuad(bool isWater) {
-    if (isWater) {
-        uint idx = atomicAdd(waterQuads, 1u);
-        return (idx < u_MaxWaterQuads) ? idx : 0xFFFFFFFFu;
-    }
-    uint idx = atomicAdd(opaqueQuads, 1u);
-    return (idx < u_MaxOpaqueQuads) ? idx : 0xFFFFFFFFu;
-}
-
-uint allocOutputQuads(bool isWater, uint count) {
-    if (count == 0u) {
-        return 0xFFFFFFFFu;
-    }
-    if (isWater) {
-        uint idx = atomicAdd(waterQuads, count);
-        return (idx + count <= u_MaxWaterQuads) ? idx : 0xFFFFFFFFu;
-    }
-    uint idx = atomicAdd(opaqueQuads, count);
-    return (idx + count <= u_MaxOpaqueQuads) ? idx : 0xFFFFFFFFu;
 }
 
 float waterTopLocalY(vec3 secOrigin, float qy, float scaleY, float seaLevel, uint subBox) {

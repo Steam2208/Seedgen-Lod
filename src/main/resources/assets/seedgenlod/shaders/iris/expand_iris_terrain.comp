@@ -497,23 +497,10 @@ void main() {
             if (isLod0 && !bakeSolidCutout && (iw > 1 || ih > 1)) {
                 uint batchBase = allocOutputQuads(isWater, uint(iw * ih));
                 if (batchBase == 0xFFFFFFFFu) continue;
-                vec2 outUvBase = bakeSolidCutout ? u_SolidUv : midTex;
-                vec3 solidColor = bakeSolidCutout ? (vec3(r, g, b) * (texAvg / whiteSample)) : vec3(r, g, b);
                 uint localQ = 0u;
                 for (int ty = 0; ty < ih; ty++) {
                     for (int tx = 0; tx < iw; tx++) {
                         uint outQuad = batchBase + localQ++;
-                        uint tilePackedColor = packedColor;
-                        if (bakeSolidCutout) {
-                            vec3 tPos = floor(secOrigin + vec3(qx + float(tx), qy + float(ty), qz));
-                            vec3 hp = fract(tPos * vec3(0.1031, 0.1030, 0.0973));
-                            hp += dot(hp, hp.yxz + 33.33);
-                            float gVal = 1.0 + (fract((hp.x + hp.y) * hp.z) - 0.5) * 0.08;
-                            tilePackedColor = uint(round(clamp(solidColor.r * gVal, 0.0, 1.0) * 255.0))
-                                            | (uint(round(clamp(solidColor.g * gVal, 0.0, 1.0) * 255.0)) << 8u)
-                                            | (uint(round(clamp(solidColor.b * gVal, 0.0, 1.0) * 255.0)) << 16u)
-                                            | (aByteOut << 24u);
-                        }
                         for (int vtx = 0; vtx < 4; vtx++) {
                             int c = usePos ? POS_MAP[vtx] : NEG_MAP[vtx];
                             float cu = (c == 2 || c == 3) ? 1.0 : 0.0;
@@ -527,12 +514,12 @@ void main() {
                                         ? vec2(cu, cv)
                                         : vec2(cu, (isWater && ty == (ih - 1) && cv > 0.5) ? (1.0 / 9.0) : ((1.0 - cv) * boxHeight));
                             tileUV = clamp(tileUV, vec2(0.005), vec2(0.995));
-                            vec2 uvOut = bakeSolidCutout ? outUvBase : (atlasMin + tileUV * atlasSize);
+                            vec2 uvOut = atlasMin + tileUV * atlasSize;
                             float sunVis = (!isEmissive && skyAtten < 10u) ? sampleSunVisibility(relPos + u_CameraPos) : 1.0;
-                            uint vColor = (sunVis < 0.995) ? applyIrisSunShadowColor(tilePackedColor, mix(vec3(0.42, 0.49, 0.63), vec3(1.0), sunVis)) : tilePackedColor;
+                            uint vColor = (sunVis < 0.995) ? applyIrisSunShadowColor(packedColor, mix(vec3(0.42, 0.49, 0.63), vec3(1.0), sunVis)) : packedColor;
                             uint vLight = (sunVis < 0.995) ? (applyIrisSunShadowLight(skyAtten, sunVis) | (blockLight * 16u)) : packedLight;
                             writeTerrainVertex(isWater, outQuad * 4u + uint(vtx), relPos, vColor,
-                                    uvOut, vLight, packedN, mcEntity, outUvBase, packedT);
+                                    uvOut, vLight, packedN, mcEntity, midTex, packedT);
                         }
                     }
                 }

@@ -42,10 +42,6 @@ layout(std430, binding = 3) readonly buffer QuadBuffer {
     uvec4 quads[];
 };
 
-layout(std430, binding = 4) readonly buffer SubBoxBuffer {
-    uint subBoxes[];
-};
-
 layout(std430, binding = 5) writeonly buffer CrossVertexBuffer {
     uint crossVerts[];
 };

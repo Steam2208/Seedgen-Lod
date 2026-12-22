@@ -61,7 +61,22 @@ public final class GazeFocusTracker {
             float maxDistBlocks,
             @Nullable HeightSampler sampler
     ) {
-        double len = Math.sqrt(lookX * lookX + lookY * lookY + lookZ * lookZ);
+        return raymarchTerrainPoint(camX, camY, camZ, lookX, lookY, lookZ, maxDistBlocks, -64, sampler);
+    }
+
+    /**
+     * Marches along the camera gaze ray until intersecting sampled terrain height, bounded dynamically
+     * by {@code maxDistBlocks} and {@code minWorldY}.
+     */
+    @Nullable
+    public static double[] raymarchTerrainPoint(
+            double camX, double camY, double camZ,
+            float lookX, float lookY, float lookZ,
+            float maxDistBlocks,
+            int minWorldY,
+            @Nullable HeightSampler sampler
+    ) {
+        double len = Math.sqrt((double) lookX * lookX + (double) lookY * lookY + (double) lookZ * lookZ);
         if (len < 1e-5 || sampler == null) {
             return null;
         }
@@ -72,14 +87,16 @@ public final class GazeFocusTracker {
             return null;
         }
 
-        double maxT = Math.min(Math.max(128.0, maxDistBlocks), 8192.0);
+        double maxT = Float.isFinite(maxDistBlocks)
+                ? Math.min(Math.max(128.0, (double) maxDistBlocks), 1_048_576.0)
+                : 128.0;
         double prevT = 32.0;
         double t = 32.0;
         while (t <= maxT) {
             double rx = camX + dx * t;
             double ry = camY + dy * t;
             double rz = camZ + dz * t;
-            if (ry < -64.0) {
+            if (ry < minWorldY) {
                 break;
             }
             int surfY = sampler.sampleHeight((int) Math.floor(rx), (int) Math.floor(rz));
@@ -121,7 +138,7 @@ public final class GazeFocusTracker {
             long nowMs
     ) {
         return update(enabled, isScoping, projM11, camX, camY, camZ, lookX, lookY, lookZ,
-                maxDistBlocks, focusRadiusChunks, sampler, nowMs, false);
+                maxDistBlocks, focusRadiusChunks, sampler, nowMs, false, -64, 320);
     }
 
     public LodQuadTree.FocusTarget update(
@@ -135,6 +152,24 @@ public final class GazeFocusTracker {
             @Nullable HeightSampler sampler,
             long nowMs,
             boolean undergroundCam
+    ) {
+        return update(enabled, isScoping, projM11, camX, camY, camZ, lookX, lookY, lookZ,
+                maxDistBlocks, focusRadiusChunks, sampler, nowMs, undergroundCam, -64, 320);
+    }
+
+    public LodQuadTree.FocusTarget update(
+            boolean enabled,
+            boolean isScoping,
+            float projM11,
+            double camX, double camY, double camZ,
+            float lookX, float lookY, float lookZ,
+            float maxDistBlocks,
+            int focusRadiusChunks,
+            @Nullable HeightSampler sampler,
+            long nowMs,
+            boolean undergroundCam,
+            int minWorldY,
+            int maxWorldY
     ) {
         if (!enabled) {
             this.zoomActiveNow = false;
@@ -152,28 +187,41 @@ public final class GazeFocusTracker {
             return LodQuadTree.FocusTarget.INACTIVE;
         }
 
+        double lookLen = Math.sqrt((double) lookX * lookX + (double) lookY * lookY + (double) lookZ * lookZ);
+        if (lookLen < 1e-5) {
+            this.activeFocus = LodQuadTree.FocusTarget.INACTIVE;
+            this.anchorX = Double.NaN;
+            return LodQuadTree.FocusTarget.INACTIVE;
+        }
+        float normLookX = (float) (lookX / lookLen);
+        float normLookY = (float) (lookY / lookLen);
+        float normLookZ = (float) (lookZ / lookLen);
+        int clampedMinY = Math.min(minWorldY, maxWorldY);
+        int clampedMaxY = Math.max(minWorldY, maxWorldY);
+
         double[] hit;
         if (undergroundCam) {
             // Underground caves cannot rely on surface-height raymarching (returns null looking up or hits at t=32)
             double caveFocusDist = Math.min(160.0, Math.max(48.0, maxDistBlocks * 0.45));
-            double ty = Math.max(-60.0, Math.min(256.0, camY + lookY * caveFocusDist));
-            hit = new double[]{camX + lookX * caveFocusDist, ty, camZ + lookZ * caveFocusDist};
+            double ty = Math.max((double) clampedMinY, Math.min((double) clampedMaxY, camY + normLookY * caveFocusDist));
+            hit = new double[]{camX + normLookX * caveFocusDist, ty, camZ + normLookZ * caveFocusDist};
             this.lastHit = hit;
             this.lastRaymarchMs = nowMs;
-            this.lastRayLookX = lookX;
-            this.lastRayLookY = lookY;
-            this.lastRayLookZ = lookZ;
+            this.lastRayLookX = normLookX;
+            this.lastRayLookY = normLookY;
+            this.lastRayLookZ = normLookZ;
         } else {
             boolean needRaymarch = (lastHit == null)
                     || (nowMs - lastRaymarchMs >= RAYMARCH_INTERVAL_MS);
             hit = this.lastHit;
             if (needRaymarch) {
-                hit = raymarchTerrainPoint(camX, camY, camZ, lookX, lookY, lookZ, maxDistBlocks, sampler);
+                hit = raymarchTerrainPoint(
+                        camX, camY, camZ, normLookX, normLookY, normLookZ, maxDistBlocks, clampedMinY, sampler);
                 this.lastHit = hit;
                 this.lastRaymarchMs = nowMs;
-                this.lastRayLookX = lookX;
-                this.lastRayLookY = lookY;
-                this.lastRayLookZ = lookZ;
+                this.lastRayLookX = normLookX;
+                this.lastRayLookY = normLookY;
+                this.lastRayLookZ = normLookZ;
             }
         }
         if (hit == null) {
@@ -195,7 +243,7 @@ public final class GazeFocusTracker {
         float zoomFactor = computeZoomFactor(isScoping, projM11);
         float radiusBlocks = Math.max(24.0f, focusRadiusChunks * 16.0f);
         LodQuadTree.FocusTarget target = new LodQuadTree.FocusTarget(
-                true, hit[0], hit[1], hit[2], lookX, lookY, lookZ, zoomFactor, radiusBlocks, allowLod0);
+                true, hit[0], hit[1], hit[2], normLookX, normLookY, normLookZ, zoomFactor, radiusBlocks, allowLod0);
         this.activeFocus = target;
         this.pinnedChunkX = ((int) Math.floor(hit[0])) >> 4;
         this.pinnedChunkZ = ((int) Math.floor(hit[2])) >> 4;

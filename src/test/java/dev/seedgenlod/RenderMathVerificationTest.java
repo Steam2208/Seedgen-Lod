@@ -1,75 +1,22 @@
 package dev.seedgenlod;
 
-import dev.seedgenlod.render.common.LodViewMath;
-
-import dev.seedgenlod.render.common.DepthRangeMath;
-
-import dev.seedgenlod.render.common.ProjectionMath;
-
-import dev.seedgenlod.bake.BakedCacheStorage;
-import dev.seedgenlod.bake.BakedFingerprint;
-import dev.seedgenlod.bake.BakedTemplate;
-import dev.seedgenlod.visual.BiomeColorMap;
-import dev.seedgenlod.visual.BlockPalette;
-import dev.seedgenlod.visual.BlockShapeKind;
-import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.compat.common.CompatFlags;
-import dev.seedgenlod.compat.create.CreateTrackCompat;
-import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.iris.IrisCompat;
-import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
-import dev.seedgenlod.compat.railways.RailwayCompat;
-import dev.seedgenlod.visual.BakedQuadTemplate;
-import dev.seedgenlod.visual.BlockVisualResolver;
-import dev.seedgenlod.lod.LodRegionStorage;
+import dev.seedgenlod.compat.iris.IrisLodRenderer;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
-import dev.seedgenlod.lod.SvdagBrickPool;
-import dev.seedgenlod.memory.OffHeapSlabArena;
-import dev.seedgenlod.memory.OffHeapTracker;
-import dev.seedgenlod.compat.iris.IrisLodRenderer;
-import dev.seedgenlod.render.common.LodGreedyMesher;
+import dev.seedgenlod.render.common.DepthRangeMath;
+import dev.seedgenlod.render.common.LodViewMath;
+import dev.seedgenlod.render.common.ProjectionMath;
 import dev.seedgenlod.render.vanilla.LodRenderer;
-import dev.seedgenlod.structure.BoxOctree;
-import dev.seedgenlod.structure.TemplatePoolDeduplicator;
-import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
-import dev.seedgenlod.worldgen.context.ZeroLockPrng;
-import net.minecraft.world.level.biome.Climate;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.levelgen.LegacyRandomSource;
-import net.minecraft.world.level.levelgen.WorldgenRandom;
-import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.shapes.BooleanOp;
-import net.minecraft.world.phys.shapes.Shapes;
-import net.minecraft.world.phys.shapes.VoxelShape;
+import dev.seedgenlod.visual.BlockVisualResolver;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.fail;
-
 
 final class RenderMathVerificationTest {
 
@@ -1045,6 +992,103 @@ final class RenderMathVerificationTest {
         }
         assertEquals(0.0, dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(-0.5, 0.0, 1.5, 0.05));
         assertEquals(1.5, dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(2.0, 0.0, 1.5, 0.05));
+    }
+
+    @Test
+    void quadTreeAndGazeFocusUseDynamicWorldYBoundsAndLongRangeDistance() {
+        // 1. LodQuadTree rootSpan scales dynamically past the legacy hardcoded cap of 8 (>16 km horizon)
+        assertEquals(17, dev.seedgenlod.lod.LodQuadTree.computeRootSpan(32768.0f));
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        qt.evaluateCut(
+                0.0, 64.0, 0.0, 24576.0f, 0.0f,
+                dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE,
+                null, null, Float.POSITIVE_INFINITY, null,
+                -512, 1024, null
+        );
+        // Root (7, 10, 0) spans x=[20480..22528), well beyond 8*2048=16384 blocks
+        var farRoot = qt.getNode(7, 10, 0);
+        assertNotNull(farRoot, "Quadtree must create LOD7 roots dynamically beyond 8-root span");
+        assertEquals(-512, farRoot.getMinSurfaceY(), "Default node minSurfaceY must match dynamic worldMinY");
+        assertEquals(1024, farRoot.getMaxSurfaceY(), "Default node maxSurfaceY must match dynamic worldMaxY");
+
+        // 2. GazeFocusTracker raymarch exceeds 8192m when maxDistBlocks is larger and honors dynamic minWorldY
+        dev.seedgenlod.lod.GazeFocusTracker.HeightSampler deepValley = (wx, wz) -> -200;
+        double[] farHit = dev.seedgenlod.lod.GazeFocusTracker.raymarchTerrainPoint(
+                0.0, 200.0, 0.0,
+                12000.0f, -400.0f, 0.0f,
+                16384.0f, -512, deepValley
+        );
+        assertNotNull(farHit, "Raymarch must reach distant deep terrain beyond 8192m and below Y=-64");
+        assertEquals(true, farHit[0] > 9000.0 && farHit[0] <= 16384.0, "Hit X must lie beyond 8192m: " + farHit[0]);
+        assertEquals(-200.0, farHit[1], 1e-6);
+
+        // 3. Underground GazeFocusTracker normalizes look vector and clamps to dynamic [minWorldY, maxWorldY]
+        dev.seedgenlod.lod.GazeFocusTracker tracker = new dev.seedgenlod.lod.GazeFocusTracker();
+        var deepTarget = tracker.update(
+                true, true, 12.0f,
+                0.0, -300.0, 0.0,
+                0.0f, -10.0f, 10.0f, // unnormalized diagonal
+                1024.0f, 3, deepValley, 20_000L, true, -512, 1024
+        );
+        assertEquals(true, deepTarget.active());
+        double expectedDist = 160.0;
+        double expectedOffset = expectedDist / Math.sqrt(2.0);
+        assertEquals(-300.0 - expectedOffset, deepTarget.y(), 1.0,
+                "Underground focus must normalize look vector and allow Y below legacy -60 clamp");
+        assertEquals(expectedOffset, deepTarget.z(), 1.0,
+                "Underground focus Z must use normalized look vector");
+        double lookMag = Math.sqrt(
+                deepTarget.lookX() * deepTarget.lookX()
+                        + deepTarget.lookY() * deepTarget.lookY()
+                        + deepTarget.lookZ() * deepTarget.lookZ());
+        assertEquals(1.0, lookMag, 1e-4, "FocusTarget look vector must be normalized");
+    }
+
+    @Test
+    void dhOriginYDeepHeightmapAndWideVanillaCoverageHaveNoHardcodedCaps() {
+        // 1. DhCompatPipeline.computeDhOriginY stays <= -512 for vanilla and scales down aligned to 16 for deep worlds
+        assertEquals(-512, dev.seedgenlod.compat.dh.DhCompatPipeline.computeDhOriginY(-64));
+        assertEquals(-512, dev.seedgenlod.compat.dh.DhCompatPipeline.computeDhOriginY(0));
+        int deepOrigin = dev.seedgenlod.compat.dh.DhCompatPipeline.computeDhOriginY(-1024);
+        assertEquals(true, deepOrigin <= -1024 - 64 && Math.floorMod(deepOrigin, 16) == 0,
+                "Deep world dhOriginY must sit safely below minBuildHeight and stay 16-aligned: " + deepOrigin);
+
+        // 2. LodWorldPyramid.extractColumnHeightmap256 preserves valid surfaces below Y=-1500
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] voxelsTop = new int[LodSection.VOLUME];
+            int[] voxelsBot = new int[LodSection.VOLUME];
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x808080;
+            voxelsTop[LodSection.index(0, 5, 0)] = stone; // sy = -100 -> y = -1600 + 5 + 1 = -1594
+            voxelsBot[LodSection.index(0, 10, 0)] = stone; // sy = -120 -> y = -1920 + 10 + 1 = -1909
+            pyramid.getOrCreateSection(0, 0, -100, 0).fillFromArray(voxelsTop, new long[LodSection.VOLUME]);
+            pyramid.getOrCreateSection(0, 0, -120, 0).fillFromArray(voxelsBot, new long[LodSection.VOLUME]);
+
+            float[] hm = new float[256];
+            assertEquals(true, pyramid.extractColumnHeightmap256(0, 0, 0, hm));
+            assertEquals(-1594.0f, hm[0], 1e-4f,
+                    "Higher section below -1500 must NOT be overwritten by deeper section");
+            assertEquals(Float.NEGATIVE_INFINITY, hm[1]);
+        }
+
+        // 3. VanillaChunkCoverage dynamically expands CPU grid for renderDistance >= 32 while keeping 128-word GPU mask
+        dev.seedgenlod.lod.VanillaChunkCoverage cov = new dev.seedgenlod.lod.VanillaChunkCoverage();
+        cov.resetCentered(10, -10, 32);
+        assertEquals(128, cov.getCoverageGridChunks(), "renderDistance=32 must expand CPU coverage grid to 128x128");
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.WORD_COUNT, cov.getMaskWords().length);
+        assertEquals(10 - 32, cov.getOriginChunkX());
+        assertEquals(-10 - 32, cov.getOriginChunkZ());
+
+        // Far chunk at offset +32 is tracked on CPU (quadtree), inner chunk at offset +5 is tracked on both CPU and GPU
+        cov.setChunkCovered(10 + 32, -10);
+        cov.setChunkCovered(10 + 5, -10);
+        assertEquals(true, cov.isChunkCovered(10 + 32, -10));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.FULL, cov.classify(0, 10 + 32, -10));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.PARTIAL, cov.classify(1, (10 + 32) >> 1, (-10) >> 1));
+        int innerBit = (32 << 6) | (32 + 5);
+        assertEquals(true, (cov.getMaskWords()[innerBit >>> 5] & (1 << (innerBit & 31))) != 0,
+                "Inner 64x64 GPU mask must remain populated alongside expanded CPU coverage");
     }
 
 }

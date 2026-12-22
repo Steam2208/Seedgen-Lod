@@ -10,7 +10,6 @@ import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodRenderPipeline;
 import dev.seedgenlod.render.common.LodShaderProgram;
-import dev.seedgenlod.render.common.LodViewMath;
 import dev.seedgenlod.render.shadow.ShadowResources;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -64,7 +63,6 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         LodGpuArena arena = ctx.arena();
         LodGpuProfiler gpuProfiler = ctx.profiler();
         Vec3 camPos = ctx.camPos();
-        Matrix4f vanillaProj = ctx.vanillaProj();
         Matrix4f viewProj = ctx.viewProj();
         float[] fogColor = ctx.fogColor();
         float fogStart = ctx.maxLodDistBlocks() * 0.75f;
@@ -156,11 +154,6 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             GL20C.glUniform1f(renderShader.getUniformLocation("u_VanillaCutoff"), ctx.vanillaCutoffBlocks());
             GL20C.glUniform1f(renderShader.getUniformLocation("u_TransitionWidth"), ctx.transitionWidth());
             FrustumHiZStage.uploadVanillaChunkMask(renderShader, ctx.vanillaCoverage());
-            int zoomLoc = renderShader.getUniformLocation("u_ZoomScale");
-            if (zoomLoc >= 0) {
-                float zScale = Math.max(1.0f, Math.min(12.0f, vanillaProj.m11() / LodViewMath.BASE_TAN_HALF_FOV_M11));
-                GL20C.glUniform1f(zoomLoc, zScale);
-            }
             ShadowResources.bindClipmapUniforms(
                     renderShader,
                     ctx.sunShadowsEnabled() ? ctx.sunShadowClipmap() : null,

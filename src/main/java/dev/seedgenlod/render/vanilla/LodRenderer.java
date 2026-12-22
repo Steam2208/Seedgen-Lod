@@ -111,6 +111,8 @@ public final class LodRenderer {
     private float lastCutMaxLodDist = -1.0f;
     private boolean lastCutFocusActive = false;
     private boolean lastCutCaveVertFallback = false;
+    private int lastCutWorldMinY = Integer.MIN_VALUE;
+    private int lastCutWorldMaxY = Integer.MAX_VALUE;
     private int framesSinceLastCut = 999;
 
     public LodRenderer(LodMeshWorker meshWorker) {
@@ -338,6 +340,9 @@ public final class LodRenderer {
 
         // 1. Unified 3D Quadtree SSE + Altitude Degrade + Spyglass Gaze Focus + GPU Frustum/Hi-Z Culling
         long cpuCutStartNs = System.nanoTime();
+        var pyramid = meshWorker.getPyramid();
+        int worldMinY = Math.min(mc.level.getMinBuildHeight(), pyramid.getMinWorldY());
+        int worldMaxY = Math.max(mc.level.getMaxBuildHeight(), pyramid.getMaxWorldY());
         boolean isScoping = mc.player != null && mc.player.isScoping();
         Vector3f lookVec = camera.getLookVector();
         double altAboveGround = Math.max(0.0, camPos.y - groundYBelowCam);
@@ -353,7 +358,9 @@ public final class LodRenderer {
                 Config.SPYGLASS_FOCUS_RADIUS_CHUNKS.get(),
                 activeSampler,
                 nowMs,
-                undergroundCam
+                undergroundCam,
+                worldMinY,
+                worldMaxY
         );
         boolean zoomGlobalCap = focusTarget.active() || isScoping || gazeFocusTracker.isZoomActiveNow();
         float baseFocal = dev.seedgenlod.lod.LodQuadTree.computeZoomSafeGlobalFocal(
@@ -391,6 +398,8 @@ public final class LodRenderer {
                 || focusTarget.active()
                 || lastCutFocusActive
                 || caveVerticalFallback != lastCutCaveVertFallback
+                || worldMinY != lastCutWorldMinY
+                || worldMaxY != lastCutWorldMaxY
                 || framesSinceLastCut >= 6
                 || camPos.distanceToSqr(lastCutCamX, lastCutCamY, lastCutCamZ) >= 1.0
                 || (lookVec.x() * lastCutLookX + lookVec.y() * lastCutLookY + lookVec.z() * lastCutLookZ) < 0.9994f
@@ -407,6 +416,8 @@ public final class LodRenderer {
                     focusTarget,
                     maxLod0SplitDistBlocks,
                     caveVerticalFallback ? null : vanillaCoverage,
+                    worldMinY,
+                    worldMaxY,
                     arena::setColumnCutDraw
             );
             lastCutCamX = camPos.x;
@@ -420,6 +431,8 @@ public final class LodRenderer {
             lastCutMaxLodDist = maxLodDistBlocks;
             lastCutFocusActive = focusTarget.active();
             lastCutCaveVertFallback = caveVerticalFallback;
+            lastCutWorldMinY = worldMinY;
+            lastCutWorldMaxY = worldMaxY;
             framesSinceLastCut = 0;
         } else {
             framesSinceLastCut++;
@@ -609,6 +622,8 @@ public final class LodRenderer {
         cachedVanillaLocalReady = false;
         lastCutCamX = Double.NaN;
         lastCutCaveVertFallback = false;
+        lastCutWorldMinY = Integer.MIN_VALUE;
+        lastCutWorldMaxY = Integer.MAX_VALUE;
         framesSinceLastCut = 999;
         gazeFocusTracker.clear();
         touchedColumns.clear();
@@ -738,8 +753,8 @@ public final class LodRenderer {
             dev.seedgenlod.lod.VanillaChunkCoverage outCoverage
     ) {
         var chunkSource = level.getChunkSource();
-        int maxR = Math.min(maxDistChunks, 31);
-        outCoverage.reset(camChunkX - 32, camChunkZ - 32);
+        int maxR = Math.max(1, maxDistChunks);
+        outCoverage.resetCentered(camChunkX, camChunkZ, maxR);
 
         double safeRad = Math.max(1.25, maxDistChunks - 1.5);
         double safeDistBlocks = safeRad * 16.0;
