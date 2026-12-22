@@ -27,7 +27,7 @@ public final class OffHeapTracker {
 
     public static void recordFree(long bytes) {
         if (bytes > 0L) {
-            ALLOCATED_BYTES.addAndGet(-bytes);
+            ALLOCATED_BYTES.updateAndGet(cur -> Math.max(0L, cur - bytes));
         }
     }
 
