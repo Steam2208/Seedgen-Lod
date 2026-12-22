@@ -34,10 +34,13 @@ public final class SeedlodPerfLogger {
         return periodicLogging;
     }
 
-    public void setPeriodicLogging(boolean enabled) {
+    public synchronized void setPeriodicLogging(boolean enabled) {
         this.periodicLogging = enabled;
         this.lastLogMs = 0L;
         sampleGcDelta();
+        if (enabled) {
+            scheduleAsyncCpuSample();
+        }
     }
 
     public void tickPeriodicLog(
@@ -56,7 +59,7 @@ public final class SeedlodPerfLogger {
         }
         lastLogMs = now;
         scheduleAsyncCpuSample();
-        String line = formatSnapshot(mc, mgr, mesher, renderer, pyramid, false);
+        String line = formatSnapshotInternal(mc, mgr, mesher, renderer, pyramid);
         SeedgenLodMod.LOGGER.info("[SeedgenLOD-Perf] {}", line);
     }
 
@@ -67,16 +70,16 @@ public final class SeedlodPerfLogger {
             LodRenderer renderer,
             LodWorldPyramid pyramid
     ) {
-        return formatSnapshot(mc, mgr, mesher, renderer, pyramid, true);
+        scheduleAsyncCpuSample();
+        return formatSnapshotInternal(mc, mgr, mesher, renderer, pyramid);
     }
 
-    private synchronized String formatSnapshot(
+    private synchronized String formatSnapshotInternal(
             Minecraft mc,
             SeedgenManager mgr,
             LodMeshWorker mesher,
             LodRenderer renderer,
-            LodWorldPyramid pyramid,
-            boolean allowBlockingCpuQuery
+            LodWorldPyramid pyramid
     ) {
         LodGpuProfiler prof = renderer.getGpuProfiler();
         double frameMs = prof.getSmoothedFrameMs();
@@ -86,7 +89,7 @@ public final class SeedlodPerfLogger {
                 + prof.getCpuPhaseMs(LodGpuProfiler.CpuPhase.TRANSLUCENT);
         double otherCpuMs = frameMs > 0.0 ? Math.max(0.0, frameMs - seedCpuMs) : 0.0;
 
-        String cpuLoadStr = allowBlockingCpuQuery ? sampleCpuLoadText() : cachedCpuLoadText;
+        String cpuLoadStr = cachedCpuLoadText;
         long[] gcDelta = sampleGcDelta();
         Runtime rt = Runtime.getRuntime();
         long heapUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);

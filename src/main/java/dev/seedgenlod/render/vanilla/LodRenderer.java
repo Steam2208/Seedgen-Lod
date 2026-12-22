@@ -440,10 +440,12 @@ public final class LodRenderer {
                 arena, gpuProfiler, camPos, vanillaCutoffBlocks, vanillaVertCutoff, maxLodDistBlocks, modelMaxDist,
                 sectionCount, frustumPlanes, allowHiZ, hiZRenderScale, vanillaCoverage);
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.CULL, System.nanoTime() - cpuCullStartNs);
+        long nestedShadowNs = 0L;
         if (!sunShadowsUpdatedThisFrame) {
             long shStart = System.nanoTime();
             updateSunShadowsForFrame(mc.level, camPos, shaderActive);
-            gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.SHADOW, System.nanoTime() - shStart);
+            nestedShadowNs = System.nanoTime() - shStart;
+            gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.SHADOW, nestedShadowNs);
         }
 
         boolean hasSunShadows = shaderActive
@@ -490,7 +492,9 @@ public final class LodRenderer {
         }
         long nowEndNs = System.nanoTime();
         gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.DRAW, nowEndNs - cpuDrawStartNs);
-        gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.TOTAL, nowEndNs - cpuTotalStartNs);
+        gpuProfiler.recordCpuPhaseNs(
+                LodGpuProfiler.CpuPhase.TOTAL,
+                Math.max(0L, (nowEndNs - cpuTotalStartNs) - nestedShadowNs));
     }
 
     public static float computeModelMaxDist(
@@ -592,7 +596,10 @@ public final class LodRenderer {
     }
 
     public void clearWorld() {
-        meshWorker.clearQueue();
+        if (!meshWorker.clearQueueAndQuiesce(2000L)) {
+            SeedgenLodMod.LOGGER.warn("LodMeshWorker did not fully quiesce within 2000ms (activeWorkers={})",
+                    meshWorker.getActiveWorkerCount());
+        }
         quadTree.clear();
         vanillaCoverage.clear();
         cachedVanillaChunkX = Integer.MIN_VALUE;
@@ -616,6 +623,41 @@ public final class LodRenderer {
         frustumHiZStage.invalidateHiZ();
         gpuProfiler.resetStats();
         FrameState.setUniversalGbufferActive(false);
+    }
+
+    public void destroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        FrameState.setUniversalGbufferActive(false);
+        cutoutSelectionThisFrame = null;
+        cutoutRenderedThisFrame = false;
+        sunShadowsUpdatedThisFrame = false;
+        quadTree.clear();
+        vanillaCoverage.clear();
+        gazeFocusTracker.clear();
+        touchedColumns.clear();
+        destroyQuietly("ShadowPipeline", shadowPipeline::destroy);
+        destroyQuietly("DhCompatPipeline", dhCompatPipeline::destroy);
+        destroyQuietly("IrisLodRenderer", irisLodRenderer::destroy);
+        destroyQuietly("VanillaLodPipeline", vanillaPipeline::destroy);
+        destroyQuietly("FrustumHiZStage", frustumHiZStage::destroy);
+        destroyQuietly("LodGpuProfiler", gpuProfiler::destroy);
+        destroyQuietly("ExpandedQuadArena", expandedQuadArena::destroy);
+        LodGpuArena currentArena = this.arena;
+        this.arena = null;
+        if (currentArena != null) {
+            destroyQuietly("LodGpuArena", currentArena::destroy);
+        }
+        initialized = false;
+    }
+
+    private static void destroyQuietly(String name, Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable t) {
+            SeedgenLodMod.LOGGER.warn("Error while destroying {}", name, t);
+        }
     }
 
     public LodGpuProfiler getGpuProfiler() {

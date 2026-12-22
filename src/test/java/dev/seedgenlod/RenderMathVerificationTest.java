@@ -952,4 +952,99 @@ final class RenderMathVerificationTest {
                 "At 352m under ULTRA preset (2.0x), LOD1 must split down to LOD0");
     }
 
+    @Test
+    void meshWorkerClearQueueRejectsStaleEpochAndQuiescesActiveWorkers() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            var worker = new dev.seedgenlod.render.common.LodMeshWorker(pyramid);
+            try {
+                var meshStarted = new java.util.concurrent.CountDownLatch(1);
+                var releaseMesh = new java.util.concurrent.CountDownLatch(1);
+                worker.setModelQuadSupport(blockId -> {
+                    meshStarted.countDown();
+                    try {
+                        releaseMesh.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return null;
+                }, null);
+
+                int[] colors = new int[LodSection.VOLUME];
+                long[] uvs = new long[LodSection.VOLUME];
+                int[] subBoxes = new int[LodSection.VOLUME];
+                int[] blockIds = new int[LodSection.VOLUME];
+                colors[0] = (LodSection.TAG_PARTIAL << 24) | 0x448833;
+                subBoxes[0] = BlockVisualResolver.packSubBox(0, 0, 0, 16, 8, 16);
+                blockIds[0] = 1;
+
+                LodSection sec1 = pyramid.getOrCreateSection(0, 0, 4, 0);
+                sec1.fillFromArray(colors, uvs, subBoxes, blockIds);
+                pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, 0, 4, 0));
+
+                long epochBefore = worker.getWorldEpoch();
+                worker.scheduleDirtySections();
+                assertEquals(true, meshStarted.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                        "Mesher thread must enter active meshing before clearQueue()");
+
+                // Clear queue while worker is actively meshing sec1; stale result must never reach readyMeshes
+                worker.clearQueue();
+                assertEquals(epochBefore + 1L, worker.getWorldEpoch());
+                releaseMesh.countDown();
+
+                long waitDeadline = System.nanoTime() + 5_000_000_000L;
+                while ((worker.getInFlightCount() > 0 || worker.getActiveWorkerCount() > 0)
+                        && System.nanoTime() < waitDeadline) {
+                    Thread.sleep(5);
+                }
+                assertEquals(0, worker.getActiveWorkerCount());
+                assertEquals(0, worker.getInFlightCount());
+                assertEquals(0, worker.getReadyMeshCount(),
+                        "Stale-epoch mesh completed after clearQueue() must be discarded");
+
+                // Now verify clearQueueAndQuiesce waits for an active worker before returning
+                var started2 = new java.util.concurrent.CountDownLatch(1);
+                var finished2 = new java.util.concurrent.atomic.AtomicBoolean(false);
+                worker.setModelQuadSupport(blockId -> {
+                    started2.countDown();
+                    try {
+                        Thread.sleep(80);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    finished2.set(true);
+                    return null;
+                }, null);
+
+                LodSection sec2 = pyramid.getOrCreateSection(0, 1, 4, 0);
+                sec2.fillFromArray(colors, uvs, subBoxes, blockIds);
+                pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, 1, 4, 0));
+                worker.scheduleDirtySections();
+                assertEquals(true, started2.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+                assertEquals(true, worker.clearQueueAndQuiesce(5000L),
+                        "clearQueueAndQuiesce must return true once active worker completes");
+                assertEquals(true, finished2.get(),
+                        "clearQueueAndQuiesce must wait until active worker finishes before returning");
+                assertEquals(0, worker.getActiveWorkerCount());
+                assertEquals(0, worker.getReadyMeshCount(),
+                        "Stale-epoch mesh must not remain in readyMeshes after quiesce");
+            } finally {
+                worker.shutdown();
+            }
+        }
+    }
+
+    @Test
+    void configDoubleSliderSnapsWithoutIeee754Noise() {
+        for (int i = 0; i <= 30; i++) {
+            double raw = i * 0.05;
+            double snapped = dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(raw, 0.0, 1.5, 0.05);
+            String expected = new java.math.BigDecimal("0.05").multiply(java.math.BigDecimal.valueOf(i)).stripTrailingZeros().toPlainString();
+            String actual = java.math.BigDecimal.valueOf(snapped).stripTrailingZeros().toPlainString();
+            assertEquals(expected, actual, "Step " + i + " must round cleanly without IEEE-754 drift");
+        }
+        assertEquals(0.0, dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(-0.5, 0.0, 1.5, 0.05));
+        assertEquals(1.5, dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(2.0, 0.0, 1.5, 0.05));
+    }
+
 }
