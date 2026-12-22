@@ -20,9 +20,10 @@ public abstract class ClientLevelBlockUpdateMixin {
     @Inject(method = "setBlocksDirty", at = @At("HEAD"))
     private void seedgenlod$onSetBlocksDirty(BlockPos pos, BlockState oldState, BlockState newState, CallbackInfo ci) {
         if (oldState != newState) {
-            DirtyChunkRefreshQueue.markVanillaBlockChanged(pos.getX(), pos.getZ());
             if (CompatFlags.hasAnyRailwayMod()) {
                 DirtyChunkRefreshQueue.markBlockChanged(pos.getX(), pos.getZ());
+            } else {
+                DirtyChunkRefreshQueue.markVanillaBlockChanged(pos.getX(), pos.getZ());
             }
         }
     }
