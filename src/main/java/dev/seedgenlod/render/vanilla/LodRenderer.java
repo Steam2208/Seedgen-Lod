@@ -592,7 +592,10 @@ public final class LodRenderer {
     }
 
     public void clearWorld() {
-        meshWorker.clearQueue();
+        if (!meshWorker.clearQueueAndQuiesce(2000L)) {
+            SeedgenLodMod.LOGGER.warn("LodMeshWorker did not fully quiesce within 2000ms (activeWorkers={})",
+                    meshWorker.getActiveWorkerCount());
+        }
         quadTree.clear();
         vanillaCoverage.clear();
         cachedVanillaChunkX = Integer.MIN_VALUE;

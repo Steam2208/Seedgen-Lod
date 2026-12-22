@@ -5,12 +5,16 @@ import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntConsumer;
 
 /**
@@ -21,13 +25,36 @@ public final class LodMeshWorker {
     private static final int MAX_DIRTY_BATCH = 256;
     private static final int MAX_PENDING_UPLOADS = 1024;
 
+    private record ReadyMesh(LodGreedyMesher.SectionMeshData mesh, long epoch) {
+    }
+
+    private static final class MeshTask implements Runnable {
+        final long key;
+        final long epoch;
+        final Runnable body;
+
+        MeshTask(long key, long epoch, Runnable body) {
+            this.key = key;
+            this.epoch = epoch;
+            this.body = body;
+        }
+
+        @Override
+        public void run() {
+            body.run();
+        }
+    }
+
     private final LodWorldPyramid pyramid;
-    private final ConcurrentLinkedQueue<LodGreedyMesher.SectionMeshData> readyMeshes = new ConcurrentLinkedQueue<>();
-    private final Set<Long> inFlightKeys = ConcurrentHashMap.newKeySet();
+    private final ConcurrentLinkedQueue<ReadyMesh> readyMeshes = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<Long, Long> inFlightKeyEpochs = new ConcurrentHashMap<>();
     private final AtomicInteger inFlight = new AtomicInteger(0);
+    private final AtomicLong worldEpoch = new AtomicLong(0L);
+    private final AtomicInteger activeWorkers = new AtomicInteger(0);
+    private final Object quiesceLock = new Object();
     private final AtomicInteger loggedMeshErrors = new AtomicInteger(0);
     private final AtomicInteger windowMeshed = new AtomicInteger(0);
-    private final ExecutorService executor;
+    private final ThreadPoolExecutor executor;
     private final int threadCount;
     private volatile double avgMeshMs = 0.0;
     private volatile long lastRateSampleMs = System.currentTimeMillis();
@@ -42,7 +69,7 @@ public final class LodMeshWorker {
         int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
         this.threadCount = threads;
         AtomicInteger id = new AtomicInteger(1);
-        this.executor = Executors.newFixedThreadPool(threads, r -> {
+        this.executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "SeedgenLOD-Mesher-" + id.getAndIncrement());
             t.setDaemon(true);
             t.setPriority(Thread.NORM_PRIORITY - 1);
@@ -67,9 +94,13 @@ public final class LodMeshWorker {
     }
 
     public void scheduleDirtySections(@Nullable java.util.function.LongConsumer onColumnTouched) {
+        if (executor.isShutdown()) {
+            return;
+        }
+        long curEpoch = worldEpoch.get();
         if (readyMeshes.size() >= MAX_PENDING_UPLOADS) {
-            readyMeshes.removeIf(m -> pyramid.getSection(
-                    LodWorldPyramid.packKey(m.lodLevel(), m.sx(), m.sy(), m.sz())) == null);
+            readyMeshes.removeIf(m -> m.epoch() != curEpoch || pyramid.getSection(
+                    LodWorldPyramid.packKey(m.mesh().lodLevel(), m.mesh().sx(), m.mesh().sy(), m.mesh().sz())) == null);
         }
         if (readyMeshes.size() >= MAX_PENDING_UPLOADS || inFlight.get() >= 64) {
             return;
@@ -79,14 +110,15 @@ public final class LodMeshWorker {
             return;
         }
         for (long key : dirtyKeys) {
-            if (!inFlightKeys.add(key)) {
+            long taskEpoch = worldEpoch.get();
+            if (inFlightKeyEpochs.putIfAbsent(key, taskEpoch) != null) {
                 // Keep dirty until current in-flight job finishes so updates never drop or race out of order
                 pyramid.requeueDirtyMesh(key);
                 continue;
             }
             LodSection section = pyramid.getSection(key);
             if (section == null) {
-                inFlightKeys.remove(key);
+                inFlightKeyEpochs.remove(key, taskEpoch);
                 pyramid.markSectionMeshCompleted(key);
                 if (onColumnTouched != null) {
                     onColumnTouched.accept(LodWorldPyramid.packKey(
@@ -117,8 +149,12 @@ public final class LodMeshWorker {
                     pyramid.getSection(LodWorldPyramid.packKey(section.lodLevel, section.sx, section.sy, section.sz - 1))
             };
             inFlight.incrementAndGet();
-            executor.execute(() -> {
+            MeshTask task = new MeshTask(key, taskEpoch, () -> {
+                activeWorkers.incrementAndGet();
                 try {
+                    if (taskEpoch != worldEpoch.get()) {
+                        return;
+                    }
                     long t0 = System.nanoTime();
                     section.clearDirtyMesh();
                     long[] caveCoveredMask = pyramid.computeCaveCoveredColumnMask(
@@ -131,23 +167,44 @@ public final class LodMeshWorker {
                             : null;
                     LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(
                             section, neighbors, quadProvider, caveCoveredMask, neighborBorderCaveMask, topSkyLightBorder);
+                    if (taskEpoch != worldEpoch.get()) {
+                        return;
+                    }
                     section.commitDenseToSvdag();
-                    readyMeshes.add(mesh);
+                    synchronized (quiesceLock) {
+                        if (taskEpoch != worldEpoch.get()) {
+                            return;
+                        }
+                        readyMeshes.add(new ReadyMesh(mesh, taskEpoch));
+                    }
                     double meshMs = (System.nanoTime() - t0) / 1_000_000.0;
                     double prev = avgMeshMs;
                     avgMeshMs = (prev == 0.0) ? meshMs : (prev * 0.90 + meshMs * 0.10);
                     windowMeshed.incrementAndGet();
                 } catch (Throwable e) {
-                    if (loggedMeshErrors.incrementAndGet() <= 10) {
-                        SeedgenLodMod.LOGGER.warn("Greedy meshing failed for section ({}, {}, {}, {})",
-                                section.lodLevel, section.sx, section.sy, section.sz, e);
+                    if (taskEpoch == worldEpoch.get()) {
+                        if (loggedMeshErrors.incrementAndGet() <= 10) {
+                            SeedgenLodMod.LOGGER.warn("Greedy meshing failed for section ({}, {}, {}, {})",
+                                    section.lodLevel, section.sx, section.sy, section.sz, e);
+                        }
+                        pyramid.requeueDirtyMesh(key);
                     }
-                    pyramid.requeueDirtyMesh(key);
                 } finally {
-                    inFlightKeys.remove(key);
-                    inFlight.decrementAndGet();
+                    inFlightKeyEpochs.remove(key, taskEpoch);
+                    inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+                    if (activeWorkers.decrementAndGet() == 0) {
+                        synchronized (quiesceLock) {
+                            quiesceLock.notifyAll();
+                        }
+                    }
                 }
             });
+            try {
+                executor.execute(task);
+            } catch (RejectedExecutionException e) {
+                inFlightKeyEpochs.remove(key, taskEpoch);
+                inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+            }
         }
     }
 
@@ -167,14 +224,19 @@ public final class LodMeshWorker {
     ) {
         int uploaded = 0;
         long startNs = System.nanoTime();
+        long curEpoch = worldEpoch.get();
         while (uploaded < maxPerFrame) {
             if (uploaded >= 4 && (System.nanoTime() - startNs) >= budgetNs) {
                 break;
             }
-            LodGreedyMesher.SectionMeshData mesh = readyMeshes.poll();
-            if (mesh == null) {
+            ReadyMesh entry = readyMeshes.poll();
+            if (entry == null) {
                 break;
             }
+            if (entry.epoch() != curEpoch) {
+                continue;
+            }
+            LodGreedyMesher.SectionMeshData mesh = entry.mesh();
             long secKey = LodWorldPyramid.packKey(mesh.lodLevel(), mesh.sx(), mesh.sy(), mesh.sz());
             if (pyramid.getSection(secKey) == null) {
                 pyramid.markSectionMeshCompleted(secKey);
@@ -215,6 +277,14 @@ public final class LodMeshWorker {
         return inFlight.get();
     }
 
+    public int getActiveWorkerCount() {
+        return activeWorkers.get();
+    }
+
+    public long getWorldEpoch() {
+        return worldEpoch.get();
+    }
+
     public int getReadyMeshCount() {
         return readyMeshes.size();
     }
@@ -239,11 +309,48 @@ public final class LodMeshWorker {
     }
 
     public void clearQueue() {
-        readyMeshes.clear();
+        synchronized (quiesceLock) {
+            worldEpoch.incrementAndGet();
+            readyMeshes.clear();
+        }
+        List<Runnable> dropped = new ArrayList<>();
+        executor.getQueue().drainTo(dropped);
+        for (Runnable r : dropped) {
+            if (r instanceof MeshTask mt) {
+                inFlightKeyEpochs.remove(mt.key, mt.epoch);
+                inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
+            }
+        }
+    }
+
+    public boolean clearQueueAndQuiesce(long timeoutMs) {
+        clearQueue();
+        long deadlineNs = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        boolean interrupted = false;
+        synchronized (quiesceLock) {
+            while (activeWorkers.get() > 0) {
+                long remainingNs = deadlineNs - System.nanoTime();
+                if (remainingNs <= 0L) {
+                    break;
+                }
+                long waitMs = remainingNs / 1_000_000L;
+                int waitNanos = (int) (remainingNs % 1_000_000L);
+                try {
+                    quiesceLock.wait(waitMs, waitNanos);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            readyMeshes.clear();
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return activeWorkers.get() == 0;
     }
 
     public void shutdown() {
-        readyMeshes.clear();
+        clearQueue();
         executor.shutdownNow();
     }
 }
