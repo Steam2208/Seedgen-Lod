@@ -68,14 +68,17 @@ public final class LodQuadTree {
         boolean wasSplit;
         boolean cutDrawSelf;
         boolean lastPushedCutDraw;
-        int minSurfaceY = -64;
-        int maxSurfaceY = 128;
+        boolean hasMeasuredYBounds;
+        int minSurfaceY;
+        int maxSurfaceY;
 
-        ColumnNode(int level, int sx, int sz) {
+        ColumnNode(int level, int sx, int sz, int defaultMinY, int defaultMaxY) {
             this.level = level;
             this.sx = sx;
             this.sz = sz;
             this.colKey = LodWorldPyramid.packKey(level, sx, 0, sz);
+            this.minSurfaceY = defaultMinY;
+            this.maxSurfaceY = defaultMaxY;
         }
 
         public boolean isGpuReady() {
@@ -139,6 +142,8 @@ public final class LodQuadTree {
     private volatile int pinnedFocusChunkZ = 0;
     private volatile int pinnedFocusRadiusChunks = 0;
     private volatile boolean spyglassZoomActive = false;
+    private int worldMinY = -64;
+    private int worldMaxY = 320;
 
     public LodQuadTree() {
         for (int i = 0; i <= MAX_LEVEL; i++) {
@@ -285,6 +290,43 @@ public final class LodQuadTree {
         return 1.0f + (float) (falloff * (2.0 + zoomScale * 1.15));
     }
 
+    public static int computeRootSpan(float maxLodDistBlocks) {
+        if (!Float.isFinite(maxLodDistBlocks) || maxLodDistBlocks <= 0.0f) {
+            return 1;
+        }
+        int rootSize = 16 << MAX_LEVEL; // 2048
+        long needed = (long) Math.ceil((maxLodDistBlocks + rootSize) / (double) rootSize);
+        // Bound only to stay well within 24-bit packed section coordinates and avoid signed-int overflow.
+        return (int) Math.max(1L, Math.min(4096L, needed));
+    }
+
+    public synchronized void setWorldYBounds(int minWorldY, int maxWorldY) {
+        if (minWorldY > maxWorldY) {
+            return;
+        }
+        if (this.worldMinY == minWorldY && this.worldMaxY == maxWorldY) {
+            return;
+        }
+        this.worldMinY = minWorldY;
+        this.worldMaxY = maxWorldY;
+        for (int i = 0; i <= MAX_LEVEL; i++) {
+            for (ColumnNode node : levels[i].values()) {
+                if (!node.hasMeasuredYBounds) {
+                    node.minSurfaceY = minWorldY;
+                    node.maxSurfaceY = maxWorldY;
+                }
+            }
+        }
+    }
+
+    public synchronized int getWorldMinY() {
+        return worldMinY;
+    }
+
+    public synchronized int getWorldMaxY() {
+        return worldMaxY;
+    }
+
     public synchronized void setColumnYBounds(int level, int sx, int sz, int minY, int maxY) {
         if (level < 0 || level > MAX_LEVEL || minY > maxY) {
             return;
@@ -295,16 +337,24 @@ public final class LodQuadTree {
         }
         node.minSurfaceY = minY;
         node.maxSurfaceY = maxY;
+        node.hasMeasuredYBounds = true;
         ColumnNode cur = node.parent;
         while (cur != null) {
             boolean changed = false;
-            if (minY < cur.minSurfaceY) {
+            if (!cur.hasMeasuredYBounds) {
                 cur.minSurfaceY = minY;
-                changed = true;
-            }
-            if (maxY > cur.maxSurfaceY) {
                 cur.maxSurfaceY = maxY;
+                cur.hasMeasuredYBounds = true;
                 changed = true;
+            } else {
+                if (minY < cur.minSurfaceY) {
+                    cur.minSurfaceY = minY;
+                    changed = true;
+                }
+                if (maxY > cur.maxSurfaceY) {
+                    cur.maxSurfaceY = maxY;
+                    changed = true;
+                }
             }
             if (!changed) {
                 break;
@@ -319,7 +369,7 @@ public final class LodQuadTree {
         if (existing != null) {
             return existing;
         }
-        ColumnNode node = new ColumnNode(level, sx, sz);
+        ColumnNode node = new ColumnNode(level, sx, sz, worldMinY, worldMaxY);
         levels[level].put(colKey, node);
         if (level < MAX_LEVEL) {
             int psx = Math.floorDiv(sx, 2);
@@ -501,13 +551,38 @@ public final class LodQuadTree {
             @Nullable VanillaChunkCoverage vanillaCoverage,
             @Nullable CutDrawConsumer syncConsumer
     ) {
+        evaluateCut(
+                camX, camY, camZ, maxLodDistBlocks, vanillaCutoffBlocks, effectiveFocal,
+                splitSseThreshold, mergeSseThreshold, frustumPlanes, focusTarget,
+                maxLod0SplitDistBlocks, vanillaCoverage, worldMinY, worldMaxY, syncConsumer
+        );
+    }
+
+    public synchronized void evaluateCut(
+            double camX,
+            double camY,
+            double camZ,
+            float maxLodDistBlocks,
+            float vanillaCutoffBlocks,
+            float effectiveFocal,
+            float splitSseThreshold,
+            float mergeSseThreshold,
+            @Nullable Vector4f[] frustumPlanes,
+            @Nullable FocusTarget focusTarget,
+            float maxLod0SplitDistBlocks,
+            @Nullable VanillaChunkCoverage vanillaCoverage,
+            int minWorldY,
+            int maxWorldY,
+            @Nullable CutDrawConsumer syncConsumer
+    ) {
+        setWorldYBounds(minWorldY, maxWorldY);
         demandScratch.clear();
         demandPoolCursor = 0;
 
         int rootSize = 16 << MAX_LEVEL; // 2048
         int camRootX = Math.floorDiv((int) Math.floor(camX), rootSize);
         int camRootZ = Math.floorDiv((int) Math.floor(camZ), rootSize);
-        int rootSpan = Math.max(1, Math.min(8, (int) Math.ceil((maxLodDistBlocks + rootSize) / (double) rootSize)));
+        int rootSpan = computeRootSpan(maxLodDistBlocks);
 
         for (int rz = camRootZ - rootSpan; rz <= camRootZ + rootSpan; rz++) {
             for (int rx = camRootX - rootSpan; rx <= camRootX + rootSpan; rx++) {
@@ -595,8 +670,10 @@ public final class LodQuadTree {
             return;
         }
 
-        int boundMinY = Math.min(-64, node.minSurfaceY - 8);
-        int boundMaxY = Math.max(80, node.maxSurfaceY + 16);
+        int nodeMinY = node.hasMeasuredYBounds ? node.minSurfaceY : worldMinY;
+        int nodeMaxY = node.hasMeasuredYBounds ? node.maxSurfaceY : worldMaxY;
+        int boundMinY = Math.min(worldMinY, nodeMinY - 8);
+        int boundMaxY = Math.max(worldMaxY, nodeMaxY + 16);
         boolean inFrustum = frustumPlanes == null || isColumnApproxInFrustum(
                 (float) (minX - camX), (float) (boundMinY - camY), (float) (minZ - camZ),
                 (float) (maxX - camX), (float) (boundMaxY - camY), (float) (maxZ - camZ),
@@ -617,16 +694,16 @@ public final class LodQuadTree {
             if (inFrustum) {
                 sortDistSq = (float) fDistSq;
             }
-            double relY = ((node.minSurfaceY + node.maxSurfaceY) * 0.5) - camY;
+            double relY = ((nodeMinY + nodeMaxY) * 0.5) - camY;
             double lenSq = relCenterX * relCenterX + relY * relY + relCenterZ * relCenterZ;
             double dot = relCenterX * focusTarget.lookX() + relY * focusTarget.lookY() + relCenterZ * focusTarget.lookZ();
             inCenterCone = dot > 0.0 && (dot * dot) >= lenSq * 0.9840; // ~7.25 deg center cone
         }
 
         float distToAabb3D = computeNodeDist3D(
-                camX, camY, camZ, node.level, node.sx, node.sz, node.minSurfaceY, node.maxSurfaceY);
+                camX, camY, camZ, node.level, node.sx, node.sz, nodeMinY, nodeMaxY);
         float focusMult = computeFocusSseMultiplier(
-                camX, camY, camZ, minX, minZ, maxX, maxZ, node.minSurfaceY, node.maxSurfaceY, focusTarget);
+                camX, camY, camZ, minX, minZ, maxX, maxZ, nodeMinY, nodeMaxY, focusTarget);
         boolean inMonitorFrustum = (frustumPlanes != null && inFrustum && focusTarget != null && focusTarget.active() && distToAabb3D <= 1500.0f);
         if (inMonitorFrustum) {
             float rawZoomBoost = Math.max(1.0f, focusTarget.zoomFactor() * 0.85f);
@@ -827,6 +904,8 @@ public final class LodQuadTree {
         demandScratch.clear();
         demandPoolCursor = 0;
         latestDemandKeys = new long[0];
+        worldMinY = -64;
+        worldMaxY = 320;
     }
 
     /**

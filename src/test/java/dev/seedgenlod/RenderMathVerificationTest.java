@@ -1047,4 +1047,56 @@ final class RenderMathVerificationTest {
         assertEquals(1.5, dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(2.0, 0.0, 1.5, 0.05));
     }
 
+    @Test
+    void quadTreeAndGazeFocusUseDynamicWorldYBoundsAndLongRangeDistance() {
+        // 1. LodQuadTree rootSpan scales dynamically past the legacy hardcoded cap of 8 (>16 km horizon)
+        assertEquals(17, dev.seedgenlod.lod.LodQuadTree.computeRootSpan(32768.0f));
+        dev.seedgenlod.lod.LodQuadTree qt = new dev.seedgenlod.lod.LodQuadTree();
+        qt.evaluateCut(
+                0.0, 64.0, 0.0, 24576.0f, 0.0f,
+                dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_SPLIT_SSE,
+                dev.seedgenlod.lod.LodQuadTree.DEFAULT_MERGE_SSE,
+                null, null, Float.POSITIVE_INFINITY, null,
+                -512, 1024, null
+        );
+        // Root (7, 10, 0) spans x=[20480..22528), well beyond 8*2048=16384 blocks
+        var farRoot = qt.getNode(7, 10, 0);
+        assertNotNull(farRoot, "Quadtree must create LOD7 roots dynamically beyond 8-root span");
+        assertEquals(-512, farRoot.getMinSurfaceY(), "Default node minSurfaceY must match dynamic worldMinY");
+        assertEquals(1024, farRoot.getMaxSurfaceY(), "Default node maxSurfaceY must match dynamic worldMaxY");
+
+        // 2. GazeFocusTracker raymarch exceeds 8192m when maxDistBlocks is larger and honors dynamic minWorldY
+        dev.seedgenlod.lod.GazeFocusTracker.HeightSampler deepValley = (wx, wz) -> -200;
+        double[] farHit = dev.seedgenlod.lod.GazeFocusTracker.raymarchTerrainPoint(
+                0.0, 200.0, 0.0,
+                12000.0f, -400.0f, 0.0f,
+                16384.0f, -512, deepValley
+        );
+        assertNotNull(farHit, "Raymarch must reach distant deep terrain beyond 8192m and below Y=-64");
+        assertEquals(true, farHit[0] > 9000.0 && farHit[0] <= 16384.0, "Hit X must lie beyond 8192m: " + farHit[0]);
+        assertEquals(-200.0, farHit[1], 1e-6);
+
+        // 3. Underground GazeFocusTracker normalizes look vector and clamps to dynamic [minWorldY, maxWorldY]
+        dev.seedgenlod.lod.GazeFocusTracker tracker = new dev.seedgenlod.lod.GazeFocusTracker();
+        var deepTarget = tracker.update(
+                true, true, 12.0f,
+                0.0, -300.0, 0.0,
+                0.0f, -10.0f, 10.0f, // unnormalized diagonal
+                1024.0f, 3, deepValley, 20_000L, true, -512, 1024
+        );
+        assertEquals(true, deepTarget.active());
+        double expectedDist = 160.0;
+        double expectedOffset = expectedDist / Math.sqrt(2.0);
+        assertEquals(-300.0 - expectedOffset, deepTarget.y(), 1.0,
+                "Underground focus must normalize look vector and allow Y below legacy -60 clamp");
+        assertEquals(expectedOffset, deepTarget.z(), 1.0,
+                "Underground focus Z must use normalized look vector");
+        double lookMag = Math.sqrt(
+                deepTarget.lookX() * deepTarget.lookX()
+                        + deepTarget.lookY() * deepTarget.lookY()
+                        + deepTarget.lookZ() * deepTarget.lookZ());
+        assertEquals(1.0, lookMag, 1e-4, "FocusTarget look vector must be normalized");
+    }
+
 }

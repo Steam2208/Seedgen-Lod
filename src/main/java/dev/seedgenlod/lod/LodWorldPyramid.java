@@ -182,6 +182,14 @@ public final class LodWorldPyramid implements AutoCloseable {
         this.seaLevel = seaLevel;
     }
 
+    public int getMinWorldY() {
+        return minWorldY.get();
+    }
+
+    public int getMaxWorldY() {
+        return maxWorldY.get();
+    }
+
     public void requeueDirtyMesh(long key) {
         markSectionMeshDirty(key);
     }
