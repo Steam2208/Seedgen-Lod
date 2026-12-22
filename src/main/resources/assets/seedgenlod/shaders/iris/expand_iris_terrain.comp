@@ -83,7 +83,6 @@ uniform float u_ShadowFarSpan;
 uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
-uniform uint u_VanillaLoadedMask[128];
 
 bool isVanillaChunkCovered(int cx, int cz) {
     int dx = cx - u_VanillaMaskOrigin.x;
