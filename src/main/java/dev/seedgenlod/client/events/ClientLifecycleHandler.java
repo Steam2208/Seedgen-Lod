@@ -50,6 +50,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * chunk ingest scheduling, fog extension, render dispatch, and world logout cleanup.
  */
 public final class ClientLifecycleHandler {
+    @javax.annotation.Nullable
+    private static volatile ClientLifecycleHandler activeInstance;
+
     private final SeedgenManager seedgenManager;
     private final LodWorldPyramid lodPyramid;
     private final LodMeshWorker meshWorker;
@@ -67,7 +70,7 @@ public final class ClientLifecycleHandler {
     private final AtomicBoolean shutdownDone = new AtomicBoolean(false);
 
     private String lastStorageKey;
-    private boolean visualBakeReady = false;
+    private volatile boolean visualBakeReady = false;
     private boolean worldBakeScheduled = false;
 
     public ClientLifecycleHandler(
@@ -93,7 +96,20 @@ public final class ClientLifecycleHandler {
             t.setPriority(Thread.NORM_PRIORITY - 1);
             return t;
         });
+        activeInstance = this;
         NeoForge.EVENT_BUS.addListener(this::onGameShuttingDown);
+    }
+
+    public static void requestVisualRebake() {
+        ClientLifecycleHandler handler = activeInstance;
+        if (handler != null) {
+            handler.invalidateVisualBake();
+        }
+    }
+
+    public void invalidateVisualBake() {
+        clientVisualBake.invalidate();
+        visualBakeReady = false;
     }
 
     public void onRegisterClientReloadListeners(RegisterClientReloadListenersEvent event) {
@@ -279,6 +295,9 @@ public final class ClientLifecycleHandler {
     public void onGameShuttingDown(GameShuttingDownEvent event) {
         if (!shutdownDone.compareAndSet(false, true)) {
             return;
+        }
+        if (activeInstance == this) {
+            activeInstance = null;
         }
         worldEpoch.incrementAndGet();
         DirtyChunkRefreshQueue.INSTANCE.clear();

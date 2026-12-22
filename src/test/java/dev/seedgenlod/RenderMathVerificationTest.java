@@ -1034,4 +1034,17 @@ final class RenderMathVerificationTest {
         }
     }
 
+    @Test
+    void configDoubleSliderSnapsWithoutIeee754Noise() {
+        for (int i = 0; i <= 30; i++) {
+            double raw = i * 0.05;
+            double snapped = dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(raw, 0.0, 1.5, 0.05);
+            String expected = new java.math.BigDecimal("0.05").multiply(java.math.BigDecimal.valueOf(i)).stripTrailingZeros().toPlainString();
+            String actual = java.math.BigDecimal.valueOf(snapped).stripTrailingZeros().toPlainString();
+            assertEquals(expected, actual, "Step " + i + " must round cleanly without IEEE-754 drift");
+        }
+        assertEquals(0.0, dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(-0.5, 0.0, 1.5, 0.05));
+        assertEquals(1.5, dev.seedgenlod.client.ui.SeedgenConfigScreen.snapDoubleToStep(2.0, 0.0, 1.5, 0.05));
+    }
+
 }

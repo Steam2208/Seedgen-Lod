@@ -2,6 +2,7 @@ package dev.seedgenlod.client.ui;
 
 import dev.seedgenlod.Config;
 import dev.seedgenlod.ServerConfig;
+import dev.seedgenlod.client.events.ClientLifecycleHandler;
 import dev.seedgenlod.compat.iris.IrisCompat;
 import dev.seedgenlod.lod.LodDetailPreset;
 import net.minecraft.client.Minecraft;
@@ -28,6 +29,7 @@ import net.minecraft.util.Mth;
 import net.neoforged.neoforge.common.ModConfigSpec;
 import org.jetbrains.annotations.Nullable;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -42,12 +44,15 @@ public final class SeedgenConfigScreen extends Screen {
     private static final int FOOTER_HEIGHT = 33;
 
     private final Screen parent;
-    private final HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this, 24, FOOTER_HEIGHT);
     private final TabManager tabManager = new TabManager(this::addRenderableWidget, this::removeWidget);
     private final List<PendingEntry<?>> pendingEntries = new ArrayList<>();
 
     @Nullable
+    private HeaderAndFooterLayout layout;
+    @Nullable
     private TabNavigationBar tabNavigationBar;
+    @Nullable
+    private Button doneButton;
     private int selectedTabIndex = 0;
 
     public SeedgenConfigScreen(Screen parent) {
@@ -58,6 +63,7 @@ public final class SeedgenConfigScreen extends Screen {
     @Override
     protected void init() {
         pendingEntries.clear();
+        this.layout = new HeaderAndFooterLayout(this, 24, FOOTER_HEIGHT);
 
         OptionsTab generalTab = buildGeneralTab();
         OptionsTab shadowsTab = buildShadowsQualityTab();
@@ -73,13 +79,14 @@ public final class SeedgenConfigScreen extends Screen {
         footer.addChild(Button.builder(CommonComponents.GUI_CANCEL, btn -> onCancel())
                 .width(120)
                 .build());
-        footer.addChild(Button.builder(CommonComponents.GUI_DONE, btn -> onSaveAndClose())
+        doneButton = footer.addChild(Button.builder(CommonComponents.GUI_DONE, btn -> onSaveAndClose())
                 .width(120)
                 .build());
 
         this.layout.visitWidgets(this::addRenderableWidget);
         int tabIdx = Mth.clamp(selectedTabIndex, 0, 3);
         tabNavigationBar.selectTab(tabIdx, false);
+        updateDoneButtonState();
         repositionElements();
     }
 
@@ -91,9 +98,13 @@ public final class SeedgenConfigScreen extends Screen {
             int tabBottom = tabNavigationBar.getRectangle().bottom();
             ScreenRectangle area = new ScreenRectangle(0, tabBottom, this.width, Math.max(40, this.height - FOOTER_HEIGHT - tabBottom));
             tabManager.setTabArea(area);
-            layout.setHeaderHeight(tabBottom);
+            if (layout != null) {
+                layout.setHeaderHeight(tabBottom);
+            }
         }
-        layout.arrangeElements();
+        if (layout != null) {
+            layout.arrangeElements();
+        }
     }
 
     @Override
@@ -124,10 +135,22 @@ public final class SeedgenConfigScreen extends Screen {
     }
 
     private void onSaveAndClose() {
+        for (PendingEntry<?> entry : pendingEntries) {
+            if (!entry.isValid()) {
+                updateDoneButtonState();
+                return;
+            }
+        }
+        Minecraft mc = Minecraft.getInstance();
+        boolean allowServerEdit = canEditServerConfig(mc);
         boolean clientDirty = false;
         boolean serverDirty = false;
         boolean reloadIris = false;
+        boolean rebakeVisuals = false;
         for (PendingEntry<?> entry : pendingEntries) {
+            if (entry.isServer && !allowServerEdit) {
+                continue;
+            }
             if (entry.commit()) {
                 if (entry.isServer) {
                     serverDirty = true;
@@ -138,19 +161,61 @@ public final class SeedgenConfigScreen extends Screen {
                             || entry.specValue == Config.NEAR_LOD_SHADOWS) {
                         reloadIris = true;
                     }
+                    if (entry.specValue == Config.RENDER_SMALL_PLANTS) {
+                        rebakeVisuals = true;
+                    }
                 }
             }
         }
         if (clientDirty && Config.SPEC.isLoaded()) {
             Config.SPEC.save();
         }
-        if (serverDirty && ServerConfig.SPEC.isLoaded()) {
+        if (serverDirty && allowServerEdit && ServerConfig.SPEC.isLoaded()) {
             ServerConfig.SPEC.save();
         }
-        Minecraft.getInstance().setScreen(parent);
+        if (rebakeVisuals) {
+            ClientLifecycleHandler.requestVisualRebake();
+        }
+        mc.setScreen(parent);
         if (reloadIris) {
             IrisCompat.reloadShadersIfActive();
         }
+    }
+
+    private void updateDoneButtonState() {
+        if (doneButton == null) {
+            return;
+        }
+        boolean allValid = true;
+        for (PendingEntry<?> entry : pendingEntries) {
+            if (!entry.isValid()) {
+                allValid = false;
+                break;
+            }
+        }
+        doneButton.active = allValid;
+    }
+
+    private static boolean canEditServerConfig(Minecraft mc) {
+        if (!ServerConfig.SPEC.isLoaded()) {
+            return false;
+        }
+        if (mc.isLocalServer() || mc.getSingleplayerServer() != null) {
+            return true;
+        }
+        return mc.player != null && mc.player.hasPermissions(2);
+    }
+
+    /**
+     * Snaps a slider value to an exact decimal multiple of {@code step} from {@code min}
+     * without IEEE-754 floating-point noise (e.g. {@code 0.35000000000000003}).
+     */
+    public static double snapDoubleToStep(double raw, double min, double max, double step) {
+        double safeStep = Math.max(1e-9, step);
+        long steps = Math.round((raw - min) / safeStep);
+        BigDecimal bdSnapped = BigDecimal.valueOf(min)
+                .add(BigDecimal.valueOf(safeStep).multiply(BigDecimal.valueOf(steps)));
+        return Mth.clamp(bdSnapped.doubleValue(), min, max);
     }
 
     private OptionsTab buildGeneralTab() {
@@ -199,10 +264,11 @@ public final class SeedgenConfigScreen extends Screen {
 
     private OptionsTab buildServerTab() {
         OptionsTab tab = new OptionsTab(3, Component.translatable("seedgenlod.configuration.tab.server"));
-        boolean editable = ServerConfig.SPEC.isLoaded();
+        boolean editable = canEditServerConfig(Minecraft.getInstance());
         if (!editable) {
             tab.addNotice(Component.translatable("seedgenlod.configuration.server_unavailable"));
         } else {
+            tab.addNotice(Component.literal("Experimental / Preview: server sync protocol not yet active."));
             tab.addBoolean("seedgenlod.configuration.serverLodEnabled", ServerConfig.SERVER_LOD_ENABLED, null, true);
             tab.addBoolean("seedgenlod.configuration.allowClientUploads", ServerConfig.ALLOW_CLIENT_UPLOADS, null, true);
             tab.addIntInput("seedgenlod.configuration.maxUploadKbPerSec", ServerConfig.MAX_UPLOAD_KB_PER_SEC, 32, 8192, null, true);
@@ -214,6 +280,7 @@ public final class SeedgenConfigScreen extends Screen {
         private final ModConfigSpec.ConfigValue<T> specValue;
         private final boolean isServer;
         private T value;
+        private boolean valid = true;
 
         private PendingEntry(ModConfigSpec.ConfigValue<T> specValue, T initialValue, boolean isServer) {
             this.specValue = specValue;
@@ -225,7 +292,18 @@ public final class SeedgenConfigScreen extends Screen {
             this.value = next;
         }
 
+        void setValid(boolean valid) {
+            this.valid = valid;
+        }
+
+        boolean isValid() {
+            return valid;
+        }
+
         boolean commit() {
+            if (!valid) {
+                return false;
+            }
             ModConfigSpec spec = isServer ? ServerConfig.SPEC : Config.SPEC;
             if (!spec.isLoaded()) {
                 return false;
@@ -361,12 +439,16 @@ public final class SeedgenConfigScreen extends Screen {
                     if (parsed >= min && parsed <= max) {
                         box.setTextColor(0xFFE0E0E0);
                         pending.set(parsed);
+                        pending.setValid(true);
                     } else {
                         box.setTextColor(0xFFFF5555);
+                        pending.setValid(false);
                     }
                 } catch (NumberFormatException ignored) {
                     box.setTextColor(0xFFFF5555);
+                    pending.setValid(false);
                 }
+                updateDoneButtonState();
             });
             box.setTooltip(Tooltip.create(tooltip != null
                     ? tooltip
@@ -451,9 +533,7 @@ public final class SeedgenConfigScreen extends Screen {
         }
 
         private double currentDouble() {
-            double raw = min + value * (max - min);
-            double snapped = Math.round(raw / step) * step;
-            return Mth.clamp(snapped, min, max);
+            return snapDoubleToStep(min + value * (max - min), min, max, step);
         }
     }
 
