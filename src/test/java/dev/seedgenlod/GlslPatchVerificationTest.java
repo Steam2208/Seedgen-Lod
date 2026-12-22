@@ -1053,4 +1053,13 @@ final class GlslPatchVerificationTest {
                 "deferred4", patched), "Patch must be idempotent");
     }
 
+    @Test
+    void resetPipelineHooksClearsSodiumHookActiveFlag() {
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.markSodiumHookInstalled();
+        assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.isSodiumHookActive());
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        assertFalse(dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.isSodiumHookActive(),
+                "resetPipelineHooks must clear sodiumHookActive on shader pipeline reload");
+    }
+
 }

@@ -8,9 +8,7 @@ public final class IrisMixinPlugin extends ConditionalMixinPlugin {
     @Override
     protected boolean shouldApply(String name) {
         boolean iris = FMLLoader.getLoadingModList().getModFileById("iris") != null;
-        if (name.equals("IrisSodiumProgramsMixin")
-                || name.equals("IrisCommonUniformsMixin")
-                || name.equals("IrisSamplersPipelineMixin")) {
+        if (name.equals("IrisSodiumProgramsMixin")) {
             return iris && FMLLoader.getLoadingModList().getModFileById("sodium") != null;
         }
         return iris;
