@@ -621,6 +621,41 @@ public final class LodRenderer {
         FrameState.setUniversalGbufferActive(false);
     }
 
+    public void destroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        FrameState.setUniversalGbufferActive(false);
+        cutoutSelectionThisFrame = null;
+        cutoutRenderedThisFrame = false;
+        sunShadowsUpdatedThisFrame = false;
+        quadTree.clear();
+        vanillaCoverage.clear();
+        gazeFocusTracker.clear();
+        touchedColumns.clear();
+        destroyQuietly("ShadowPipeline", shadowPipeline::destroy);
+        destroyQuietly("DhCompatPipeline", dhCompatPipeline::destroy);
+        destroyQuietly("IrisLodRenderer", irisLodRenderer::destroy);
+        destroyQuietly("VanillaLodPipeline", vanillaPipeline::destroy);
+        destroyQuietly("FrustumHiZStage", frustumHiZStage::destroy);
+        destroyQuietly("LodGpuProfiler", gpuProfiler::destroy);
+        destroyQuietly("ExpandedQuadArena", expandedQuadArena::destroy);
+        LodGpuArena currentArena = this.arena;
+        this.arena = null;
+        if (currentArena != null) {
+            destroyQuietly("LodGpuArena", currentArena::destroy);
+        }
+        initialized = false;
+    }
+
+    private static void destroyQuietly(String name, Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable t) {
+            SeedgenLodMod.LOGGER.warn("Error while destroying {}", name, t);
+        }
+    }
+
     public LodGpuProfiler getGpuProfiler() {
         return gpuProfiler;
     }

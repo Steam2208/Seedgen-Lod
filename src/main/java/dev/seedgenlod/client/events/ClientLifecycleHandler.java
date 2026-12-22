@@ -28,6 +28,8 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.GameShuttingDownEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 
 import java.nio.file.Path;
@@ -39,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -61,6 +64,7 @@ public final class ClientLifecycleHandler {
     private final AtomicInteger activeChunkIngests = new AtomicInteger(0);
     private final Object ingestQuiesceLock = new Object();
     private final AtomicLong worldEpoch = new AtomicLong(0L);
+    private final AtomicBoolean shutdownDone = new AtomicBoolean(false);
 
     private String lastStorageKey;
     private boolean visualBakeReady = false;
@@ -89,6 +93,7 @@ public final class ClientLifecycleHandler {
             t.setPriority(Thread.NORM_PRIORITY - 1);
             return t;
         });
+        NeoForge.EVENT_BUS.addListener(this::onGameShuttingDown);
     }
 
     public void onRegisterClientReloadListeners(RegisterClientReloadListenersEvent event) {
@@ -267,6 +272,30 @@ public final class ClientLifecycleHandler {
         quiesceChunkIngests(1000L);
         lodPyramid.flushDirtyToDisk();
         lodPyramid.clear();
+        lastStorageKey = null;
+        worldBakeScheduled = false;
+    }
+
+    public void onGameShuttingDown(GameShuttingDownEvent event) {
+        if (!shutdownDone.compareAndSet(false, true)) {
+            return;
+        }
+        worldEpoch.incrementAndGet();
+        DirtyChunkRefreshQueue.INSTANCE.clear();
+        DirtyChunkRefreshQueue.VANILLA_INSTANCE.clear();
+        pendingChunkIngests.clear();
+        reingestPending.clear();
+        deferredReingestChunks.clear();
+        RailwayCompat.clearActivePyramid();
+        seedgenManager.shutdown();
+        meshWorker.clearQueueAndQuiesce(2000L);
+        meshWorker.shutdown();
+        chunkIngestExecutor.shutdown();
+        quiesceChunkIngests(1000L);
+        chunkIngestExecutor.shutdownNow();
+        lodPyramid.flushDirtyToDisk();
+        lodPyramid.close();
+        lodRenderer.destroy();
         lastStorageKey = null;
         worldBakeScheduled = false;
     }
