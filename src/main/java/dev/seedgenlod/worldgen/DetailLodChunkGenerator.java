@@ -105,6 +105,19 @@ final class DetailLodChunkGenerator {
         return SCRATCH.get().borrowSectionInts();
     }
 
+    static void returnSectionInts(@Nullable Int2ObjectOpenHashMap<int[]> sections) {
+        if (sections == null || sections.isEmpty()) {
+            return;
+        }
+        DetailChunkScratch scratch = SCRATCH.get();
+        for (int[] arr : sections.values()) {
+            if (arr != null && scratch.int4096Pool.size() < MAX_POOLED_SECTION_ARRAYS) {
+                scratch.int4096Pool.addLast(arr);
+            }
+        }
+        sections.clear();
+    }
+
     static long[] borrowMaskLongs() {
         return SCRATCH.get().borrowMaskLongs();
     }
