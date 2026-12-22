@@ -61,7 +61,8 @@ final class Lod1ExactFeatureOverlay {
         AutonomousWorldGenEngine.VoxelVisualMapper visualMapper = engine.visualMapper;
         int baseCx = sx << 1;
         int baseCz = sz << 1;
-        int minBuildY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16;
+        int minBuildY = terrain.getMinY();
+        int minSectionY = Math.floorDiv(minBuildY, 16);
 
         @SuppressWarnings("unchecked")
         Int2ObjectOpenHashMap<int[]>[] quadBlocks = new Int2ObjectOpenHashMap[4];
@@ -224,7 +225,7 @@ final class Lod1ExactFeatureOverlay {
                         }
                         int waterTopY = chunkWaterTops[colIdx];
                         int fluidId = (useOrigeon && chunkOrigeonLava[colIdx]) ? origeonLavaId : engine.waterId;
-                        for (int y = sy + 1; y <= waterTopY; y++) {
+                        for (int y = Math.max(minBuildY, sy + 1); y <= waterTopY; y++) {
                             CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, fluidId, bId);
                         }
                         if (useOrigeon && chunkOrigeonSpanCount[colIdx] > 0) {
@@ -297,8 +298,8 @@ final class Lod1ExactFeatureOverlay {
                     if (palette == null || ob.state().isAir()) {
                         continue;
                     }
-                    int secY = ob.y() >> 4;
-                    if (secY < AutonomousWorldGenEngine.SECTION_SY_MIN) {
+                    int secY = Math.floorDiv(ob.y(), 16);
+                    if (secY < minSectionY) {
                         continue;
                     }
                     int lx = ob.x() & 15;
@@ -364,12 +365,13 @@ final class Lod1ExactFeatureOverlay {
         if (maxSecY == Integer.MIN_VALUE) {
             return;
         }
+        int minSy = Math.floorDiv(terrain.getMinY(), 16);
         for (int lz = 0; lz < 16; lz++) {
             int wz = baseWz + lz;
             for (int lx = 0; lx < 16; lx++) {
                 int wx = baseWx + lx;
                 int colIdx = (lz << 4) | lx;
-                int minScanSec = Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN, (chunkSurfaceYs[colIdx] >> 4) - 1);
+                int minScanSec = Math.max(minSy, (chunkSurfaceYs[colIdx] >> 4) - 1);
                 int highestY = Integer.MIN_VALUE;
                 int highestId = BlockPalette.AIR_ID;
                 outer:
