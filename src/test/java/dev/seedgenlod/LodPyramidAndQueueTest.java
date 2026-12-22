@@ -2225,4 +2225,81 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void svdagBrickPoolCloseFreesBricksOnExternalArenaAndRetainAfterReleaseIsSafe() {
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false)) {
+            long lastHandle = 0L;
+            try (SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+                int[] colors = new int[SvdagBrickPool.BRICK_VOL];
+                long[] uvs = new long[SvdagBrickPool.BRICK_VOL];
+                for (int b = 0; b < 32; b++) {
+                    Arrays.fill(colors, (LodSection.TAG_OPAQUE << 24) | (0x00102030 + b));
+                    colors[0] = (LodSection.TAG_OPAQUE << 24) | (0x00550000 + b);
+                    Arrays.fill(uvs, 100L + b);
+                    lastHandle = pool.acquire(colors, uvs, null, null);
+                    assertEquals(true, OffHeapSlabArena.isValidHandle(lastHandle));
+                }
+                assertEquals(32, pool.getUniqueBrickCount());
+                assertEquals(32, arena.getActiveBlockCount());
+
+                // Release one brick and verify retain/release on stale handle safely returns 0L without native UAF
+                pool.release(lastHandle);
+                assertEquals(31, pool.getUniqueBrickCount());
+                assertEquals(0L, pool.retain(lastHandle), "Retaining a released brick must safely return 0L");
+                pool.release(lastHandle); // idempotent no-op
+            }
+            // Closing pool with ownsArena == false must free all 31 remaining bricks while keeping arena open
+            assertEquals(0, arena.getActiveBlockCount(), "Pool close must free all bricks even when ownsArena == false");
+            assertEquals(0L, arena.getUsedBytes(), "Pool close must leak zero bytes on external arena");
+            long probe = arena.alloc(128);
+            assertEquals(true, OffHeapSlabArena.isValidHandle(probe), "External arena must remain open after pool close");
+            arena.free(probe);
+        }
+    }
+
+    @Test
+    void svdagBrickPoolConcurrentAcquireRetainReleaseMaintainsExactUniqueCount() throws Exception {
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+            int threads = 6;
+            int iterations = 250;
+            java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newFixedThreadPool(threads);
+            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+            java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>(threads);
+            for (int t = 0; t < threads; t++) {
+                final int tid = t;
+                futures.add(exec.submit(() -> {
+                    int[] colors = new int[SvdagBrickPool.BRICK_VOL];
+                    long[] uvs = new long[SvdagBrickPool.BRICK_VOL];
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    for (int i = 0; i < iterations; i++) {
+                        int key = (i % 16) + ((i % 3 == 0) ? (tid * 100) : 0);
+                        Arrays.fill(colors, (LodSection.TAG_OPAQUE << 24) | (0x00223300 + (key & 0xFF)));
+                        colors[i & 63] = (LodSection.TAG_OPAQUE << 24) | (0x00880000 + key);
+                        Arrays.fill(uvs, 1L + key);
+                        long h = pool.acquire(colors, uvs, null, null);
+                        long retained = pool.retain(h);
+                        assertEquals(h, retained);
+                        assertEquals(colors[i & 63], pool.readVoxelColor(h, i & 63));
+                        pool.release(retained);
+                        pool.release(h);
+                    }
+                }));
+            }
+            start.countDown();
+            for (var f : futures) {
+                f.get();
+            }
+            exec.shutdownNow();
+            assertEquals(0, pool.getUniqueBrickCount(), "uniqueBrickCount must return cleanly to 0 after concurrent churn");
+            assertEquals(0, arena.getActiveBlockCount(), "All native blocks must be freed after concurrent churn");
+            assertEquals(0L, arena.getUsedBytes());
+        }
+    }
+
 }
