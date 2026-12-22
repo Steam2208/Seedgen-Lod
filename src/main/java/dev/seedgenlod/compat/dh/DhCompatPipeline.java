@@ -63,6 +63,15 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     private Vec3 frameCamPos = Vec3.ZERO;
     private final Matrix4f dhViewProjScratch = new Matrix4f();
 
+    /**
+     * Computes a section-aligned DH integer render origin Y safely below {@code minBuildHeight}
+     * so unsigned DH vertex positions never clamp to 0 even in deep custom dimensions.
+     */
+    public static int computeDhOriginY(int minBuildHeight) {
+        int aligned = Math.floorDiv(minBuildHeight - 64, 16) * 16;
+        return Math.min(-512, aligned);
+    }
+
     @Override
     public boolean renderOpaque(FrameContext ctx) {
         return renderOpaque(
@@ -193,8 +202,9 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         float vanillaFar = mc.gameRenderer != null ? mc.gameRenderer.getDepthFar() : 384.0f;
         SeedgenDhCompatBridge.updateFrameMatrices(vanillaProj, vanillaFar, lodHorizon, undergroundCam, vanillaCutoffBlocks);
         int halfSpan = Math.max(4096, ((int) Math.ceil(lodHorizon / 1024.0) + 2) * 1024);
+        int minBuildY = mc.level != null ? mc.level.getMinBuildHeight() : -64;
         dhOriginX = Mth.floor(camPos.x) - halfSpan;
-        dhOriginY = -512;
+        dhOriginY = computeDhOriginY(minBuildY);
         dhOriginZ = Mth.floor(camPos.z) - halfSpan;
         frameCamPos = camPos;
         dhWidth = w;
@@ -315,9 +325,11 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         if (!ensureReady(expandedArena) || dhVaoOpaque == 0 || !SeedgenDhCompatBridge.hasShadowProgram()) {
             return;
         }
+        Minecraft mc = Minecraft.getInstance();
+        int minBuildY = mc.level != null ? mc.level.getMinBuildHeight() : -64;
         int halfSpan = Math.max(4096, ((int) Math.ceil(lodHorizon / 1024.0) + 2) * 1024);
         int shOriginX = Mth.floor(camPos.x) - halfSpan;
-        int shOriginY = -512;
+        int shOriginY = computeDhOriginY(minBuildY);
         int shOriginZ = Mth.floor(camPos.z) - halfSpan;
         int prevOriginX = dhOriginX;
         int prevOriginY = dhOriginY;

@@ -1548,7 +1548,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                     int colOff = lz << 4;
                     for (int lx = 0; lx < 16; lx++) {
                         int colIdx = colOff | lx;
-                        if (out256[colIdx] > -1500.0f) {
+                        if (out256[colIdx] != Float.NEGATIVE_INFINITY) {
                             continue;
                         }
                         for (int ly = 15; ly >= 0; ly--) {
