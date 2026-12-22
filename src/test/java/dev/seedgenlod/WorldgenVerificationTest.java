@@ -1977,4 +1977,49 @@ final class WorldgenVerificationTest {
             mgr.shutdown();
         }
     }
+
+    @Test
+    void spiralChunkQueueReachesRing7AndDeduplicatesForceEnqueuePriority() throws Exception {
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        queue.reset(0, 0, 2048);
+
+        Field ringDoneField = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.class.getDeclaredField("ringDone");
+        ringDoneField.setAccessible(true);
+        boolean[] ringDone = (boolean[]) ringDoneField.get(queue);
+        ringDone[4] = true;
+        ringDone[5] = true;
+        ringDone[6] = true;
+        ringDone[7] = false;
+
+        Method pickCoarse = dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue.class.getDeclaredMethod("pickNextCoarseRing");
+        pickCoarse.setAccessible(true);
+        assertEquals(7, pickCoarse.invoke(queue), "pickNextCoarseRing must pick ring 7 (LOD7) when rings 4..6 are done");
+        assertEquals(7, pickCoarse.invoke(queue), "Subsequent calls must still pick ring 7 while ring 7 is not done");
+
+        // Verify round-robin covers all 4 coarse rings 4, 5, 6, 7 after fresh reset
+        queue.reset(0, 0, 2048);
+        assertEquals(4, pickCoarse.invoke(queue));
+        assertEquals(5, pickCoarse.invoke(queue));
+        assertEquals(6, pickCoarse.invoke(queue));
+        assertEquals(7, pickCoarse.invoke(queue));
+
+        // Verify forceEnqueuePriority rejects duplicates across demandPending, diskPreloadPending, and backPending
+        queue.reset(0, 0, 64);
+        long demandKey = LodWorldPyramid.packKey(0, 2, 0, 2);
+        assertEquals(true, queue.enqueueDemandPriority(demandKey));
+        assertEquals(false, queue.forceEnqueuePriority(demandKey), "Duplicate in demandPending must be rejected");
+
+        long preloadKey = LodWorldPyramid.packKey(1, 3, 0, 3);
+        assertEquals(1, queue.enqueueDiskPreloadBatch(List.of(preloadKey)));
+        assertEquals(false, queue.forceEnqueuePriority(preloadKey), "Duplicate in diskPreloadPending must be rejected");
+
+        // Put a far-behind key into backPending via view-cone repartitioning
+        queue.setLookDirection(0.0f, 1.0f);
+        long behindKey = LodWorldPyramid.packKey(0, 0, 0, -20);
+        assertEquals(true, queue.forceEnqueuePriority(behindKey));
+        queue.setLookDirection(0.0f, 1.0f); // unchanged look dir; force repartition by toggling viewCone
+        queue.setViewConeEnabled(false);
+        queue.setViewConeEnabled(true);
+        assertEquals(false, queue.forceEnqueuePriority(behindKey), "Duplicate in backPending must be rejected");
+    }
 }
