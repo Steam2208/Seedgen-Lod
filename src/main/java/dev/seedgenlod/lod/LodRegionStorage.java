@@ -8,11 +8,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -38,6 +40,7 @@ public final class LodRegionStorage implements AutoCloseable {
 
     private final Object regionsLock = new Object();
     private final LinkedHashMap<Long, LodRegionFile> openRegions = new LinkedHashMap<>(32, 0.75f, true);
+    private final Map<LodRegionFile, List<LodSection>> pendingDirtySections = new ConcurrentHashMap<>();
     private final AtomicLong compactionCount = new AtomicLong(0L);
 
     public LodRegionStorage(String worldKey, String dimensionId) {
@@ -287,8 +290,13 @@ public final class LodRegionStorage implements AutoCloseable {
                     region.dataEnd = writeOffset + compressed.length;
                     if (deferTocFlush) {
                         region.tocDirty = true;
+                        pendingDirtySections.computeIfAbsent(region, k -> new ArrayList<>()).addAll(sections);
                     } else {
                         region.flushTocAndHeader();
+                        clearPendingDirtySectionsLocked(region);
+                        for (LodSection sec : sections) {
+                            sec.clearDirtyDisk();
+                        }
                         maybeCompactRegionLocked(region);
                     }
                     return;
@@ -438,11 +446,22 @@ public final class LodRegionStorage implements AutoCloseable {
         for (LodRegionFile region : openRegions.values()) {
             synchronized (region) {
                 flushIfDirtyLocked(region);
+                pendingDirtySections.remove(region);
                 region.evicted = true;
                 region.closeQuietly();
             }
         }
         openRegions.clear();
+        pendingDirtySections.clear();
+    }
+
+    private void clearPendingDirtySectionsLocked(LodRegionFile region) {
+        List<LodSection> pending = pendingDirtySections.remove(region);
+        if (pending != null) {
+            for (LodSection sec : pending) {
+                sec.clearDirtyDisk();
+            }
+        }
     }
 
     private void flushIfDirtyLocked(LodRegionFile region) {
@@ -452,6 +471,7 @@ public final class LodRegionStorage implements AutoCloseable {
         try {
             if (region.channel != null && region.channel.isOpen()) {
                 region.flushTocAndHeader();
+                clearPendingDirtySectionsLocked(region);
                 maybeCompactRegionLocked(region);
             }
         } catch (IOException e) {
@@ -474,6 +494,7 @@ public final class LodRegionStorage implements AutoCloseable {
                 openRegions.remove(rKey);
                 synchronized (cached) {
                     flushIfDirtyLocked(cached);
+                    pendingDirtySections.remove(cached);
                     cached.evicted = true;
                     cached.closeQuietly();
                 }
@@ -490,6 +511,7 @@ public final class LodRegionStorage implements AutoCloseable {
                 it.remove();
                 synchronized (eldest.getValue()) {
                     flushIfDirtyLocked(eldest.getValue());
+                    pendingDirtySections.remove(eldest.getValue());
                     eldest.getValue().evicted = true;
                     eldest.getValue().closeQuietly();
                 }

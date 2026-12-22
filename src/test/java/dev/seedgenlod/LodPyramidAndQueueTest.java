@@ -2490,4 +2490,77 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void lodColumnCodecCorruptPaletteIndexReturnsNullWithoutLeakingEarlierSections() throws Exception {
+        Class<?> codecClass = Class.forName("dev.seedgenlod.lod.LodColumnCodec");
+        Method serialize = codecClass.getDeclaredMethod("serializeColumnSections", List.class);
+        serialize.setAccessible(true);
+        Method deserialize = codecClass.getDeclaredMethod(
+                "deserializeColumnSections",
+                byte[].class, int.class, int.class, int.class, SvdagBrickPool.class, byte.class, long.class
+        );
+        deserialize.setAccessible(true);
+
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+            // 1. Serialization alone must NOT clear dirtyDisk
+            byte[] validSectionPayload;
+            try (LodSection sec0 = new LodSection(pool, 0, 1, 4, 1)) {
+                sec0.set(1, 2, 3, (LodSection.TAG_OPAQUE << 24) | 0x0044AA44, 111L);
+                sec0.set(4, 5, 6, (LodSection.TAG_OPAQUE << 24) | 0x00887766, 222L);
+                assertEquals(true, sec0.isDirtyDisk());
+                validSectionPayload = (byte[]) serialize.invoke(null, List.of(sec0));
+                assertEquals(true, sec0.isDirtyDisk(),
+                        "serializeColumnSections must not clear dirtyDisk before disk write succeeds");
+            }
+            assertEquals(0, arena.getActiveBlockCount());
+            assertEquals(0, pool.getUniqueBrickCount());
+
+            // 2. Build 2-section payloads where section 0 is valid (allocating native SVDAG bricks)
+            //    and section 1 has an out-of-bounds palette index for bpv=4, 8, and 16.
+            int[] testBpvs = {4, 8, 16};
+            for (int bpv : testBpvs) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                DataOutputStream out = new DataOutputStream(baos);
+                out.writeShort(2); // 2 sections
+                // Copy section 0 body directly (skip first 2-byte count header from validSectionPayload)
+                out.write(validSectionPayload, 2, validSectionPayload.length - 2);
+                // Append corrupted section 1 with palSize=2 and OOB palette index
+                out.writeShort(5); // sy = 5
+                out.writeByte(0);  // secFlags = 0
+                out.writeShort(2); // palSize = 2 (valid indices: 0, 1)
+                out.writeInt(0);
+                out.writeLong(0L);
+                out.writeInt((LodSection.TAG_OPAQUE << 24) | 0x00555555);
+                out.writeLong(1L);
+                out.writeByte(bpv);
+                if (bpv == 4) {
+                    byte[] grid = new byte[LodSection.VOLUME / 2];
+                    grid[0] = (byte) 0x52; // p0=2 (>= palSize=2)
+                    out.write(grid);
+                } else if (bpv == 8) {
+                    byte[] grid = new byte[LodSection.VOLUME];
+                    grid[0] = (byte) 99; // >= palSize=2
+                    out.write(grid);
+                } else {
+                    out.writeShort(500); // >= palSize=2
+                    for (int j = 1; j < LodSection.VOLUME; j++) {
+                        out.writeShort(0);
+                    }
+                }
+                out.write(new byte[32]); // refinedBytes
+                out.flush();
+
+                Object result = deserialize.invoke(
+                        null, baos.toByteArray(), 0, 1, 1, pool, LodSection.ORIGIN_SEEDGEN, 1L);
+                assertNull(result, "Out-of-bounds palette index (bpv=" + bpv + ") must return null without throwing");
+                assertEquals(0, pool.getUniqueBrickCount(),
+                        "Failed deserialize (bpv=" + bpv + ") must close earlier sections and leak 0 bricks");
+                assertEquals(0, arena.getActiveBlockCount(),
+                        "Failed deserialize (bpv=" + bpv + ") must leak 0 native arena blocks");
+                assertEquals(0L, arena.getUsedBytes());
+            }
+        }
+    }
+
 }
