@@ -173,6 +173,8 @@ public final class ClientLifecycleHandler {
                 DirtyChunkRefreshQueue.VANILLA_INSTANCE.clear();
                 lodPyramid.flushDirtyToDisk();
                 lodPyramid.clear();
+                lodPyramid.setSeaLevel(mc.level.getSeaLevel());
+                clientVisualBake.clearWorldBiomeCaches();
                 Path spWorldDir = seedgenManager.getSeedStorage().getSingleplayerWorldDir(mc);
                 Path cacheDir = LodRegionStorage.resolveDimensionCacheDir(spWorldDir, cacheWorldKey, dimKey);
                 LodRegionStorage newStorage = new LodRegionStorage(cacheDir);

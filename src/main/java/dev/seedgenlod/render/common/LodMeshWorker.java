@@ -151,8 +151,14 @@ public final class LodMeshWorker {
             inFlight.incrementAndGet();
             MeshTask task = new MeshTask(key, taskEpoch, () -> {
                 activeWorkers.incrementAndGet();
+                section.beginMesh();
+                for (LodSection neighbor : neighbors) {
+                    if (neighbor != null) {
+                        neighbor.beginMesh();
+                    }
+                }
                 try {
-                    if (taskEpoch != worldEpoch.get()) {
+                    if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                         return;
                     }
                     long t0 = System.nanoTime();
@@ -167,7 +173,7 @@ public final class LodMeshWorker {
                             : null;
                     LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(
                             section, neighbors, quadProvider, caveCoveredMask, neighborBorderCaveMask, topSkyLightBorder);
-                    if (taskEpoch != worldEpoch.get()) {
+                    if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                         return;
                     }
                     section.commitDenseToSvdag();
@@ -190,6 +196,12 @@ public final class LodMeshWorker {
                         pyramid.requeueDirtyMesh(key);
                     }
                 } finally {
+                    for (LodSection neighbor : neighbors) {
+                        if (neighbor != null) {
+                            neighbor.endMesh();
+                        }
+                    }
+                    section.endMesh();
                     inFlightKeyEpochs.remove(key, taskEpoch);
                     inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
                     if (activeWorkers.decrementAndGet() == 0) {

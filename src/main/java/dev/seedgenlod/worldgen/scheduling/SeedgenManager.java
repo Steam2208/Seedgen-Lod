@@ -707,7 +707,7 @@ public final class SeedgenManager {
         this.activeWorldKey = worldKey;
         this.activeDimension = dimension;
         this.activeSeed = seed;
-        RailwayCompat.setActivePyramid(this.lodPyramid);
+        RailwayCompat.setActivePyramid(this.lodPyramid, dimension);
         Minecraft mc = Minecraft.getInstance();
         ChunkGenerator serverGenerator = null;
         ServerLevel serverLevel = null;
