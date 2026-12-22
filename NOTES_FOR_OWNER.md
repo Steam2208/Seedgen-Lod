@@ -52,6 +52,7 @@
 
 ### `ARCHITECTURE_REFERENCE.md`
 - Описывает Seedgen/Voxy, а не текущую архитектуру. Предлагается заменить схемой пайплайнов (шаг 14 плана).
+- **Обновление:** актуальная схема пайплайнов уже обновлена (`92bdd4f` + синхронизация после `FIX_PLAN.md`); запись можно убрать при ревизии заметок.
 
 ### `logs/` в корне проекта
 - Добавлен в `.gitignore`. Папку можно удалить, если логи не нужны.
@@ -63,3 +64,11 @@
 ### Резервная копия старого jar
 - Перед деплоем после шага 8 старый `mods/seedgenlod-0.1.0.jar` сохранён в `minecraft/seedgen-lod-jar-backup/seedgenlod-0.1.0.before-restructure.jar` (вне репозитория). Если игра не стартует из-за рефакторинга, верни его в `mods/`.
 - Сборка jar: `./gradlew build` (без `--offline`: нужен `zstd-jni` для jarJar). Результат: `build/libs/seedgenlod-0.1.0.jar`.
+
+### `ReTerraForgedCompat.erodeChunk()` — мёртвый вызов в активном worldgen
+- **Класс:** `compat/reterraforged/ReTerraForgedCompat` (`erodeChunk`), единственный caller — неиспользуемый `FastLodColumnGenerator.generateExactLod0Column`.
+- **Нужно решить:** подключать эрозию ReTerraForged в активный `DetailLodChunkGenerator`/`SeedTerrainGenerator` или удалить как мёртвый код.
+
+### `VanillaChunkCoverage` GPU-маска для `renderDistance >= 32`
+- **Класс:** `lod/VanillaChunkCoverage` (CPU-сетка уже динамически расширяется для `renderDistance >= 32` в `f5124b9`), GPU-маска `u_VanillaChunkMask[128]` во всех шейдерах остаётся `64×64` (до радиуса 31 чанк).
+- **Нужно решить:** если нужна полная GPU-маска для `renderDistance >= 32` (32..64+ чанков), запланировать отдельный шаг по переводу `u_VanillaChunkMask` / `u_VanillaLoadedMask` из `uniform uint[128]` в SSBO во всех шейдерах.

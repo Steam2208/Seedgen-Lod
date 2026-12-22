@@ -1,6 +1,6 @@
 # Архитектура SeedgenLOD (актуальная карта подсистем)
 
-Мод разделён на модульные подсистемы под пакетом `dev.seedgenlod` (135 Java-классов, 19 GLSL-шейдеров, 6 mixin-конфигов, 149 JUnit 5 тестов). Целевой принцип — изолировать изменения в одной области (ванильный рендер, тени, Iris, DH-эмуляция, генерация мира, LOD-хранилище, клиентский UI) от соседних подсистем.
+Мод разделён на модульные подсистемы под пакетом `dev.seedgenlod` (134 Java-класса, 19 GLSL-шейдеров, 6 mixin-конфигов, 171 JUnit 5 тест). Целевой принцип — изолировать изменения в одной области (ванильный рендер, тени, Iris, DH-эмуляция, генерация мира, LOD-хранилище, клиентский UI) от соседних подсистем.
 
 ## Схема зависимостей
 
@@ -28,7 +28,7 @@ flowchart LR
   - `render/common/` не импортирует классы из `compat/*` и `render/vanilla/`.
   - `render/shadow/` не импортирует классы из `compat/iris/` и `compat/dh/`.
   - `lod/`, `worldgen/`, `bake/`, `structure/`, `visual/`, `memory/` не импортируют классы рендера (`render/*`) и шейдерных мостов (`compat/iris`, `compat/dh`).
-  - Опциональные моды не требуют compile-time зависимостей (всё через `CompatFlags` / `ReflectLookup` (`MethodHandle`) / `ConditionalMixinPlugin`, кроме legacy `compileOnly` jar Sodium в `build.gradle` и `java.lang.reflect` в `CreateTrackCompat`).
+  - Опциональные моды не требуют compile-time зависимостей (всё через `CompatFlags` / `ReflectLookup` (`MethodHandle`) / `ConditionalMixinPlugin`, кроме `java.lang.reflect` в `CreateTrackCompat`).
 - **Фактические связки, о которых важно помнить:**
   - `compat/dh/` и `compat/iris/` имеют взаимную зависимость (`DhCompatPipeline`/`DhCrossFoliagePass`/`DhShaderBridge`/`DhShadowBridge` → `IrisCompat`; `IrisLodRenderer` → `SeedgenDhCompatBridge`).
   - `render/vanilla/LodRenderer` напрямую оркестрирует `IrisLodRenderer`, `IrisSodiumShadowPatcher`, `IrisCompat`, `DhCompatPipeline`, `SeedgenDhCompatBridge` и `SodiumCompat`; `render/mixin/GameRendererDepthMixin` обращается к `IrisLodRenderer`.
@@ -56,7 +56,7 @@ flowchart LR
 - **`bake/`**:
   - `NoiseGraphCompiler` (координатор `DensityFunction` / `NoiseRouter`) + `SurfaceRuleCompiler`, `HeightStubChunk`, `FallbackTerrainProviders` (`BaseColumnTerrainProvider` / `ProtoSurfaceTerrainProvider`), `KarstCavesSampler` (интеграция Terra-Alpina).
   - `WorldBakeManager`, `FeatureSandboxBaker`, `BakedCacheStorage`, `BakedFingerprint`, `BakedTemplate` — запекание биомов, палитры и шаблонов деревьев с SHA-256 кэшированием.
-- **`visual/` и `visual/client/`**: `BlockPalette`, `BlockShapeKind`, `BiomeColorMap`, `BlockVisualResolver`, `BakedQuadTemplate` (`BlockColorResolver` — неиспользуемый legacy-класс); клиентский запекатель `ClientVisualBake` и `BakedModelQuadCache`.
+- **`visual/` и `visual/client/`**: `BlockPalette`, `BlockShapeKind`, `BiomeColorMap`, `BlockVisualResolver`, `BakedQuadTemplate`; клиентский запекатель `ClientVisualBake` и `BakedModelQuadCache`.
 
 ### 2. Хранение LOD, освещение, квадродерево и память (`lod/`, `memory/`)
 - **`lod/LodWorldPyramid`**: главный координатор пирамиды `LOD0..LOD7` (секционная карта, `colSyBounds`, эвикция, raycast, маски пещер/соседей, координация с диском) совместно с `LodColumnIngestor`, `LodPyramidPropagator`, `LodVoxelDownsampler`, `LodPyramidScratch`.
@@ -116,13 +116,13 @@ flowchart LR
 - `client/ui/SeedlodPerfLogger` — профилировщик CPU/GPU/GC и периодический лог производительности (`/seedlod perf`).
 
 ### 6. Тесты (`src/test/java/dev/seedgenlod/`)
-JUnit 5 набор разделён по доменам (**149 тестов**):
-- `LodPyramidAndQueueTest` (56) — упаковка ключей, пирамида/SVDAG, пропагация, эвикция, `.sreg` дисковый кэш, off-heap, спиральная и demand-очереди, блочный/небесный свет.
-- `WorldgenVerificationTest` (37) — PRNG, компилятор шума, биомы/кэш, структуры, деревья, пещеры, декорации, compat-флаги, Create/Origeon/StreamsReflowing.
-- `RenderMathVerificationTest` (26) — математика проекции/дистанции, Hi-Z, `LodQuadTree`, пресеты, подзорная труба, математика Iris/DH.
+JUnit 5 набор разделён по доменам (**171 тест**):
+- `LodPyramidAndQueueTest` (66) — упаковка ключей, пирамида/SVDAG, пропагация, эвикция, `.sreg` дисковый кэш, off-heap, спиральная и demand-очереди, блочный/небесный свет.
+- `WorldgenVerificationTest` (42) — PRNG, компилятор шума, биомы/кэш, структуры, деревья, пещеры, декорации, compat-флаги, Create/Origeon/StreamsReflowing.
+- `RenderMathVerificationTest` (30) — математика проекции/дистанции, Hi-Z, `LodQuadTree`, пресеты, подзорная труба, математика Iris/DH, `LodMeshWorker` и UI-слайдеры.
 - `LodMesherVerificationTest` (13) — `LodGreedyMesher`, шаблоны моделей и маски.
-- `ShaderResourcesVerificationTest` (10) — контракты 19 шейдеров, конфигов миксинов и профайлера.
-- `GlslPatchVerificationTest` (7) — инъекции и патчинг GLSL в `IrisSodiumShadowPatcher`.
+- `ShaderResourcesVerificationTest` (12) — контракты 19 шейдеров, конфигов миксинов, shadow-адаптера и профайлера.
+- `GlslPatchVerificationTest` (8) — инъекции и патчинг GLSL в `IrisSodiumShadowPatcher`.
 
 ---
 

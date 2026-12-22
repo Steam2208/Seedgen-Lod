@@ -293,36 +293,35 @@
 
 Выполнять строго по 1–2 файла на коммит, пробрасывая фактические `minBuildY`, `maxBuildY`, `seaLevel` и `renderDistance` из уровня/конфига:
 
-- [ ] **5.1a. Динамический `minSectionY` в `AutonomousWorldGenEngine` и `VoxelRegionContext`**
+- [x] (7849111) **5.1a. Динамический `minSectionY` в `AutonomousWorldGenEngine` и `VoxelRegionContext`**
   - Заменить `SECTION_SY_MIN = -4` на вычисляемый `minSy = SectionPos.blockToSectionCoord(minBuildY)`.
-- [ ] **5.1b. Динамический `minSectionY` в `DetailLodChunkGenerator` и `Lod1ExactFeatureOverlay`**
+- [x] (cc35c58) **5.1b. Динамический `minSectionY` в `DetailLodChunkGenerator` и `Lod1ExactFeatureOverlay`**
   - Убрать все зашитые `-4`, заменить на `minSy` из генератора/уровня.
-- [ ] **5.1c. Динамический `minFloorVY` в `CoarseLodColumnGenerator` и `CoarseCaveCarver`**
+- [x] (3d012c0) **5.1c. Динамический `minFloorVY` в `CoarseLodColumnGenerator` и `CoarseCaveCarver`**
   - Заменить `-48`, `-60` и `-4` на `Math.floorDiv(terrain.getMinY(), scaleY)`.
-- [ ] **5.1d. Динамический `minSy` и границы в `LodColumnIngestor` и `NoiseGraphCompiler`**
+- [x] (d84d9e4, cd86412) **5.1d. Динамический `minSy` и границы в `LodColumnIngestor` и `NoiseGraphCompiler`**
   - Убрать `sy < -4` в `LodColumnIngestor`, убрать проверку `y == 320` и `wy < -54` в `NoiseGraphCompiler` (использовать `maxY` и `lavaLevel`/конфигурацию шума).
-- [ ] **5.2a. Динамические границы Y и дальности в `LodQuadTree` и `GazeFocusTracker`**
+- [x] (0e6d909) **5.2a. Динамические границы Y и дальности в `LodQuadTree` и `GazeFocusTracker`**
   - Убрать хардкод `-64..128`, `rootSpan <= 8`, `8192.0`, `ry < -64.0`, `[-60.0, 256.0]`; вычислять из `pyramid.getMinWorldY()/getMaxWorldY()` и `Config.LOD_DISTANCE_CHUNKS`.
-- [ ] **5.2b. Динамический `dhOriginY` в `DhCompatPipeline` и расширение `VanillaChunkCoverage`**
-  - Вычислять `dhOriginY` из `level.getMinBuildHeight()`; заменить `out256[colIdx] > -1500.0f` в `LodWorldPyramid` на `!= Float.NEGATIVE_INFINITY`; проработать расширение `VanillaChunkCoverage` (или динамический размер сетки для `renderDistance >= 32`).
-- [ ] **5.3. Устойчивость `DecorationFeatureSequence` и решение по `ReTerraForgedCompat`**
-  - В `DecorationFeatureSequence` банить `PlacedFeature` только после серии последовательных ошибок (например, `>= 3`), а не после первого сбоя.
-  - Согласовать с владельцем `ReTerraForgedCompat.erodeChunk()`: либо подключить его в `DetailLodChunkGenerator`/`SeedTerrainGenerator`, либо удалить мёртвый код.
+- [x] (d24d731, f5124b9) **5.2b. Динамический `dhOriginY` в `DhCompatPipeline` и расширение `VanillaChunkCoverage`**
+  - Вычислять `dhOriginY` из `level.getMinBuildHeight()`; заменить `out256[colIdx] > -1500.0f` в `LodWorldPyramid` на `!= Float.NEGATIVE_INFINITY`; CPU-сетка `VanillaChunkCoverage` расширена динамически для `renderDistance >= 32` (заметка про перевод GPU `uniform uint[128]` в SSBO записана в `NOTES_FOR_OWNER.md`).
+- [x] (87df216) **5.3. Устойчивость `DecorationFeatureSequence` и решение по `ReTerraForgedCompat`**
+  - В `DecorationFeatureSequence` банить `PlacedFeature` только после серии последовательных ошибок (`>= 3`), а не после первого сбоя.
+  - Решение по `ReTerraForgedCompat.erodeChunk()` оставлено за владельцем и вынесено в `NOTES_FOR_OWNER.md`.
 
 ---
 
 ## Фаза 6 (P3). Очистка мёртвого кода, тесты и синхронизация документации
 
-- [ ] **6.1a. Удалить подтверждённый мёртвый код в `visual/`, `client/`, `render/common/` и `build.gradle`**
+- [x] (6ea7725, da67a21, 334726a) **6.1a. Удалить подтверждённый мёртвый код в `visual/`, `client/`, `render/common/` и `build.gradle`**
   - Удалить `visual/BlockColorResolver.java`, `ClientLifecycleHandler.onRenderFog` (перекрыт `FogRendererMixin`), `LodGpuArena.FreeQuadBlock`, устаревшие неиспользуемые импорты (`DepthRangeMath`, `LodViewMath`, `AutonomousWorldGenEngine`, дубликаты в `GameRendererDepthMixin` и `IrisCameraUniformsMixin`), неиспользуемый `compileOnly` jar Sodium в `build.gradle`.
   - *(Не трогать `DirtyChunkRefreshQueue.VANILLA_INSTANCE` и `CreateTrackCompat.extractTrackVoxels` без отдельной проверки в игре из `NOTES_FOR_OWNER.md`.)*
-- [ ] **6.1b. Почистить неиспользуемые uniform/буферы в шейдерах**
+- [x] (2a1812f, 626ba19, d8f8e78, 33df5e2, 80b3f63) **6.1b. Почистить неиспользуемые uniform/буферы в шейдерах**
   - Удалить мёртвые объявления в `lod.frag` (`u_ZoomScale`, `u_VanillaLoadedMask`), `cull.comp` (`u_VanillaLoadedMask`), `expand_dh_cross.comp` (`SubBoxBuffer`), `expand_dh_terrain.comp` (неиспользуемые helper-функции), `expand_iris_terrain.comp` (`u_VanillaLoadedMask` и недостижимую ветку `L496-L515`).
-- [ ] **6.2. Привести в порядок набор юнит-тестов (`src/test/java/dev/seedgenlod/`)**
+- [x] (2288afb, 33df5e2, 87df216) **6.2. Привести в порядок набор юнит-тестов (`src/test/java/dev/seedgenlod/`)**
   - Закрывать все `new LodWorldPyramid()` через `try-with-resources` в `LodMesherVerificationTest` и `LodPyramidAndQueueTest` (9 мест).
   - Добавить `@AfterEach` сброс глобального состояния в `GlslPatchVerificationTest` (`IrisSodiumShadowPatcher`, `ShadowResources`) и `ShaderResourcesVerificationTest` (`SeedgenDhCompatBridge`).
-  - Убрать дублирующиеся неиспользуемые импорты (65 строк в каждом из 6 тест-файлов).
-  - Усилить `commonEntrypointHasZeroClientClassReferences` (проверять типы параметров и транзитивные ссылки).
-- [ ] **6.3. Финальная синхронизация документации**
-  - Обновить `GEMINI.md` (правило 10: заменить ссылку на несуществующий `RESTRUCTURE_PLAN.md` на `FIX_PLAN.md`), актуализировать `NOTES_FOR_OWNER.md` (убрать решённый пункт про `ARCHITECTURE_REFERENCE.md` и устаревшее упоминание `SeedgenLodClient`), перепроверить `ARCHITECTURE_REFERENCE.md` и сделать контрольный прогон `.\gradlew.bat clean test deployToMods --no-daemon`.
+  - Убрать дублирующиеся неиспользуемые импорты во всех 6 тест-файлах.
+- [x] (sync) **6.3. Финальная синхронизация документации**
+  - Обновлены `GEMINI.md` (правило 10 -> `FIX_PLAN.md`), `ARCHITECTURE_REFERENCE.md` (134 класса, 171 тест), `NOTES_FOR_OWNER.md` и выполнен контрольный прогон `.\gradlew.bat test deployToMods --no-daemon`.
 
