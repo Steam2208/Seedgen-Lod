@@ -1,99 +1,137 @@
-# Архитектура SeedgenLOD (модульные пайплайны)
+# Архитектура SeedgenLOD (актуальная карта подсистем)
 
-Мод разделён на изолированные подсистемы и пайплайны под пакетом `dev.seedgenlod`, чтобы правки в одной области (тени, шейдеры Iris, DH-совместимость, генерация мира, LOD-хранилище или UI) не требовали изменений в соседних подсистемах.
+Мод разделён на модульные подсистемы под пакетом `dev.seedgenlod` (135 Java-классов, 19 GLSL-шейдеров, 6 mixin-конфигов, 149 JUnit 5 тестов). Целевой принцип — изолировать изменения в одной области (ванильный рендер, тени, Iris, DH-эмуляция, генерация мира, LOD-хранилище, клиентский UI) от соседних подсистем.
 
 ## Схема зависимостей
 
 ```mermaid
 flowchart LR
     Client["client/ (events, commands, ui)"] --> Render["render/vanilla + render/common"]
-    Client --> Worldgen["worldgen/ + lod/"]
-    Render --> Pipeline["LodRenderPipeline / PipelineSelector"]
+    Client --> Worldgen["worldgen/ + lod/ + visual/client/"]
+    Render --> Pipeline["LodRenderPipeline / PipelineSelector (render/common/)"]
     Pipeline --> VanillaPipe["VanillaLodPipeline (render/vanilla/)"]
     Pipeline --> IrisPipe["IrisLodRenderer (compat/iris/)"]
-    Pipeline --> DhPipe["DhCompatPipeline (compat/dh/)"]
+    Pipeline --> DhPipe["DhCompatPipeline + DhCrossFoliagePass (compat/dh/)"]
     Render --> Shadow["ShadowPipeline (render/shadow/)"]
-    Render --> Common["render/common/ (FrustumHiZ, Mesher, Math)"]
-    Compat["compat/{iris,dh,create,railways,reterraforged,streamsreflowing}"] --> CompatCommon["compat/common/ (ModCompat, ReflectLookup, CompatFlags)"]
+    Render --> Common["render/common/ (FrustumHiZ, Mesher, Arena, Math)"]
+    DhPipe <--> IrisPipe
+    Compat["compat/{iris,dh,sodium,origeon,streamsreflowing,create,railways,reterraforged}"] --> CompatCommon["compat/common/ (ModCompat, ReflectLookup, CompatFlags)"]
     Worldgen --> Bake["bake/ + structure/ + visual/"]
-    Worldgen --> Lod["lod/ + memory/"]
+    Worldgen <--> Lod["lod/ + memory/"]
+    Worldgen --> WorldCompat["compat/{origeon,streamsreflowing,reterraforged,railways}"]
+    Lod --> CreateCompat["compat/create/"]
     Common --> Lod
 ```
 
-### Инварианты зависимостей
-- `render/common/` не импортирует классы из `compat/*`.
-- `lod/` и `worldgen/` не импортируют классы рендера (`render/*`) или шейдерных мостов (`compat/iris`, `compat/dh`).
-- `render/shadow/` не имеет обратных зависимостей на `compat/iris/`.
-- Все опциональные моды изолированы в `compat/<mod>/`, защищены через `CompatFlags` / `ReflectLookup` (`MethodHandle`) / `ConditionalMixinPlugin` и не требуют compile-time зависимостей.
+### Инварианты и фактические границы
+- **Соблюдаемые инварианты:**
+  - `render/common/` не импортирует классы из `compat/*` и `render/vanilla/`.
+  - `render/shadow/` не импортирует классы из `compat/iris/` и `compat/dh/`.
+  - `lod/`, `worldgen/`, `bake/`, `structure/`, `visual/`, `memory/` не импортируют классы рендера (`render/*`) и шейдерных мостов (`compat/iris`, `compat/dh`).
+  - Опциональные моды не требуют compile-time зависимостей (всё через `CompatFlags` / `ReflectLookup` (`MethodHandle`) / `ConditionalMixinPlugin`, кроме legacy `compileOnly` jar Sodium в `build.gradle` и `java.lang.reflect` в `CreateTrackCompat`).
+- **Фактические связки, о которых важно помнить:**
+  - `compat/dh/` и `compat/iris/` имеют взаимную зависимость (`DhCompatPipeline`/`DhCrossFoliagePass`/`DhShaderBridge`/`DhShadowBridge` → `IrisCompat`; `IrisLodRenderer` → `SeedgenDhCompatBridge`).
+  - `render/vanilla/LodRenderer` напрямую оркестрирует `IrisLodRenderer`, `IrisSodiumShadowPatcher`, `IrisCompat`, `DhCompatPipeline`, `SeedgenDhCompatBridge` и `SodiumCompat`; `render/mixin/GameRendererDepthMixin` обращается к `IrisLodRenderer`.
+  - `lod/` и `worldgen/` связаны двусторонне (`LodWorldPyramid` / `LodColumnIngestor` вызывают `AutonomousWorldGenEngine`, `SeedTerrainGenerator`, `NoiseGraphCompiler`, `WorldBakeManager`, `CreateTrackCompat`).
+  - `visual/BlockVisualResolver` и `worldgen/scheduling/{SeedgenManager,SeedStorage}` лежат в общих пакетах, но напрямую импортируют клиентские классы Minecraft (`Minecraft`, `ClientLevel`, `BakedModel`).
 
 ---
 
 ## Подсистемы и пайплайны
 
-### 1. Построение мира и запекание (`worldgen/`, `bake/`, `structure/`, `visual/`)
-- **`worldgen/scheduling/`**: `SeedgenManager` управляет очередями генерации (`SpiralChunkQueue`), кэшем (`SeedStorage`) и жизненным циклом планировщика.
-- **`worldgen/terrain/`**:
-  - `SeedTerrainGenerator` + `SeedTierDetector` + `FastLodColumnGenerator` — выбор режима генерации и быстрая генерация колонок LOD.
-  - `LodTerrainProvider` — унифицированный доступ к рельефу.
-- **`worldgen/` (автономный движок)**: `AutonomousWorldGenEngine` координирует `CoarseLodColumnGenerator`, `DetailLodChunkGenerator`, `MacroSurfaceClassifier`, `CoarseCanopyModel`, `CoarseCaveCarver`.
-- **`worldgen/{trees,structures,decoration,context}`**: `ExactSeedTreePlacer`, `ExactSeedStructurePlacer`, `DecorationFeatureSequence`, `RegionWorldGenLevel`, `VoxelRegionContext`, `ZeroLockPrng`.
-- **`structure/`**: `BoxOctree`, `TemplatePoolDeduplicator` — геометрия и дедупликация Jigsaw-структур.
+### 1. Построение мира, запекание и визуал (`worldgen/`, `bake/`, `structure/`, `visual/`)
+- **`worldgen/scheduling/`**:
+  - `SeedgenManager` — жизненный цикл сессии, пул воркеров, двухфазный LOD0 (`Pass 1` поверхность/фичи → `detailUpgradeQueue` пещеры/детали), `.sreg` disk-preload и healing пропусков.
+  - `SpiralChunkQueue` — очереди приоритетов (demand из квадродерева, disk-preload, view-cone `pending` / `backPending`, `coarsePending`), спиральный обход колец `LOD0..LOD7`.
+  - `SeedStorage` — хранение сидов по мирам/серверам и определение директорий кэша.
+- **`worldgen/` (автономный движок)**:
+  - `AutonomousWorldGenEngine` — координатор автономной генерации Overworld (`DetailPassMode`: `SURFACE_ONLY`, `SURFACE_FEATURES`, `FULL_WITH_CAVES`), держатель ссылок на `OrigeonCompat` и `StreamsReflowingRunner`.
+  - `DetailLodChunkGenerator` — генерация `LOD0` (рельеф, `SurfaceRules`, реки, структуры, деревья, пещеры, освещение).
+  - `Lod1ExactFeatureOverlay` — seed-exact генерация деревьев, рек, растительности и структур на `2×2` чанках для `LOD1` с даунсэмплингом через `LodVoxelDownsampler`.
+  - `CoarseLodColumnGenerator` — генерация колонок `LOD1..LOD7` (макро-поверхность, Origeon-слои/аквиферы, StreamsReflowing-реки/озёра, кроны, грубые пещеры).
+  - `MacroSurfaceClassifier`, `CoarseCanopyModel`, `CoarseCaveCarver` — макро-классификация почв, процедуральные кроны и разреженная оболочка пещер.
+- **`worldgen/terrain/`**: `SeedTerrainGenerator`, `SeedTierDetector` (автовыбор стратегии `NOISE_ROUTER` / `BASE_COLUMN` / `PROTO_SURFACE`), `LodTerrainProvider`, `FastLodColumnGenerator` (включая legacy-пути).
+- **`worldgen/{trees,structures,decoration,context}`**: `ExactSeedTreePlacer`, `ExactSeedStructurePlacer` (точный и макро-режимы для `LOD0..LOD3`), `DecorationFeatureSequence` (с blacklist упавших `PlacedFeature`), `RegionWorldGenLevel`, `VoxelRegionContext`, `ZeroLockPrng`.
+- **`structure/`**: `BoxOctree`, `TemplatePoolDeduplicator` — ускорение Jigsaw-структур (используется также в `worldgen/mixin/JigsawPlacementPlacerMixin`).
 - **`bake/`**:
-  - `NoiseGraphCompiler` (координатор) + `HeightStubChunk`, `SurfaceRuleCompiler`, `FallbackTerrainProviders`, `KarstCavesSampler`.
-  - `WorldBakeManager`, `FeatureSandboxBaker`, `BakedCacheStorage`, `BakedFingerprint`, `BakedTemplate` — запекание биомов и правил поверхности.
-- **`visual/` и `visual/client/`**: `BlockPalette`, `BlockShapeKind`, `BiomeColorMap`, `BlockColorResolver`, `BlockVisualResolver`, `BakedQuadTemplate`; клиентский запекатель моделей `ClientVisualBake` и `BakedModelQuadCache`.
+  - `NoiseGraphCompiler` (координатор `DensityFunction` / `NoiseRouter`) + `SurfaceRuleCompiler`, `HeightStubChunk`, `FallbackTerrainProviders` (`BaseColumnTerrainProvider` / `ProtoSurfaceTerrainProvider`), `KarstCavesSampler` (интеграция Terra-Alpina).
+  - `WorldBakeManager`, `FeatureSandboxBaker`, `BakedCacheStorage`, `BakedFingerprint`, `BakedTemplate` — запекание биомов, палитры и шаблонов деревьев с SHA-256 кэшированием.
+- **`visual/` и `visual/client/`**: `BlockPalette`, `BlockShapeKind`, `BiomeColorMap`, `BlockVisualResolver`, `BakedQuadTemplate` (`BlockColorResolver` — неиспользуемый legacy-класс); клиентский запекатель `ClientVisualBake` и `BakedModelQuadCache`.
 
-### 2. Хранение LOD и память (`lod/`, `memory/`)
-- **`lod/LodWorldPyramid`**: координатор октри/пирамиды LOD0..LOD7 (`LodColumnIngestor`, `LodPyramidPropagator`, `LodVoxelDownsampler`, `LodPyramidScratch`).
-- **`lod/LodRegionStorage`**: координатор дискового кэша по регионам (`LodRegionFile`, `LodColumnCodec` с zstd-сжатием и `SvdagBrickPool`).
-- **`lod/LodSection`**: упаковка вокселей и метаданных секции (`16×16×16`).
-- **`lod/LodQuadTree`, `lod/GazeFocusTracker`**: выбор среза детализации и приоритет зоны взгляда / подзорной трубы.
-- **`memory/`**: `OffHeapSlabArena`, `OffHeapTracker` — управление off-heap буферами.
+### 2. Хранение LOD, освещение, квадродерево и память (`lod/`, `memory/`)
+- **`lod/LodWorldPyramid`**: главный координатор пирамиды `LOD0..LOD7` (секционная карта, `colSyBounds`, эвикция, raycast, маски пещер/соседей, координация с диском) совместно с `LodColumnIngestor`, `LodPyramidPropagator`, `LodVoxelDownsampler`, `LodPyramidScratch`.
+- **`lod/LodSection`**: `16×16×16` секция вокселей на off-heap SVDAG-корнях (`64` ссылки на `4×4×4` кирпичи), dense-staging, interior rock collapsing, свет и кривые квады моделей.
+- **`lod/SvdagBrickPool`**: in-memory контент-адресуемый off-heap пул `4×4×4` кирпичей (дедупликация, ref-counting, lock-striping) поверх `OffHeapSlabArena`, принадлежащий `LodWorldPyramid` / `LodSection`.
+- **`lod/LodRegionStorage`**: дисковый кэш по `32×32`-чанковым `.sreg`-регионам (`LodRegionFile` + `LodColumnCodec` со сжатием Zstd, CRC32 и компактизацией).
+- **`lod/LodSkyLightSolver` и `lod/LodBlockLightSolver`**: расчёт небесного (0..15) и блочного (3D BFS по `3×3×3` секциям) освещения в LOD-пирамиде.
+- **`lod/LodQuadTree`, `lod/LodDetailPreset`, `lod/GazeFocusTracker`, `lod/VanillaChunkCoverage`**:
+  - `LodQuadTree` — атомарный top-down разрез `LOD7 → LOD0` по 3D SSE с гистерезисом и demand-очередью.
+  - `LodDetailPreset` — пресеты детализации (`VERY_LOW..EXTREME`) для порогов SSE и радиусов удержания.
+  - `GazeFocusTracker` — отслеживание точки фокуса при зуме / подзорной трубе.
+  - `VanillaChunkCoverage` — `64×64` битовая маска загруженных ванильных чанков (`NONE`/`PARTIAL`/`FULL`), используемая в квадродереве, Hi-Z и шейдерах.
+- **`memory/`**: `OffHeapSlabArena` (нативный buddy/slab-аллокатор 4 МБ через LWJGL `MemoryUtil`) и `OffHeapTracker` (телеметрия).
 
-### 3. Рендер и тени (`render/`, `shaders/`)
-- **`render/vanilla/LodRenderer`**: главный оркестратор кадра. Собирает `FrameState` / `FrameContext`, запускает `FrustumHiZStage`, выбирает активный пайплайн через `PipelineSelector` (`LodRenderPipeline`), при активных шейдерах обновляет тени.
-- **`render/vanilla/VanillaLodPipeline`**: рендер LOD без сторонних шейдеров (`shaders/vanilla/lod.{vert,frag}`, `lod_model.{vert,frag}`).
-- **`render/common/`**: общие GPU-компоненты и математика: `LodGreedyMesher`, `LodMeshWorker`, `LodGpuArena`, `ExpandedQuadArena`, `LodShaderProgram`, `LodGpuProfiler`, `GlTextureUtils`, `GlStateSnapshot`, `LodViewMath`, `DepthRangeMath`, `ProjectionMath`, `FrustumHiZStage` (`shaders/common/{cull.comp,hiz_downsample.comp,fullscreen.vert}`).
-- **`render/shadow/`**: независимый пайплайн солнечных теней — `ShadowPipeline`, `TerrainSunShadowClipmap`, `ShadowResources`, `RealChunkSunShadowOverlay` (`shaders/shadow/{terrain_sun_shadow.comp,real_sun_shadow.frag}`).
+### 3. Рендер, тени и шейдеры (`render/`, `shaders/`)
+- **`render/vanilla/`**:
+  - `LodRenderer` — главный оркестратор кадра: собирает `FrameState` / `FrameContext`, обновляет `VanillaChunkCoverage` и `ShadowPipeline`, запускает `FrustumHiZStage`, выбирает активный `LodRenderPipeline` через `PipelineSelector`.
+  - `VanillaLodPipeline` — рендер LOD без шейдерпаков.
+- **`render/common/`**:
+  - Пайплайн и кадр: `LodRenderPipeline`, `PipelineSelector`, `FrameState`, `FrameContext`, `FrustumHiZStage`.
+  - Мешинг и GPU-арены: `LodGreedyMesher`, `LodMeshWorker`, `LodGpuArena`, `ExpandedQuadArena`.
+  - GL-утилиты и математика: `LodShaderProgram`, `LodGpuProfiler`, `GlTextureUtils`, `GlStateSnapshot`, `LodViewMath`, `DepthRangeMath`, `ProjectionMath`.
+- **`render/shadow/`**: независимый пайплайн горных солнечных теней — `ShadowPipeline`, `TerrainSunShadowClipmap` (асинхронный 2-каскадный клипмап), `ShadowResources`, `RealChunkSunShadowOverlay`.
+- **Шейдеры (`src/main/resources/assets/seedgenlod/shaders/`, 19 файлов)**:
+  - `common/` (3): `cull.comp`, `hiz_downsample.comp`, `fullscreen.vert`.
+  - `vanilla/` (4): `lod.vert`, `lod.frag`, `lod_model.vert`, `lod_model.frag`.
+  - `shadow/` (2): `terrain_sun_shadow.comp`, `real_sun_shadow.frag`.
+  - `iris/` (4): `expand_iris_terrain.comp`, `expand_iris_model.comp`, `iris_depth_mask.frag`, `iris_depth_transfer.frag`.
+  - `dh/` (6): `expand_dh_terrain.comp`, `expand_dh_model.comp`, `expand_dh_cross.comp`, `expand_dh_cutout_model.comp`, `dh_depth_mask.frag`, `dh_cross_depth_merge.frag`.
 
 ### 4. Совместимость с модами (`compat/`) и миксины
 Общие контракты в `compat/common/`:
-- `ModCompat` (`modId()`, `isAvailable()`, `reset()`) — единый контракт интеграций.
-- `ReflectLookup` — поиск классов и вызов методов/полей через `MethodHandle` с единообразным логированием.
+- `ModCompat` (`modId()`, `isAvailable()`, `reset()`) — единый интерфейс адаптеров.
+- `ReflectLookup` — поиск классов/методов/полей через `MethodHandle`.
 - `CompatFlags`, `ConditionalMixinPlugin`, `DirtyChunkRefreshQueue`.
 
-Отдельные адаптеры:
-- **Iris (`compat/iris/`)**: `IrisBridge` (API/пайплайн), `IrisTextureAccess` (буферы глубины и шейдеры), `IrisShadowBridge` (регистрация uniform/sampler для теней), `IrisTaaState` (TAAU render scale), `IrisCompat` (фасад `ModCompat`), `IrisLodRenderer` + `IrisDepthStage` (`LodRenderPipeline`), `IrisSodiumShadowPatcher` (патч GLSL Sodium/Iris), миксины в `compat/iris/mixin/` + `IrisMixinPlugin` (`seedgenlod.iris.mixins.json`, шейдеры в `shaders/iris/`).
-- **Distant Horizons Compat (`compat/dh/`)**: встроенная эмуляция DH-пайплайна для шейдерпаков Iris при отсутствии настоящего мода DH — `DhMacros`, `DhDepthMaskPass`, `DhShaderBridge`, `DhShadowBridge`, `SeedgenDhCompatBridge` (фасад `ModCompat`), `DhCompatPipeline`, `SeedgenDhShaderProgram`, миксины в `compat/dh/mixin/` + `DhMixinPlugin` (`seedgenlod.dh.mixins.json`, шейдеры в `shaders/dh/`).
-- **Create (`compat/create/`)**: `CreateTrackCompat` (`ModCompat`) — геометрия рельсов Create и кривых Bezier.
+Адаптеры модов:
+- **Iris (`compat/iris/`)**: `IrisCompat` (`ModCompat`), `IrisBridge`, `IrisTextureAccess`, `IrisShadowBridge`, `IrisTaaState`, `IrisLodRenderer` + `IrisDepthStage` (`LodRenderPipeline`), `IrisSodiumShadowPatcher` (патчинг GLSL для Sodium, ванильного террейна, воды, облаков в пещерах и композитных проходов). Миксины в `compat/iris/mixin/` + `IrisMixinPlugin` (`seedgenlod.iris.mixins.json`: `IrisCameraUniformsMixin`, `IrisCommonUniformsMixin`, `IrisCompositeRendererMixin`, `IrisSamplersMixin`, `IrisSamplersPipelineMixin`, `IrisShaderCreatorMixin`, `IrisSodiumProgramsMixin`).
+- **Distant Horizons Compat (`compat/dh/`)**: встроенная эмуляция DH-пайплайна для шейдерпаков Iris при отсутствии настоящего DH — `SeedgenDhCompatBridge` (`ModCompat`), `DhCompatPipeline`, `DhCrossFoliagePass` (LOD0 крестовидная листва и cutout-модели через `TERRAIN_CUTOUT`/`SHADOW_TERRAIN_CUTOUT` + merge глубины), `DhDepthMaskPass`, `DhMacros`, `DhShaderBridge`, `DhShadowBridge`, `SeedgenDhShaderProgram` (включая `DepthPrepassProgram`), `SeedgenDhShadowSourceAdapter` (синтетические shadow-шейдеры). Миксины в `compat/dh/mixin/` + `DhMixinPlugin` (`seedgenlod.dh.mixins.json`: `IrisDHCompatMixin`, `IrisDHCompatInternalMixin`, `IrisShadowRendererMixin`, `IrisStandardMacrosMixin`).
+- **Sodium (`compat/sodium/`)**: `SodiumCompat` (`ModCompat`) — интеграция через `ReflectLookup`.
+- **Origeon (`compat/origeon/`)**: `OrigeonCompat` (`ModCompat`) — `MethodHandle`-мост к `WorldModel` для вулканических поверхностей, высокогорных озёр воды/лавы, террас, эпох и 3D-аквиферов на `LOD0..LOD7`.
+- **StreamsReflowing (`compat/streamsreflowing/`)**: `StreamsReflowingRunner` (`ModCompat`) — шаги декораций и `MethodHandle`-мост к `RiverEngine` (`sampleRiverColumn`, `planLean`, `lakeAt`, `platesReadyNear`, макро-уровень рек для `LOD0..LOD7`).
+- **Create (`compat/create/`)**: `CreateTrackCompat` (`ModCompat`) — извлечение геометрии кривых рельсов Create (кривые Bezier и частичные модели).
 - **Railways (`compat/railways/`)**: `RailwayCompat` (`ModCompat`) + `compat/railways/mixin/ServerLevelBlockUpdateMixin` (`seedgenlod.railways.mixins.json`).
-- **ReTerraForged (`compat/reterraforged/`)**: `ReTerraForgedCompat` (`ModCompat`) — эрозия склонов через `MethodHandle`.
-- **StreamsReflowing (`compat/streamsreflowing/`)**: `StreamsReflowingRunner` (`ModCompat`) — горные реки и шаги декораций.
-- **Прочие миксины**: `render/mixin/` (`seedgenlod.render.mixins.json`), `worldgen/mixin/` (`seedgenlod.worldgen.mixins.json`), `mixin/ClientLevelBlockUpdateMixin` (`seedgenlod.mixins.json`).
+- **ReTerraForged (`compat/reterraforged/`)**: `ReTerraForgedCompat` (`ModCompat`) — мост эрозии склонов через `MethodHandle`.
+- **Прочие миксины**: `render/mixin/{FogRendererMixin,GameRendererDepthMixin}` (`seedgenlod.render.mixins.json`), `worldgen/mixin/JigsawPlacementPlacerMixin` (`seedgenlod.worldgen.mixins.json`), `mixin/ClientLevelBlockUpdateMixin` (`seedgenlod.mixins.json`).
 
-### 5. Клиент (`client/`) и конфигурация
-- `client/SeedgenLodClient` — точка входа клиента и регистрация слушателей.
-- `client/events/ClientLifecycleHandler` — события кадра, мира и чанков.
+### 5. Клиент (`client/`), точки входа и конфигурация
+- `SeedgenLodMod` — common-точка входа мода (регистрация `Config` / `ServerConfig`, серверные слушатели для `RailwayCompat`).
+- `Config` — 20 клиентских настроек мода.
+- `ServerConfig` — 3 серверные настройки (зарегистрированы и показаны в UI, но сетевая синхронизация/серверный LOD-пайплайн ещё не реализованы, поэтому в runtime они пока не читаются).
+- `client/SeedgenLodClient` — точка входа клиента, регистрация `IConfigScreenFactory` и слушателей.
+- `client/events/ClientLifecycleHandler` — события тика, кадра, смены мира/измерения, чанков и перезагрузки ресурсов.
 - `client/commands/SeedlodClientCommands` — клиентские команды `/seedlod`.
-- `client/ui/DiagnosticOverlayRenderer` — диагностический оверлей F3 / HUD.
-- `Config`, `ServerConfig` — конфигурация мода в корне `dev.seedgenlod` (используется клиентскими, серверными и общими подсистемами).
+- `client/ui/DiagnosticOverlayRenderer` — диагностический HUD и секция F3.
+- `client/ui/SeedgenConfigScreen` — экран настроек мода (вкладки General / Rendering / Worldgen / Server).
+- `client/ui/SeedlodPerfLogger` — профилировщик CPU/GPU/GC и периодический лог производительности (`/seedlod perf`).
 
 ### 6. Тесты (`src/test/java/dev/seedgenlod/`)
-JUnit 5 проверка разделена по доменам (107 тестов):
-- `WorldgenVerificationTest` — PRNG, компилятор шума, биомы/кэш, структуры, деревья, пещеры, compat-флаги.
-- `LodPyramidAndQueueTest` — упаковка ключей, октри, пропагация, eviction, дисковый кэш, off-heap, спиральная и demand-очереди, распространение света.
-- `LodMesherVerificationTest` — `LodGreedyMesher` и шаблоны моделей.
-- `RenderMathVerificationTest` — математика проекции/дистанции, Hi-Z, `LodQuadTree`, подзорная труба, математика Iris/DH.
-- `GlslPatchVerificationTest` — инъекции и патчинг GLSL в `IrisSodiumShadowPatcher`.
-- `ShaderResourcesVerificationTest` — контракты ресурсов шейдеров и конфигов миксинов.
+JUnit 5 набор разделён по доменам (**149 тестов**):
+- `LodPyramidAndQueueTest` (56) — упаковка ключей, пирамида/SVDAG, пропагация, эвикция, `.sreg` дисковый кэш, off-heap, спиральная и demand-очереди, блочный/небесный свет.
+- `WorldgenVerificationTest` (37) — PRNG, компилятор шума, биомы/кэш, структуры, деревья, пещеры, декорации, compat-флаги, Create/Origeon/StreamsReflowing.
+- `RenderMathVerificationTest` (26) — математика проекции/дистанции, Hi-Z, `LodQuadTree`, пресеты, подзорная труба, математика Iris/DH.
+- `LodMesherVerificationTest` (13) — `LodGreedyMesher`, шаблоны моделей и маски.
+- `ShaderResourcesVerificationTest` (10) — контракты 19 шейдеров, конфигов миксинов и профайлера.
+- `GlslPatchVerificationTest` (7) — инъекции и патчинг GLSL в `IrisSodiumShadowPatcher`.
 
 ---
 
 ## Быстрая навигация: где что редактировать
 - **Тени на LOD / реальных чанках**: `render/shadow/*`, `shaders/shadow/*`, при инъекции в Iris — `compat/iris/IrisSodiumShadowPatcher` и `IrisShadowBridge`.
 - **Рендер с шейдерпаками Iris (без DH)**: `compat/iris/{IrisLodRenderer,IrisDepthStage,IrisBridge,IrisTextureAccess,IrisTaaState}`, `shaders/iris/*`.
-- **DH-совместимый режим под Iris**: `compat/dh/*`, `shaders/dh/*`.
-- **Ванильный рендер без шейдеров**: `render/vanilla/*`, `shaders/vanilla/*`, общий cull/mesh — `render/common/*`, `shaders/common/*`.
-- **Дыры/артефакты данных LOD или сохранения на диск**: `lod/*`.
+- **DH-совместимый режим под Iris (включая крестовидную листву и тени)**: `compat/dh/*`, `shaders/dh/*`.
+- **Ванильный рендер без шейдеров**: `render/vanilla/*`, `shaders/vanilla/*`, общий cull/mesh/Hi-Z — `render/common/*`, `shaders/common/*`.
+- **Пирамида LOD, SVDAG, освещение, квадродерево, `.sreg`-кэш**: `lod/*`, `memory/*`.
 - **Рельеф, деревья, пещеры, структуры, запекание модпаков**: `worldgen/*`, `bake/*`, `structure/*`, `visual/*`.
-- **Оверлей, команды, тики клиента**: `client/*`.
+- **Моды мира (Origeon, StreamsReflowing, Create, Railways, ReTerraForged)**: `compat/{origeon,streamsreflowing,create,railways,reterraforged}/*`.
+- **Оверлей, экран настроек, профилировщик, команды, тики клиента**: `client/*`, `Config.java`.
