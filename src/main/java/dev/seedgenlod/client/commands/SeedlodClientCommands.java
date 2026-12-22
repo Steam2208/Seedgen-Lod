@@ -7,9 +7,12 @@ import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.bake.WorldBakeManager;
 import dev.seedgenlod.client.ui.SeedlodPerfLogger;
 import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.lod.LodRegionStorage;
+import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.render.common.LodMeshWorker;
 import dev.seedgenlod.render.vanilla.LodRenderer;
+import dev.seedgenlod.visual.BakedQuadTemplate;
 import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.visual.client.ClientVisualBake;
 import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
@@ -18,6 +21,7 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
+import org.joml.Vector3f;
 
 /**
  * Registers the client-side {@code /seedlod} command tree for runtime toggles,
@@ -153,11 +157,14 @@ public final class SeedlodClientCommands {
                         .then(Commands.literal("seed")
                                 .then(Commands.literal("clear")
                                         .executes(ctx -> {
-                                            String key = seedgenManager.getSeedStorage().getCurrentWorldKey(Minecraft.getInstance());
-                                            if (key != null) {
-                                                seedgenManager.getSeedStorage().clearSeed(key);
-                                                seedgenManager.resetSession();
+                                            Minecraft mc = Minecraft.getInstance();
+                                            String key = seedgenManager.getSeedStorage().getCurrentWorldKey(mc);
+                                            if (key == null) {
+                                                ctx.getSource().sendFailure(Component.literal("[Seedgen LOD] Not connected to a world."));
+                                                return 0;
                                             }
+                                            seedgenManager.getSeedStorage().clearSeed(key);
+                                            resetWorldForSeedChange(mc);
                                             ctx.getSource().sendSuccess(() -> Component.literal("[Seedgen LOD] Cleared stored seed for current server."), false);
                                             return 1;
                                         }))
@@ -165,13 +172,14 @@ public final class SeedlodClientCommands {
                                         .executes(ctx -> {
                                             String raw = StringArgumentType.getString(ctx, "value").trim();
                                             long parsed = parseSeed(raw);
-                                            String key = seedgenManager.getSeedStorage().getCurrentWorldKey(Minecraft.getInstance());
+                                            Minecraft mc = Minecraft.getInstance();
+                                            String key = seedgenManager.getSeedStorage().getCurrentWorldKey(mc);
                                             if (key == null) {
                                                 ctx.getSource().sendFailure(Component.literal("[Seedgen LOD] Not connected to a world."));
                                                 return 0;
                                             }
                                             seedgenManager.getSeedStorage().setSeed(key, parsed);
-                                            seedgenManager.resetSession();
+                                            resetWorldForSeedChange(mc);
                                             ctx.getSource().sendSuccess(
                                                     () -> Component.literal("[Seedgen LOD] Stored seed " + parsed + " for " + key),
                                                     false
@@ -213,10 +221,17 @@ public final class SeedlodClientCommands {
                                         ctx.getSource().sendFailure(Component.literal("[Seedgen LOD] Not in a world."));
                                         return 0;
                                     }
-                                    Vec3 eye = mc.getEntityRenderDispatcher().camera != null
-                                            ? mc.getEntityRenderDispatcher().camera.getPosition()
+                                    var cam = mc.getEntityRenderDispatcher().camera;
+                                    Vec3 eye = cam != null
+                                            ? cam.getPosition()
                                             : mc.player.getEyePosition();
-                                    Vec3 look = mc.player.getViewVector(1.0f);
+                                    Vec3 look;
+                                    if (cam != null) {
+                                        Vector3f lookVec = cam.getLookVector();
+                                        look = new Vec3(lookVec.x(), lookVec.y(), lookVec.z());
+                                    } else {
+                                        look = mc.player.getViewVector(1.0f);
+                                    }
                                     LodWorldPyramid.RaycastTarget hit = lodPyramid.raycastTarget(
                                             eye.x, eye.y, eye.z, look.x, look.y, look.z,
                                             0.0, Config.LOD_DISTANCE_CHUNKS.get() * 16.0
@@ -235,7 +250,7 @@ public final class SeedlodClientCommands {
                                                 for (int z = 0; z < 16; z++) {
                                                     for (int x = 0; x < 16; x++) {
                                                         int c = sec.get(x, y, z);
-                                                        if (((c >>> 24) & 0xFF) == 0xD4) {
+                                                        if (LodSection.baseShapeTag((c >>> 24) & 0xFF) == LodSection.TAG_PARTIAL) {
                                                             partialCount++;
                                                             if (partialCount <= 4) {
                                                                 int bid = sec.getBlockId(x, y, z);
@@ -255,13 +270,25 @@ public final class SeedlodClientCommands {
                                     String msg = String.format(
                                             "[Seedgen LOD] sec(%d,%d,%d) L%d @ %.0fm: partials=%d curveQuads=%d hasIds=%s%s",
                                             hit.sx(), hit.sy(), hit.sz(), hit.lodLevel(), hit.distanceBlocks(),
-                                            partialCount, curveInts / 24, sec != null && sec.hasBlockIds(), sample
+                                            partialCount, curveInts / BakedQuadTemplate.INTS_PER_PACKED_MODEL_QUAD, sec != null && sec.hasBlockIds(), sample
                                     );
                                     SeedgenLodMod.LOGGER.info("{}", msg);
                                     ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
                                     return 1;
                                 }))
         );
+    }
+
+    private void resetWorldForSeedChange(Minecraft mc) {
+        seedgenManager.resetSession();
+        lodRenderer.clearWorld();
+        lodPyramid.clear();
+        LodRegionStorage activeStorage = lodPyramid.getStorage();
+        if (activeStorage != null) {
+            Long effectiveSeed = seedgenManager.getSeedStorage().getEffectiveSeed(mc);
+            activeStorage.setExpectedContentStamp(
+                    LodRegionStorage.combineContentStamp(clientVisualBake.getActiveContentStamp(), effectiveSeed));
+        }
     }
 
     private static long parseSeed(String raw) {

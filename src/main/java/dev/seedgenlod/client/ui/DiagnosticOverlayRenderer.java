@@ -15,6 +15,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import org.joml.Vector3f;
 
 /**
  * Renders the Seedgen LOD in-game diagnostic HUD overlay and appends F3 debug overlay lines.
@@ -76,7 +77,7 @@ public final class DiagnosticOverlayRenderer {
     }
 
     public void onDebugText(CustomizeGuiOverlayEvent.DebugText event) {
-        if (Config.SPEC.isLoaded() && !Config.DEBUG_F3_OVERLAY.get()) {
+        if (!Config.SPEC.isLoaded() || !Config.DEBUG_F3_OVERLAY.get()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -167,10 +168,17 @@ public final class DiagnosticOverlayRenderer {
             double dist = mc.hitResult.getLocation().distanceTo(mc.player.getEyePosition());
             return String.format("Vanilla (%.1fm)", dist);
         }
-        Vec3 eye = mc.getEntityRenderDispatcher().camera != null
-                ? mc.getEntityRenderDispatcher().camera.getPosition()
+        var cam = mc.getEntityRenderDispatcher().camera;
+        Vec3 eye = cam != null
+                ? cam.getPosition()
                 : mc.player.getEyePosition();
-        Vec3 look = mc.player.getViewVector(1.0f);
+        Vec3 look;
+        if (cam != null) {
+            Vector3f lookVec = cam.getLookVector();
+            look = new Vec3(lookVec.x(), lookVec.y(), lookVec.z());
+        } else {
+            look = mc.player.getViewVector(1.0f);
+        }
         int vanillaDist = mc.options.getEffectiveRenderDistance();
         double minDist = Math.max(0.0, (vanillaDist - 1) * 16.0);
         double maxDist = Config.LOD_DISTANCE_CHUNKS.get() * 16.0;
