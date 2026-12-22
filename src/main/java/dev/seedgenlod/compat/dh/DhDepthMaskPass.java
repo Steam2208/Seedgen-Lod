@@ -9,6 +9,7 @@ import org.lwjgl.opengl.GL14C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
 import org.lwjgl.opengl.GL43C;
+import org.lwjgl.system.MemoryStack;
 
 import javax.annotation.Nullable;
 import java.lang.invoke.MethodHandle;
@@ -102,7 +103,21 @@ final class DhDepthMaskPass {
         int prevProg = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         boolean prevBlend = GL11C.glIsEnabled(GL11C.GL_BLEND);
         boolean prevCull = GL11C.glIsEnabled(GL11C.GL_CULL_FACE);
+        boolean prevDepthTest = GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST);
         int prevDepthFunc = GL11C.glGetInteger(GL11C.GL_DEPTH_FUNC);
+        boolean prevDepthMask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK);
+        boolean prevColorMaskR;
+        boolean prevColorMaskG;
+        boolean prevColorMaskB;
+        boolean prevColorMaskA;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            ByteBuffer colorMask = stack.malloc(4);
+            GL11C.glGetBooleanv(GL11C.GL_COLOR_WRITEMASK, colorMask);
+            prevColorMaskR = colorMask.get(0) != 0;
+            prevColorMaskG = colorMask.get(1) != 0;
+            prevColorMaskB = colorMask.get(2) != 0;
+            prevColorMaskA = colorMask.get(3) != 0;
+        }
         try {
             GL11C.glColorMask(false, false, false, false);
             GL11C.glDisable(GL11C.GL_BLEND);
@@ -121,8 +136,10 @@ final class DhDepthMaskPass {
             GL30C.glBindVertexArray(dhEmptyFsVao);
             GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
         } finally {
-            GL11C.glColorMask(true, true, true, true);
+            GL11C.glColorMask(prevColorMaskR, prevColorMaskG, prevColorMaskB, prevColorMaskA);
+            GL11C.glDepthMask(prevDepthMask);
             GL11C.glDepthFunc(prevDepthFunc);
+            if (prevDepthTest) GL11C.glEnable(GL11C.GL_DEPTH_TEST); else GL11C.glDisable(GL11C.GL_DEPTH_TEST);
             if (prevCull) GL11C.glEnable(GL11C.GL_CULL_FACE); else GL11C.glDisable(GL11C.GL_CULL_FACE);
             if (prevBlend) GL11C.glEnable(GL11C.GL_BLEND); else GL11C.glDisable(GL11C.GL_BLEND);
             GL30C.glBindVertexArray(prevVao);
