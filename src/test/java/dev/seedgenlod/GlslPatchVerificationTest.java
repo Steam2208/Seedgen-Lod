@@ -1,77 +1,38 @@
 package dev.seedgenlod;
 
-import dev.seedgenlod.render.common.LodViewMath;
-
-import dev.seedgenlod.render.common.DepthRangeMath;
-
-import dev.seedgenlod.render.common.ProjectionMath;
-
-import dev.seedgenlod.bake.BakedCacheStorage;
-import dev.seedgenlod.bake.BakedFingerprint;
-import dev.seedgenlod.bake.BakedTemplate;
-import dev.seedgenlod.visual.BiomeColorMap;
-import dev.seedgenlod.visual.BlockPalette;
-import dev.seedgenlod.visual.BlockShapeKind;
-import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.compat.common.CompatFlags;
-import dev.seedgenlod.compat.create.CreateTrackCompat;
-import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.iris.IrisCompat;
-import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
-import dev.seedgenlod.compat.railways.RailwayCompat;
-import dev.seedgenlod.visual.BakedQuadTemplate;
-import dev.seedgenlod.visual.BlockVisualResolver;
-import dev.seedgenlod.lod.LodRegionStorage;
-import dev.seedgenlod.lod.LodSection;
-import dev.seedgenlod.lod.LodWorldPyramid;
-import dev.seedgenlod.lod.SvdagBrickPool;
-import dev.seedgenlod.memory.OffHeapSlabArena;
-import dev.seedgenlod.memory.OffHeapTracker;
-import dev.seedgenlod.compat.iris.IrisLodRenderer;
-import dev.seedgenlod.render.common.LodGreedyMesher;
-import dev.seedgenlod.render.vanilla.LodRenderer;
-import dev.seedgenlod.structure.BoxOctree;
-import dev.seedgenlod.structure.TemplatePoolDeduplicator;
-import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
-import dev.seedgenlod.worldgen.context.ZeroLockPrng;
-import net.minecraft.world.level.biome.Climate;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.levelgen.LegacyRandomSource;
-import net.minecraft.world.level.levelgen.WorldgenRandom;
-import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.shapes.BooleanOp;
-import net.minecraft.world.phys.shapes.Shapes;
-import net.minecraft.world.phys.shapes.VoxelShape;
-import org.joml.Matrix4f;
-import org.joml.Vector4f;
+import dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher;
+import dev.seedgenlod.render.shadow.ShadowResources;
+import dev.seedgenlod.render.shadow.TerrainSunShadowClipmap;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.fail;
 
 
 final class GlslPatchVerificationTest {
+
+    @AfterEach
+    void resetGlobalPatcherAndShadowResources() {
+        IrisSodiumShadowPatcher.resetPipelineHooks();
+        IrisCompat.INSTANCE.reset();
+        ShadowResources.updateFrameState(
+                false, 0, 0,
+                0.0, 0.0, 0.0,
+                0.0f, 0.0f, 0.0f, 0.0f,
+                TerrainSunShadowClipmap.NEAR_SPAN, TerrainSunShadowClipmap.FAR_SPAN,
+                1.0f, 0.0f, false, 64.0f
+        );
+    }
 
     @Test
     void sunShadowsDisabledWithoutShadersAndRealChunkOverlayShaderPresent() throws Exception {
