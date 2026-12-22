@@ -366,3 +366,4 @@ public final class OrigeonCompat implements ModCompat {
         return true;
     }
 }
+
