@@ -1,41 +1,21 @@
 package dev.seedgenlod.worldgen;
 
-import dev.seedgenlod.worldgen.context.VoxelRegionContext;
-import dev.seedgenlod.worldgen.context.ZeroLockPrng;
-import dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer;
-import dev.seedgenlod.worldgen.trees.ExactSeedTreePlacer;
-
-import dev.seedgenlod.Config;
 import dev.seedgenlod.bake.BakedCacheStorage;
 import dev.seedgenlod.bake.BakedTemplate;
-import dev.seedgenlod.visual.BiomeColorMap;
-import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.compat.origeon.OrigeonCompat;
 import dev.seedgenlod.compat.streamsreflowing.StreamsReflowingRunner;
-import dev.seedgenlod.lod.LodSection;
-import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer;
+import dev.seedgenlod.worldgen.trees.ExactSeedTreePlacer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.tags.BlockTags;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
-import net.minecraft.world.level.levelgen.structure.StructurePiece;
-import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
-import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
 
 import javax.annotation.Nullable;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -45,7 +25,9 @@ import java.util.Map;
  * with zero Level / BlockPos / BlockState / ProtoChunk allocations and zero cross-chunk locks.
  */
 public final class AutonomousWorldGenEngine {
-    static final int SECTION_SY_MIN = -4; // Cover full Overworld depth down to bedrock (-64)
+    static final int DEFAULT_SECTION_SY_MIN = -4;
+    /** Fallback minimum section Y used only when terrain/world min build height is unavailable. */
+    static final int SECTION_SY_MIN = DEFAULT_SECTION_SY_MIN;
 
     final long worldSeed;
     final BlockPalette palette;
@@ -394,6 +376,18 @@ public final class AutonomousWorldGenEngine {
         return terrain;
     }
 
+    public int getMinBuildY() {
+        return terrain != null ? terrain.getMinY() : (DEFAULT_SECTION_SY_MIN * 16);
+    }
+
+    public int getMinSectionY() {
+        return Math.floorDiv(getMinBuildY(), 16);
+    }
+
+    public static int minSectionYForBuildHeight(int minBuildY) {
+        return Math.floorDiv(minBuildY, 16);
+    }
+
     public BiomeColorMap getBiomeColorMap() {
         return biomeColorMap;
     }
@@ -573,7 +567,14 @@ public final class AutonomousWorldGenEngine {
     }
 
     public static int computeDetailShellMinY(int sy, int minNeighbor8, boolean fastSurfaceOnly) {
-        return CoarseCaveCarver.computeDetailShellMinY(sy, minNeighbor8, fastSurfaceOnly);
+        return computeDetailShellMinY(sy, minNeighbor8, fastSurfaceOnly, DEFAULT_SECTION_SY_MIN * 16);
+    }
+
+    public static int computeDetailShellMinY(int sy, int minNeighbor8, boolean fastSurfaceOnly, int minBuildY) {
+        int neighborDepth = fastSurfaceOnly ? 2 : (NoiseGraphCompiler.SURFACE_SHELL_DEPTH + 2);
+        int minNeighborFloor = Math.max(minBuildY, minNeighbor8 - neighborDepth);
+        int baseDepth = fastSurfaceOnly ? (sy - 3) : (sy - NoiseGraphCompiler.SURFACE_SHELL_DEPTH);
+        return Math.max(minBuildY, Math.min(baseDepth, minNeighborFloor));
     }
 
     @FunctionalInterface
