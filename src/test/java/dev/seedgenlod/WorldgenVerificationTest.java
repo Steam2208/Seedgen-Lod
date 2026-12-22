@@ -2022,4 +2022,20 @@ final class WorldgenVerificationTest {
         queue.setViewConeEnabled(true);
         assertEquals(false, queue.forceEnqueuePriority(behindKey), "Duplicate in backPending must be rejected");
     }
+
+    @Test
+    void downsampleUvSkipsEmissiveCrossPlants() {
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        int emissiveCrossTag = LodSection.TAG_CROSS | LodSection.EMISSIVE_PARTIAL_BIT;
+        colors[LodSection.index(0, 1, 0)] = (emissiveCrossTag << 24) | 0x00FFAA22;
+        uvs[LodSection.index(0, 1, 0)] = 0x1111_2222_3333_4444L;
+        colors[LodSection.index(0, 0, 0)] = (LodSection.TAG_SLAB << 24) | 0x00888888;
+        uvs[LodSection.index(0, 0, 0)] = 0x5555_6666_7777_8888L;
+
+        long chosenUv = dev.seedgenlod.lod.LodVoxelDownsampler.downsampleUvBoxArrayForTag(
+                colors, uvs, 0, 0, 0, 2, LodSection.TAG_SLAB);
+        assertEquals(0x5555_6666_7777_8888L, chosenUv,
+                "Emissive TAG_CROSS plant must be skipped during UV box voting");
+    }
 }
