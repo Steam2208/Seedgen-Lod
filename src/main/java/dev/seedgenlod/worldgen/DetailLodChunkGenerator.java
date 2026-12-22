@@ -148,6 +148,8 @@ final class DetailLodChunkGenerator {
         var visualMapper = engine.visualMapper;
 
         int seaLevel = terrain.getSeaLevel();
+        int minBuildY = terrain.getMinY();
+        int minSy = Math.floorDiv(minBuildY, 16);
         int baseWx = cx * 16;
         int baseWz = cz * 16;
 
@@ -185,7 +187,6 @@ final class DetailLodChunkGenerator {
         int[] colRiverCarvedFloorY = scratch.colRiverCarvedFloorY;
         if (streamsBridge != null && streamsBridge.hasRiverEngineBridge()) {
             StreamsReflowingRunner.RiverColumnProbe probe = scratch.riverProbe;
-            int minBuildY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16;
             for (int lz = 0; lz < 16; lz++) {
                 int wz = baseWz + lz;
                 for (int lx = 0; lx < 16; lx++) {
@@ -239,7 +240,7 @@ final class DetailLodChunkGenerator {
         int[] colShellMinY = scratch.colShellMinY;
         int[] colFallbackTop = scratch.colFallbackTop;
         int[] colFallbackSub = scratch.colFallbackSub;
-        int maxFillFloorY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16;
+        int maxFillFloorY = minBuildY;
         int minShellGridY = Integer.MAX_VALUE;
         int maxShellGridY = Integer.MIN_VALUE;
         Int2ObjectOpenHashMap<long[]> caveShellMask = null;
@@ -262,12 +263,12 @@ final class DetailLodChunkGenerator {
                 int bId = biomeIds[colIdx];
                 colFallbackTop[colIdx] = surfaceClassifier.chooseTopBlockId(bId, sy, seaLevel, slope);
                 colFallbackSub[colIdx] = surfaceClassifier.chooseSubsurfaceBlockId(bId, sy, seaLevel, slope);
-                int shellMinY = CoarseCaveCarver.computeDetailShellMinY(sy, minNeighbor, !allowDeepCaves);
+                int shellMinY = AutonomousWorldGenEngine.computeDetailShellMinY(sy, minNeighbor, !allowDeepCaves, minBuildY);
                 int fillFloorY = !allowDeepCaves
                         ? shellMinY
-                        : Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, shellMinY - 2);
+                        : Math.max(minBuildY, shellMinY - 2);
                 if (chunkStructFloorY != Integer.MAX_VALUE) {
-                    int structColFloorY = Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN * 16, Math.min(sy - 20, chunkStructFloorY));
+                    int structColFloorY = Math.max(minBuildY, Math.min(sy - 20, chunkStructFloorY));
                     if (structColFloorY < fillFloorY) {
                         fillFloorY = structColFloorY;
                     }
@@ -456,7 +457,7 @@ final class DetailLodChunkGenerator {
                 resolvedTopBlocks[colIdx] = resolvedTopBlock;
                 if (hasOrigeonSample && origeonProbe.spanCount > 0
                         && origeonProbe.spanLo != null && origeonProbe.spanHi != null && origeonProbe.spanKind != null) {
-                    int minSpanY = AutonomousWorldGenEngine.SECTION_SY_MIN * 16;
+                    int minSpanY = minBuildY;
                     int maxSpanY = terrain.getMaxY();
                     for (int s = 0; s < origeonProbe.spanCount; s++) {
                         int lo = Math.max(minSpanY, origeonProbe.spanLo[s]);
@@ -477,7 +478,7 @@ final class DetailLodChunkGenerator {
         // Stage 8.6: 4x8x4 sparse trilinear cavity-shell extraction for colossal underground caverns
         boolean enableCaves = allowDeepCaves && terrain.has3dDensity()
                 && (!Config.SPEC.isLoaded() || Config.ENABLE_LOD_CAVES.get());
-        if (enableCaves && maxFillFloorY > AutonomousWorldGenEngine.SECTION_SY_MIN * 16 + 8) {
+        if (enableCaves && maxFillFloorY > minBuildY + 8) {
             if (caveShellMask == null) {
                 caveShellMask = scratch.caveShellMask;
             }
@@ -544,7 +545,7 @@ final class DetailLodChunkGenerator {
                     int bId = biomeIds[colIdx];
                     int resolvedTop = resolvedTopBlocks[colIdx];
 
-                    int minScanSec = Math.max(AutonomousWorldGenEngine.SECTION_SY_MIN, (sy >> 4) - 1);
+                    int minScanSec = Math.max(minSy, (sy >> 4) - 1);
                     int highestSolidY = Integer.MIN_VALUE;
                     int highestId = BlockPalette.AIR_ID;
                     outerScan:
@@ -710,6 +711,9 @@ final class DetailLodChunkGenerator {
         int chunkMaxX = chunkMinX + 15;
         int chunkMinZ = cz * 16;
         int chunkMaxZ = chunkMinZ + 15;
+        int minBuildY = engine.getMinBuildY();
+        int minSy = Math.floorDiv(minBuildY, 16);
+        int maxBuildY = engine.terrain.getMaxY();
 
         BakedCacheStorage.BakedWorldData baked = engine.getBakedWorldData();
 
@@ -780,14 +784,14 @@ final class DetailLodChunkGenerator {
                             continue;
                         }
                         int wy = rootY + 1 + localTmpl.dy[k];
-                        if (wy < AutonomousWorldGenEngine.SECTION_SY_MIN * 16 || wy > engine.terrain.getMaxY()) {
+                        if (wy < minBuildY || wy > maxBuildY) {
                             continue;
                         }
                         int blockId = localTmpl.blockIds[k];
                         if (blockId == BlockPalette.AIR_ID) {
                             continue;
                         }
-                        setTreeVoxel(blockSections, biomeSections, wx & 15, wy, wz & 15, blockId, localBiomeId);
+                        setTreeVoxel(blockSections, biomeSections, wx & 15, wy, wz & 15, blockId, localBiomeId, minSy);
                     }
                 }
             }
@@ -847,10 +851,11 @@ final class DetailLodChunkGenerator {
             Int2ObjectOpenHashMap<int[]> blockSections,
             Int2ObjectOpenHashMap<int[]> biomeSections,
             int lx, int wy, int lz,
-            int blockId, int biomeId
+            int blockId, int biomeId,
+            int minSy
     ) {
-        int sy = wy >> 4;
-        if (sy < AutonomousWorldGenEngine.SECTION_SY_MIN) {
+        int sy = Math.floorDiv(wy, 16);
+        if (sy < minSy) {
             return;
         }
         int[] blocks = blockSections.get(sy);
@@ -981,8 +986,8 @@ final class DetailLodChunkGenerator {
         int[] dxs = {1, -1, 0, 0, 0, 0};
         int[] dys = {0, 0, 1, -1, 0, 0};
         int[] dzs = {0, 0, 0, 0, 1, -1};
-        int minLightSecY = AutonomousWorldGenEngine.SECTION_SY_MIN - 1;
-        int maxLightSecY = (engine.terrain.getMaxY() >> 4) + 1;
+        int minLightSecY = engine.getMinSectionY() - 1;
+        int maxLightSecY = Math.floorDiv(engine.terrain.getMaxY(), 16) + 1;
         int head = 0;
         while (head < queue.size()) {
             int packed = queue.getInt(head++);

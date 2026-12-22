@@ -79,10 +79,10 @@ final class SurfaceRuleCompiler {
         this.biomeRegistry = biomeRegistry;
         this.worldGenContext = new WorldGenerationContext(generator, heightAccessor);
         this.noOpStructureManager = new SeedTerrainGenerator.NoOpStructureManager(0L);
-        int lavaThresholdY = Math.min(-54, settings.seaLevel());
-        Aquifer.FluidStatus lavaStatus = new Aquifer.FluidStatus(-54, Blocks.LAVA.defaultBlockState());
+        int lavaLevel = Math.min(this.noiseSettings.minY() + 10, settings.seaLevel());
+        Aquifer.FluidStatus lavaStatus = new Aquifer.FluidStatus(lavaLevel, Blocks.LAVA.defaultBlockState());
         Aquifer.FluidStatus seaStatus = new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
-        this.fluidPicker = (x, y, z) -> y < lavaThresholdY ? lavaStatus : seaStatus;
+        this.fluidPicker = (x, y, z) -> y < lavaLevel ? lavaStatus : seaStatus;
         this.ruleSource = settings.surfaceRule();
         this.palette = palette;
         this.seaLevel = settings.seaLevel();
@@ -176,20 +176,7 @@ final class SurfaceRuleCompiler {
         int minCellY = Mth.floorDiv(minY, cellHeight);
         int chunkMinX = chunkX << 4;
         int chunkMinZ = chunkZ << 4;
-
-        int maxPrelim = minY;
-        for (int cz = 0; cz < cellCountXZ; cz++) {
-            int wz = chunkMinZ + cz * cellWidth;
-            for (int cx = 0; cx < cellCountXZ; cx++) {
-                int wx = chunkMinX + cx * cellWidth;
-                int p = noiseChunk.preliminarySurfaceLevel(wx, wz);
-                if (p > maxPrelim) {
-                    maxPrelim = p;
-                }
-            }
-        }
-        int scanTopY = Math.min(maxY, Math.max(seaLevel + 48, maxPrelim + 160));
-        int startCellY = Math.min(cellCountY - 1, Math.max(0, Mth.floorDiv(scanTopY - minY, cellHeight)));
+        int startCellY = Math.min(cellCountY - 1, Math.max(0, Mth.floorDiv(maxY - minY, cellHeight)));
 
         boolean[] found = new boolean[256];
         BlockState defaultBlock = settings.defaultBlock();

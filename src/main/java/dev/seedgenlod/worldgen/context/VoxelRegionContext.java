@@ -4,7 +4,6 @@ import dev.seedgenlod.visual.BiomeColorMap;
 import dev.seedgenlod.visual.BlockPalette;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.lod.LodSection;
-import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -35,8 +34,6 @@ import java.util.Locale;
  * the same chunk section map and synchronized column heightmaps.
  */
 public final class VoxelRegionContext {
-    private static final int SECTION_SY_MIN = -4;
-
     private final RegionWorldGenLevel genLevel;
     private final WorldgenRandom random;
     private final long decorationSeed;
@@ -151,6 +148,7 @@ public final class VoxelRegionContext {
 
         int minBuildY = heightAccessor.getMinBuildHeight();
         int maxBuildY = minBuildY + heightAccessor.getHeight() - 1;
+        int minSectionY = Math.floorDiv(minBuildY, 16);
 
         RegionWorldGenLevel.VoxelBackend backend = new RegionWorldGenLevel.VoxelBackend() {
             @Override
@@ -174,8 +172,8 @@ public final class VoxelRegionContext {
 
             @Override
             public void setCenterBlock(int lx, int wy, int lz, BlockState state) {
-                int secY = wy >> 4;
-                if (secY < SECTION_SY_MIN) {
+                int secY = Math.floorDiv(wy, 16);
+                if (secY < minSectionY) {
                     return;
                 }
                 int id = state.isAir() ? BlockPalette.AIR_ID : palette.toInternalId(state);
@@ -208,7 +206,7 @@ public final class VoxelRegionContext {
             }
 
             private int findHighestMatching(int lx, int startY, int lz, boolean includeFluids, boolean excludeLeaves) {
-                int floorMin = Math.max(minBuildY, Math.min(startY - 32, SECTION_SY_MIN << 4));
+                int floorMin = minBuildY;
                 for (int y = Math.min(startY, maxBuildY); y >= floorMin; y--) {
                     BlockState s = getCenterBlock(lx, y, lz);
                     if (s.isAir()) {

@@ -1,41 +1,27 @@
 package dev.seedgenlod;
 
-import dev.seedgenlod.render.common.LodViewMath;
-
-import dev.seedgenlod.render.common.DepthRangeMath;
-
-import dev.seedgenlod.render.common.ProjectionMath;
-
 import dev.seedgenlod.bake.BakedCacheStorage;
 import dev.seedgenlod.bake.BakedFingerprint;
 import dev.seedgenlod.bake.BakedTemplate;
-import dev.seedgenlod.visual.BiomeColorMap;
-import dev.seedgenlod.visual.BlockPalette;
-import dev.seedgenlod.visual.BlockShapeKind;
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.compat.common.CompatFlags;
-import dev.seedgenlod.compat.create.CreateTrackCompat;
 import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
-import dev.seedgenlod.compat.iris.IrisCompat;
-import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
+import dev.seedgenlod.compat.create.CreateTrackCompat;
 import dev.seedgenlod.compat.railways.RailwayCompat;
-import dev.seedgenlod.visual.BakedQuadTemplate;
-import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
-import dev.seedgenlod.lod.SvdagBrickPool;
-import dev.seedgenlod.memory.OffHeapSlabArena;
-import dev.seedgenlod.memory.OffHeapTracker;
-import dev.seedgenlod.compat.iris.IrisLodRenderer;
 import dev.seedgenlod.render.common.LodGreedyMesher;
-import dev.seedgenlod.render.vanilla.LodRenderer;
 import dev.seedgenlod.structure.BoxOctree;
 import dev.seedgenlod.structure.TemplatePoolDeduplicator;
+import dev.seedgenlod.visual.BakedQuadTemplate;
+import dev.seedgenlod.visual.BiomeColorMap;
+import dev.seedgenlod.visual.BlockPalette;
+import dev.seedgenlod.visual.BlockShapeKind;
+import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
 import dev.seedgenlod.worldgen.context.ZeroLockPrng;
-import net.minecraft.world.level.biome.Climate;
+import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
@@ -44,8 +30,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.BooleanOp;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import org.joml.Matrix4f;
-import org.joml.Vector4f;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -60,6 +44,8 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -2037,5 +2023,99 @@ final class WorldgenVerificationTest {
                 colors, uvs, 0, 0, 0, 2, LodSection.TAG_SLAB);
         assertEquals(0x5555_6666_7777_8888L, chosenUv,
                 "Emissive TAG_CROSS plant must be skipped during UV box voting");
+    }
+
+    @Test
+    void decorationFeatureSequenceBlacklistsOnlyAfterThreeConsecutiveFailures() {
+        ConcurrentHashMap<String, AtomicInteger> failureCounts = new ConcurrentHashMap<>();
+        Set<String> blacklisted = ConcurrentHashMap.newKeySet();
+        String featureA = "test:transient_feature";
+        String featureB = "test:other_feature";
+
+        assertEquals(1, DecorationFeatureSequence.recordFeatureFailure(failureCounts, blacklisted, featureA));
+        assertFalse(blacklisted.contains(featureA), "1st failure must not permanently blacklist feature");
+
+        assertEquals(2, DecorationFeatureSequence.recordFeatureFailure(failureCounts, blacklisted, featureA));
+        assertFalse(blacklisted.contains(featureA), "2nd consecutive failure must not blacklist feature yet");
+
+        // A successful placement must reset the consecutive failure streak
+        DecorationFeatureSequence.recordFeatureSuccess(failureCounts, featureA);
+        assertEquals(0, failureCounts.get(featureA).get(), "Successful placement must reset consecutive failure counter");
+
+        assertEquals(1, DecorationFeatureSequence.recordFeatureFailure(failureCounts, blacklisted, featureA));
+        assertFalse(blacklisted.contains(featureA));
+        assertEquals(2, DecorationFeatureSequence.recordFeatureFailure(failureCounts, blacklisted, featureA));
+        assertFalse(blacklisted.contains(featureA));
+
+        // Independent feature stays unaffected
+        assertEquals(1, DecorationFeatureSequence.recordFeatureFailure(failureCounts, blacklisted, featureB));
+        assertFalse(blacklisted.contains(featureB));
+
+        assertEquals(DecorationFeatureSequence.MAX_CONSECUTIVE_FAILURES,
+                DecorationFeatureSequence.recordFeatureFailure(failureCounts, blacklisted, featureA));
+        assertEquals(true, blacklisted.contains(featureA),
+                "Feature must be blacklisted once it reaches 3 consecutive failures");
+        assertFalse(blacklisted.contains(featureB),
+                "Blacklisting one feature must not blacklist unrelated features");
+    }
+
+    @Test
+    void dynamicWorldHeightBoundsWorkBelowNegative64AndAbove320() {
+        BiomeColorMap biomes = new BiomeColorMap(
+                new String[]{"minecraft:plains"},
+                new int[]{0xFF91BD59},
+                new int[]{0xFF77AB2F},
+                new int[]{0xFF3F76E4},
+                new float[]{0.8f},
+                new boolean[]{false}
+        );
+
+        // 1) Tall floating island at y=420..440 with air at y=320 must be detected by sampleFastCoarseSurfaceY
+        NoiseGraphCompiler.DensitySampler skyIslandDensity = (wx, wy, wz) ->
+                (wy >= 420 && wy <= 440) ? 1.0 : -1.0;
+        NoiseGraphCompiler.CompiledTerrainEvaluator tallEval = new NoiseGraphCompiler.CompiledTerrainEvaluator(
+                skyIslandDensity, skyIslandDensity, null, null, biomes, -128, 511, 63, 1, 8
+        );
+        assertEquals(440, tallEval.sampleFastCoarseSurfaceY(0, 0),
+                "sampleFastCoarseSurfaceY must scan from dynamic maxY without hardcoded y=320 cap");
+        assertEquals(-118, tallEval.getLavaLevel(),
+                "Dynamic lava level must be minY + 10 (-118 for minY=-128)");
+
+        // Verify coarse cave lava uses dynamic minY + 10 instead of hardcoded -54
+        byte[] caveCol = new byte[40];
+        tallEval.sampleCoarseCaveColumn(0, 0, -124, -85, 1, caveCol, Map.of());
+        assertEquals((byte) 20, caveCol[0], "y=-124 (< minY + 10 = -118) must classify as lava (20)");
+        assertEquals((byte) 1, caveCol[10], "y=-114 (>= -118, even though < -54) must classify as cave air (1)");
+
+        // 2) Deep world (minY = -128, surface at y = -90 -> sy = -6) must emit LOD0 and coarse LOD1 sections below sy=-4
+        NoiseGraphCompiler.DensitySampler deepFloorDensity = (wx, wy, wz) -> wy <= -90 ? 1.0 : -1.0;
+        NoiseGraphCompiler.CompiledTerrainEvaluator deepEval = new NoiseGraphCompiler.CompiledTerrainEvaluator(
+                deepFloorDensity, deepFloorDensity, null, null, biomes, -128, 319, -100, 1, 8
+        );
+        AutonomousWorldGenEngine.VoxelVisualMapper solidMapper = new AutonomousWorldGenEngine.VoxelVisualMapper() {
+            @Override public int resolveColor(int paletteId, int biomeId, int wx, int wz) { return 0xFF7D7D7D; }
+            @Override public long resolveAtlasUv(int paletteId) { return 1L; }
+        };
+        AutonomousWorldGenEngine deepEngine = AutonomousWorldGenEngine.createHeadlessForTests(
+                77L, deepEval, biomes, solidMapper
+        );
+        assertEquals(-128, deepEngine.getMinBuildY());
+        assertEquals(-8, deepEngine.getMinSectionY());
+        assertEquals(-128, AutonomousWorldGenEngine.computeDetailShellMinY(-80, -128, false, -128),
+                "computeDetailShellMinY must clamp to dynamic minBuildY=-128 instead of -64");
+        assertEquals(0, AutonomousWorldGenEngine.computeDetailShellMinY(10, 0, false, 0),
+                "computeDetailShellMinY must clamp to dynamic minBuildY=0 for zero-floor dimensions");
+
+        AutonomousWorldGenEngine.GeneratedLodColumn deepDetail = deepEngine.generateDetailChunk(
+                0, 0, AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES);
+        boolean sawDeepDetailSection = deepDetail.sections().stream().anyMatch(s -> s.sy() == -6);
+        assertEquals(true, sawDeepDetailSection,
+                "Detail chunk on minY=-128 world with surface y=-90 must emit section sy=-6 (below old -4 floor)");
+
+        AutonomousWorldGenEngine.GeneratedLodColumn deepCoarse = deepEngine.generateCoarseColumn(1, 0, 0);
+        // LOD1 scaleY=2: y=-90 -> vy=-45 -> secY = floorDiv(-45, 16) = -3
+        boolean sawDeepCoarseSection = deepCoarse.sections().stream().anyMatch(s -> s.sy() == -3);
+        assertEquals(true, sawDeepCoarseSection,
+                "Coarse LOD1 on minY=-128 world with surface y=-90 must emit section sy=-3 (below old -48 floor)");
     }
 }

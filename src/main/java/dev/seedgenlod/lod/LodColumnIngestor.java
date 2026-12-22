@@ -54,10 +54,23 @@ final class LodColumnIngestor {
     private final ConcurrentHashMap<Long, List<CreateTrackCompat.TrackVoxel>> pendingTrackVoxels = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Map<Long, Map<Integer, int[]>>> pendingCurveQuads = new ConcurrentHashMap<>();
     private final Object overhangLock = new Object();
+    private volatile int observedMinSectionY = Integer.MIN_VALUE;
 
     LodColumnIngestor(LodWorldPyramid pyramid, LodPyramidPropagator propagator) {
         this.pyramid = pyramid;
         this.propagator = propagator;
+    }
+
+    private void recordMinSectionY(int minSectionY) {
+        int prev = this.observedMinSectionY;
+        if (prev == Integer.MIN_VALUE || minSectionY < prev) {
+            this.observedMinSectionY = minSectionY;
+        }
+    }
+
+    private int resolveMinSectionY() {
+        int observed = this.observedMinSectionY;
+        return observed != Integer.MIN_VALUE ? observed : -2048;
     }
 
     void onChunkEvicted(long chunkKey) {
@@ -82,6 +95,7 @@ final class LodColumnIngestor {
         }
         pendingTrackVoxels.clear();
         pendingCurveQuads.clear();
+        observedMinSectionY = Integer.MIN_VALUE;
     }
 
     void applyPendingOnLoadedChunk(int sx, int sz) {
@@ -522,10 +536,11 @@ final class LodColumnIngestor {
         if (pyramid.isChunkAuthoredInternal(ChunkPos.asLong(chunkX, chunkZ))) {
             return;
         }
+        int minSy = resolveMinSectionY();
         Map<Integer, List<RegionWorldGenLevel.OverhangBlock>> bySectionY = new HashMap<>();
         for (RegionWorldGenLevel.OverhangBlock block : blocks) {
-            int sy = block.y() >> 4;
-            if (sy < -4) {
+            int sy = Math.floorDiv(block.y(), 16);
+            if (sy < minSy) {
                 continue;
             }
             bySectionY.computeIfAbsent(sy, k -> new ArrayList<>()).add(block);
@@ -880,14 +895,15 @@ final class LodColumnIngestor {
         boolean[] belowTopOpaque = new boolean[256];
         long lod0ColKey = LodWorldPyramid.packKey(0, pos.x, 0, pos.z);
         BlockPalette palette = WorldBakeManager.getOrBakePalette();
+        recordMinSectionY(minSectionY);
         int minTouchedSy = Integer.MAX_VALUE;
         int maxTouchedSy = Integer.MIN_VALUE;
 
         for (int i = chunkSections.length - 1; i >= 0; i--) {
             LevelChunkSection chunkSection = chunkSections[i];
             int sy = minSectionY + i;
-            if (!fromRealClientChunk && sy < -4) {
-                continue; // Cover full Overworld depth down to bedrock (-64)
+            if (!fromRealClientChunk && sy < minSectionY) {
+                continue;
             }
             long key0 = LodWorldPyramid.packKey(0, pos.x, sy, pos.z);
 
@@ -1244,10 +1260,11 @@ final class LodColumnIngestor {
     }
 
     private void applyTrackVoxelsToChunk(int chunkX, int chunkZ, List<CreateTrackCompat.TrackVoxel> trackVoxels) {
+        int minSy = resolveMinSectionY();
         Map<Integer, List<CreateTrackCompat.TrackVoxel>> bySy = new HashMap<>();
         for (CreateTrackCompat.TrackVoxel tv : trackVoxels) {
-            int sy = tv.y() >> 4;
-            if (sy < -4) {
+            int sy = Math.floorDiv(tv.y(), 16);
+            if (sy < minSy) {
                 continue;
             }
             bySy.computeIfAbsent(sy, k -> new ArrayList<>()).add(tv);
