@@ -1,77 +1,41 @@
 package dev.seedgenlod;
 
-import dev.seedgenlod.render.common.LodViewMath;
-
-import dev.seedgenlod.render.common.DepthRangeMath;
-
-import dev.seedgenlod.render.common.ProjectionMath;
-
-import dev.seedgenlod.bake.BakedCacheStorage;
-import dev.seedgenlod.bake.BakedFingerprint;
-import dev.seedgenlod.bake.BakedTemplate;
-import dev.seedgenlod.visual.BiomeColorMap;
-import dev.seedgenlod.visual.BlockPalette;
-import dev.seedgenlod.visual.BlockShapeKind;
-import dev.seedgenlod.bake.NoiseGraphCompiler;
-import dev.seedgenlod.compat.common.CompatFlags;
-import dev.seedgenlod.compat.create.CreateTrackCompat;
-import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.iris.IrisCompat;
-import dev.seedgenlod.compat.reterraforged.ReTerraForgedCompat;
-import dev.seedgenlod.compat.railways.RailwayCompat;
-import dev.seedgenlod.visual.BakedQuadTemplate;
-import dev.seedgenlod.visual.BlockVisualResolver;
-import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodSection;
-import dev.seedgenlod.lod.LodWorldPyramid;
-import dev.seedgenlod.lod.SvdagBrickPool;
-import dev.seedgenlod.memory.OffHeapSlabArena;
-import dev.seedgenlod.memory.OffHeapTracker;
-import dev.seedgenlod.compat.iris.IrisLodRenderer;
-import dev.seedgenlod.render.common.LodGreedyMesher;
 import dev.seedgenlod.render.vanilla.LodRenderer;
-import dev.seedgenlod.structure.BoxOctree;
-import dev.seedgenlod.structure.TemplatePoolDeduplicator;
-import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
-import dev.seedgenlod.worldgen.decoration.DecorationFeatureSequence;
-import dev.seedgenlod.worldgen.context.ZeroLockPrng;
-import net.minecraft.world.level.biome.Climate;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.levelgen.LegacyRandomSource;
-import net.minecraft.world.level.levelgen.WorldgenRandom;
-import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.shapes.BooleanOp;
-import net.minecraft.world.phys.shapes.Shapes;
-import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Matrix4f;
-import org.joml.Vector4f;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.fail;
-
 
 final class ShaderResourcesVerificationTest {
+
+    @AfterEach
+    void resetDhCompatBridgeState() throws Exception {
+        dev.seedgenlod.compat.dh.SeedgenDhCompatBridge.clearPipeline();
+        Class<?> bridgeClass = Class.forName("dev.seedgenlod.compat.dh.DhShaderBridge");
+        setStaticField(bridgeClass, "dhNearPlane", 16.0f);
+        setStaticField(bridgeClass, "dhFarPlane", 4096.0f);
+        setStaticField(bridgeClass, "dhClipNearDist", 16.0f);
+        setStaticField(bridgeClass, "hasProjection", false);
+        Field projField = bridgeClass.getDeclaredField("dhProjection");
+        projField.setAccessible(true);
+        ((Matrix4f) projField.get(null)).identity();
+    }
+
+    private static void setStaticField(Class<?> clazz, String name, Object value) throws Exception {
+        Field field = clazz.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(null, value);
+    }
 
     @Test
     void stage4ShadersHaveMatchingVaryingsAndFeatures() throws Exception {
@@ -434,6 +398,31 @@ final class ShaderResourcesVerificationTest {
                 "Unsigned imageAtomicMax in binary expression must emit 0u");
         assertEquals(true, adapted.contains("int signedPrev = 0;"),
                 "Signed iimage3D imageAtomicAdd in int assignment must emit signed 0");
+    }
+
+    @Test
+    void deadShaderUniformsBuffersAndHelpersRemainRemoved() throws Exception {
+        try (var fragIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var dhCrossIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_cross.comp");
+             var dhTerrainIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
+             var irisIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
+            assertNotNull(fragIn);
+            assertNotNull(dhCrossIn);
+            assertNotNull(dhTerrainIn);
+            assertNotNull(irisIn);
+
+            String frag = new String(fragIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dhCross = new String(dhCrossIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dhTerrain = new String(dhTerrainIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String iris = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+
+            assertFalse(frag.contains("u_ZoomScale"), "lod.frag must not declare dead u_ZoomScale uniform");
+            assertFalse(frag.contains("u_VanillaLoadedMask"), "lod.frag must not declare unused u_VanillaLoadedMask");
+            assertFalse(dhCross.contains("SubBoxBuffer"), "expand_dh_cross.comp must not declare unused SubBoxBuffer");
+            assertFalse(dhTerrain.contains("applyDhSunShadowColor"), "expand_dh_terrain.comp must not keep unused applyDhSunShadowColor");
+            assertFalse(dhTerrain.contains("allocOutputQuad"), "expand_dh_terrain.comp must not keep unused allocOutputQuad helpers");
+            assertFalse(iris.contains("tilePackedColor"), "expand_iris_terrain.comp must not keep unreachable bakeSolidCutout branch inside !bakeSolidCutout");
+        }
     }
 
 }
