@@ -1099,4 +1099,49 @@ final class RenderMathVerificationTest {
         assertEquals(1.0, lookMag, 1e-4, "FocusTarget look vector must be normalized");
     }
 
+    @Test
+    void dhOriginYDeepHeightmapAndWideVanillaCoverageHaveNoHardcodedCaps() {
+        // 1. DhCompatPipeline.computeDhOriginY stays <= -512 for vanilla and scales down aligned to 16 for deep worlds
+        assertEquals(-512, dev.seedgenlod.compat.dh.DhCompatPipeline.computeDhOriginY(-64));
+        assertEquals(-512, dev.seedgenlod.compat.dh.DhCompatPipeline.computeDhOriginY(0));
+        int deepOrigin = dev.seedgenlod.compat.dh.DhCompatPipeline.computeDhOriginY(-1024);
+        assertEquals(true, deepOrigin <= -1024 - 64 && Math.floorMod(deepOrigin, 16) == 0,
+                "Deep world dhOriginY must sit safely below minBuildHeight and stay 16-aligned: " + deepOrigin);
+
+        // 2. LodWorldPyramid.extractColumnHeightmap256 preserves valid surfaces below Y=-1500
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int[] voxelsTop = new int[LodSection.VOLUME];
+            int[] voxelsBot = new int[LodSection.VOLUME];
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x808080;
+            voxelsTop[LodSection.index(0, 5, 0)] = stone; // sy = -100 -> y = -1600 + 5 + 1 = -1594
+            voxelsBot[LodSection.index(0, 10, 0)] = stone; // sy = -120 -> y = -1920 + 10 + 1 = -1909
+            pyramid.getOrCreateSection(0, 0, -100, 0).fillFromArray(voxelsTop, new long[LodSection.VOLUME]);
+            pyramid.getOrCreateSection(0, 0, -120, 0).fillFromArray(voxelsBot, new long[LodSection.VOLUME]);
+
+            float[] hm = new float[256];
+            assertEquals(true, pyramid.extractColumnHeightmap256(0, 0, 0, hm));
+            assertEquals(-1594.0f, hm[0], 1e-4f,
+                    "Higher section below -1500 must NOT be overwritten by deeper section");
+            assertEquals(Float.NEGATIVE_INFINITY, hm[1]);
+        }
+
+        // 3. VanillaChunkCoverage dynamically expands CPU grid for renderDistance >= 32 while keeping 128-word GPU mask
+        dev.seedgenlod.lod.VanillaChunkCoverage cov = new dev.seedgenlod.lod.VanillaChunkCoverage();
+        cov.resetCentered(10, -10, 32);
+        assertEquals(128, cov.getCoverageGridChunks(), "renderDistance=32 must expand CPU coverage grid to 128x128");
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.WORD_COUNT, cov.getMaskWords().length);
+        assertEquals(10 - 32, cov.getOriginChunkX());
+        assertEquals(-10 - 32, cov.getOriginChunkZ());
+
+        // Far chunk at offset +32 is tracked on CPU (quadtree), inner chunk at offset +5 is tracked on both CPU and GPU
+        cov.setChunkCovered(10 + 32, -10);
+        cov.setChunkCovered(10 + 5, -10);
+        assertEquals(true, cov.isChunkCovered(10 + 32, -10));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.FULL, cov.classify(0, 10 + 32, -10));
+        assertEquals(dev.seedgenlod.lod.VanillaChunkCoverage.State.PARTIAL, cov.classify(1, (10 + 32) >> 1, (-10) >> 1));
+        int innerBit = (32 << 6) | (32 + 5);
+        assertEquals(true, (cov.getMaskWords()[innerBit >>> 5] & (1 << (innerBit & 31))) != 0,
+                "Inner 64x64 GPU mask must remain populated alongside expanded CPU coverage");
+    }
+
 }

@@ -753,8 +753,8 @@ public final class LodRenderer {
             dev.seedgenlod.lod.VanillaChunkCoverage outCoverage
     ) {
         var chunkSource = level.getChunkSource();
-        int maxR = Math.min(maxDistChunks, 31);
-        outCoverage.reset(camChunkX - 32, camChunkZ - 32);
+        int maxR = Math.max(1, maxDistChunks);
+        outCoverage.resetCentered(camChunkX, camChunkZ, maxR);
 
         double safeRad = Math.max(1.25, maxDistChunks - 1.5);
         double safeDistBlocks = safeRad * 16.0;
