@@ -108,7 +108,9 @@ public final class NoiseGraphCompiler {
     ) {
         NoiseGeneratorSettings settings = generator.generatorSettings().value();
         NoiseRouter router = randomState.router();
-        NoiseSettings noiseSettings = settings.noiseSettings();
+        NoiseSettings noiseSettings = heightAccessor != null
+                ? settings.noiseSettings().clampToHeightAccessor(heightAccessor)
+                : settings.noiseSettings();
 
         int minY = noiseSettings.minY();
         int maxY = minY + noiseSettings.height() - 1;
@@ -494,10 +496,11 @@ public final class NoiseGraphCompiler {
             }
             if (terrainProvider == null) {
                 int yStep = Math.max(1, stepY);
+                int lavaThresholdY = getLavaLevel();
                 for (int wy = yMin; wy <= yMax; wy += yStep) {
                     byte b = finalDensity.compute(wx, wy, wz) > 0.0
                             ? (byte) 0
-                            : (wy < -54 ? (byte) 20 : (byte) 1);
+                            : (wy < lavaThresholdY ? (byte) 20 : (byte) 1);
                     if (b != 0) {
                         int end = Math.min(yMax, wy + yStep - 1);
                         for (int y = wy; y <= end; y++) {
@@ -622,6 +625,7 @@ public final class NoiseGraphCompiler {
         public int getMinY() { return minY; }
         public int getMaxY() { return maxY; }
         public int getSeaLevel() { return seaLevel; }
+        public int getLavaLevel() { return Math.min(minY + 10, seaLevel); }
         public int getDefaultBlockId() { return defaultBlockId; }
         public int getDefaultFluidId() { return defaultFluidId; }
 
@@ -666,12 +670,8 @@ public final class NoiseGraphCompiler {
             if (terrainProvider != null) {
                 return sampleSurfaceY(wx, wz);
             }
-            int startTop = Math.min(maxY, 320);
-            if (maxY > 320 && finalDensity.compute(wx, 320, wz) > 0.0) {
-                startTop = maxY;
-            }
             int hitY = minY;
-            for (int y = startTop; y >= minY; y -= 4) {
+            for (int y = maxY; y >= minY; y -= 4) {
                 if (finalDensity.compute(wx, y, wz) > 0.0) {
                     hitY = y;
                     break;
