@@ -97,6 +97,9 @@ public final class LodRenderer {
     private int cachedVanillaRadius = 0;
     private boolean cachedVanillaLocalReady = false;
     private long cachedVanillaSampleNs = 0L;
+    private volatile int cachedVanillaCoveredCount = 0;
+    private volatile int cachedVanillaLoadedCount = 0;
+    private volatile float cachedVanillaCutoffBlocks = 0.0f;
     private int cachedGroundChunkX = Integer.MIN_VALUE;
     private int cachedGroundChunkZ = Integer.MIN_VALUE;
     private int cachedGroundY = 63;
@@ -752,8 +755,51 @@ public final class LodRenderer {
             cachedVanillaCamY = camPos.y;
             cachedVanillaDist = vanillaDistChunks;
             cachedVanillaSampleNs = nowNs;
+            float cutoffOut = cachedVanillaRadius >= 3 ? Math.max(0.0f, (cachedVanillaRadius - 2.0f) * 16.0f) : 0.0f;
+            cachedVanillaCutoffBlocks = cutoffOut;
+            updateVanillaCoverageCounts(camChunkX, camChunkZ, vanillaDistChunks);
         }
         return cachedVanillaRadius >= 3 ? Math.max(0.0f, (cachedVanillaRadius - 2.0f) * 16.0f) : 0.0f;
+    }
+
+    public int getVanillaRadiusChunks() {
+        return cachedVanillaRadius;
+    }
+
+    public int getVanillaCoveredCount() {
+        return cachedVanillaCoveredCount;
+    }
+
+    public int getVanillaLoadedCount() {
+        return cachedVanillaLoadedCount;
+    }
+
+    public float getVanillaCutoffBlocks() {
+        return cachedVanillaCutoffBlocks;
+    }
+
+    public boolean isVanillaLocalReady() {
+        return cachedVanillaLocalReady;
+    }
+
+    private void updateVanillaCoverageCounts(int camChunkX, int camChunkZ, int vanillaDistChunks) {
+        int covered = 0;
+        int loaded = 0;
+        int maxR = Math.max(1, vanillaDistChunks);
+        for (int dz = -maxR; dz <= maxR; dz++) {
+            for (int dx = -maxR; dx <= maxR; dx++) {
+                int cx = camChunkX + dx;
+                int cz = camChunkZ + dz;
+                if (vanillaCoverage.isChunkLoaded(cx, cz)) {
+                    loaded++;
+                }
+                if (vanillaCoverage.isChunkCovered(cx, cz)) {
+                    covered++;
+                }
+            }
+        }
+        cachedVanillaCoveredCount = covered;
+        cachedVanillaLoadedCount = loaded;
     }
 
     private static CoverageSampleResult sampleVanillaCoverageAndRadius(
@@ -861,9 +907,13 @@ public final class LodRenderer {
         minSurfY = Mth.clamp(minSurfY, minBuild, maxBuild);
         maxSurfY = Mth.clamp(maxSurfY, minBuild, maxBuild);
 
+        // Sodium/vanilla load and render full vertical chunk columns within horizontal render distance
+        // up to the camera's far clip plane; do not clamp vertically to safeDistBlocks or high floating islands
+        // (e.g. Y=336..367 from cam Y=190 at renderDistance=6) drop out of vanilla coverage and leak LODs.
+        double safeVertBlocks = safeDepthFarBlocks > 0.0 ? safeDepthFarBlocks : Double.POSITIVE_INFINITY;
         if (!LodViewMath.isChunkColumnInVanillaRenderRange(
                 camPos.x, camPos.y, camPos.z, chunkX, chunkZ,
-                minSurfY, maxSurfY, safeDistBlocks, safeDistBlocks, safeDepthFarBlocks)) {
+                minSurfY, maxSurfY, safeDistBlocks, safeVertBlocks, safeDepthFarBlocks)) {
             return false;
         }
 
@@ -875,12 +925,16 @@ public final class LodRenderer {
         int topSec = Mth.clamp(maxSurfY >> 4, minSec, maxSec);
         int botSec = Mth.clamp(minSurfY >> 4, minSec, maxSec);
         if (useSodium) {
-            if (!dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, topSec, chunkZ)) {
-                return false;
-            }
-            if (botSec != topSec
-                    && !dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, botSec, chunkZ)) {
-                return false;
+            boolean topOk = dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, topSec, chunkZ);
+            if (botSec == topSec) {
+                if (!topOk) {
+                    return false;
+                }
+            } else {
+                boolean botOk = dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, botSec, chunkZ);
+                if (!topOk && !botOk) {
+                    return false;
+                }
             }
         } else if (mc.levelRenderer != null) {
             net.minecraft.core.BlockPos topProbe = new net.minecraft.core.BlockPos(

@@ -151,10 +151,15 @@ public final class DiagnosticOverlayRenderer {
                         hizOcc
                 ),
                 String.format(
-                        "Target -> %s | TotalGen: %d | ServerShare: %s",
+                        "Target -> %s | TotalGen: %d | ServerShare: %s | VanCov: r=%d cut=%.0fm cov=%d ld=%d loc=%s",
                         cachedTargetText,
                         seedgenManager.getTotalGenerated(),
-                        shareState
+                        shareState,
+                        lodRenderer.getVanillaRadiusChunks(),
+                        lodRenderer.getVanillaCutoffBlocks(),
+                        lodRenderer.getVanillaCoveredCount(),
+                        lodRenderer.getVanillaLoadedCount(),
+                        lodRenderer.isVanillaLocalReady()
                 )
         };
         return cachedDiagnosticLines;
