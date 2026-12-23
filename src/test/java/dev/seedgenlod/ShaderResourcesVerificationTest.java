@@ -504,4 +504,36 @@ final class ShaderResourcesVerificationTest {
         }
     }
 
+    @Test
+    void dhDepthMaskShaderSurvivesPipelineSwitchesAndGuardsUnmaskedDraws() throws Exception {
+        String maskSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/compat/dh/DhDepthMaskPass.java"));
+        String bridgeSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/compat/dh/DhShaderBridge.java"));
+        String pipeSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/compat/dh/DhCompatPipeline.java"));
+
+        assertEquals(true, maskSrc.contains("static void releaseDepthTexturesForPipelineClear()"),
+                "DhDepthMaskPass must expose releaseDepthTexturesForPipelineClear() so shader switches keep mask shader alive");
+        assertEquals(true, maskSrc.contains("static boolean runDhDepthMaskPass("),
+                "runDhDepthMaskPass must report whether masking succeeded");
+        assertEquals(true, maskSrc.contains("MASK_INIT_WARNED.compareAndSet(false, true)"),
+                "DhDepthMaskPass must latch init failure warnings to avoid per-frame log spam");
+
+        assertEquals(true, bridgeSrc.contains("DhDepthMaskPass.releaseDepthTexturesForPipelineClear()"),
+                "DhShaderBridge must not destroy internal mask shader during Iris pipeline clear");
+        assertFalse(bridgeSrc.contains("DhDepthMaskPass.destroyAll()"),
+                "DhShaderBridge must not call DhDepthMaskPass.destroyAll() on shader switch");
+        assertEquals(true, bridgeSrc.contains("!DhDepthMaskPass.runDhDepthMaskPass(0, vanillaDepthTex, width, height)")
+                        && bridgeSrc.contains("!DhDepthMaskPass.runDhDepthMaskPass(2, vanillaDepthTex, width, height)"),
+                "DhShaderBridge must abort opaque/water DH draws when vanilla depth masking fails");
+        assertEquals(true, bridgeSrc.contains("pipelineGeneration++"),
+                "DhShaderBridge must bump pipelineGeneration when clearing pipeline");
+
+        assertEquals(true, pipeSrc.contains("DhDepthMaskPass.ensureDepthMaskResources()"),
+                "DhCompatPipeline must pre-warm depth mask shader resources on init");
+        assertEquals(true, pipeSrc.contains("DhShaderBridge.getPipelineGeneration()")
+                        && pipeSrc.contains("pipelineGen != cachedPipelineGen"),
+                "DhCompatPipeline must invalidate cached Iris depth dimensions across pipeline switches");
+        assertEquals(true, pipeSrc.contains("DhDepthMaskPass.destroyMaskResources()"),
+                "DhCompatPipeline must destroy depth mask shader resources on shutdown");
+    }
+
 }

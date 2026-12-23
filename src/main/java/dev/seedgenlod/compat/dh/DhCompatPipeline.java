@@ -55,6 +55,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     private int dhWidth = 0;
     private int dhHeight = 0;
     private int cachedIrisDepthTex = 0;
+    private int cachedPipelineGen = -1;
     private int cachedMainW = 0;
     private int cachedMainH = 0;
     private float cachedTaaScale = -1.0f;
@@ -176,10 +177,13 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         int h = 0;
         if (irisDepthTex > 0) {
             float taaScale = IrisCompat.getActiveTaaRenderScale();
-            if (irisDepthTex != cachedIrisDepthTex || mainW != cachedMainW || mainH != cachedMainH
+            int pipelineGen = DhShaderBridge.getPipelineGeneration();
+            if (irisDepthTex != cachedIrisDepthTex || pipelineGen != cachedPipelineGen
+                    || mainW != cachedMainW || mainH != cachedMainH
                     || Float.compare(taaScale, cachedTaaScale) != 0 || cachedDepthW <= 0 || cachedDepthH <= 0) {
                 int[] dims = GlTextureUtils.queryTexture2DInfo(irisDepthTex);
                 cachedIrisDepthTex = irisDepthTex;
+                cachedPipelineGen = pipelineGen;
                 cachedMainW = mainW;
                 cachedMainH = mainH;
                 cachedTaaScale = taaScale;
@@ -190,6 +194,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             h = cachedDepthH;
         } else {
             cachedIrisDepthTex = 0;
+            cachedPipelineGen = -1;
             cachedDepthW = 0;
             cachedDepthH = 0;
             w = mainW;
@@ -499,6 +504,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         try {
             expandDhTerrainShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
             expandDhModelShader = LodShaderProgram.createCompute("/assets/seedgenlod/shaders/dh/expand_dh_model.comp");
+            DhDepthMaskPass.ensureDepthMaskResources();
             DhCrossFoliagePass crossPass = new DhCrossFoliagePass();
             try {
                 crossPass.init(expandedArena.getSharedEbo());
@@ -560,11 +566,13 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         if (crossFoliagePass != null) { crossFoliagePass.destroy(); crossFoliagePass = null; }
         if (expandDhTerrainShader != null) { expandDhTerrainShader.destroy(); expandDhTerrainShader = null; }
         if (expandDhModelShader != null) { expandDhModelShader.destroy(); expandDhModelShader = null; }
+        DhDepthMaskPass.destroyMaskResources();
         if (dhVaoOpaque != 0) { GL30C.glDeleteVertexArrays(dhVaoOpaque); dhVaoOpaque = 0; }
         if (dhVaoWater != 0) { GL30C.glDeleteVertexArrays(dhVaoWater); dhVaoWater = 0; }
         builtOpaqueVersion = -1;
         builtWaterVersion = -1;
         cachedIrisDepthTex = 0;
+        cachedPipelineGen = -1;
         cachedMainW = 0;
         cachedMainH = 0;
         cachedTaaScale = -1.0f;
