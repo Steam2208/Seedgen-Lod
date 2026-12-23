@@ -303,11 +303,11 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, irisSrc.contains("skyAtten >= 14u ? 1u") && irisSrc.contains("skyAtten >= 10u"),
                     "Universal Iris terrain must drop deep cave skyLight to 1 and attenuate cave brightness");
             assertEquals(true, dhSrc.contains("bool isCaveVoxel = (alphaByte == 0xFEu);")
-                            && dhSrc.contains("if (!isCaveVoxel && (!isLod0 || skyAtten >= 10u))"),
-                    "DH terrain must clear deep non-cave skyAtten on LOD0 and LOD1+ so floating islands do not double-cast black skylight shadows under shaders");
+                            && dhSrc.contains("if (!isCaveVoxel)"),
+                    "DH terrain must clear non-cave skyAtten on both LOD0 and LOD1+ so floating islands and crater rims do not cast dark skylight shadows under shaders");
             assertEquals(true, irisSrc.contains("bool isCaveVoxel = (alphaByte == 0xFEu);")
-                            && irisSrc.contains("if (!isCaveVoxel && (!isLod0 || skyAtten >= 10u))"),
-                    "Universal Iris terrain must clear deep non-cave skyAtten on LOD0 and LOD1+ under floating islands");
+                            && irisSrc.contains("if (!isCaveVoxel)"),
+                    "Universal Iris terrain must clear non-cave skyAtten on both LOD0 and LOD1+ under floating islands and crater rims");
         }
         String ingestorSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/lod/LodColumnIngestor.java"));
         assertEquals(true, ingestorSrc.contains("passedFloatingGap") && ingestorSrc.contains("isOpenGroundOrWoodBlock"),
