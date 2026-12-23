@@ -249,8 +249,33 @@ final class Lod1ExactFeatureOverlay {
                     }
                 }
 
+                int[] treeSurfaceYs = null;
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        int colIdx = (lz << 4) | lx;
+                        int sy = chunkSurfaceYs[colIdx];
+                        if (useOrigeon && chunkOrigeonSpanCount[colIdx] > 0) {
+                            int sCount = chunkOrigeonSpanCount[colIdx];
+                            int[] sLo = chunkOrigeonSpanLo[colIdx];
+                            int[] sHi = chunkOrigeonSpanHi[colIdx];
+                            for (int s = 0; s < sCount; s++) {
+                                int lo = Math.max(minBuildY, sLo[s]);
+                                int hi = Math.min(maxBuildY, sHi[s] - 1);
+                                if (lo > sy + 2 && hi >= lo) {
+                                    if (treeSurfaceYs == null) {
+                                        treeSurfaceYs = chunkSurfaceYs.clone();
+                                    }
+                                    if (hi > treeSurfaceYs[colIdx]) {
+                                        treeSurfaceYs[colIdx] = hi;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 VoxelRegionContext ctx = treePlacer.createContext(
-                        cx, cz, seaLevel, chunkSurfaceYs, chunkBiomeIds, blockSections, biomeSections);
+                        cx, cz, seaLevel, treeSurfaceYs != null ? treeSurfaceYs : chunkSurfaceYs,
+                        chunkBiomeIds, blockSections, biomeSections);
                 ctx.setColFillFloorY(colFillFloorY);
 
                 if (streamsRunner != null) {

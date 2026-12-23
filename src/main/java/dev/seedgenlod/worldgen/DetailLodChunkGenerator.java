@@ -334,6 +334,8 @@ final class DetailLodChunkGenerator {
         boolean useOrigeon = origeon != null && origeon.isAvailable();
         int origeonLavaId = useOrigeon ? origeon.getLavaId() : BlockPalette.AIR_ID;
         OrigeonCompat.ColumnProbe origeonProbe = scratch.origeonProbe;
+        int[] treeSurfaceYs = null;
+        int[] floatingSpanLo = null;
 
         for (int lz = 0; lz < 16; lz++) {
             int wz = baseWz + lz;
@@ -470,6 +472,19 @@ final class DetailLodChunkGenerator {
                                 CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, spanBlockId, bId);
                             }
                         }
+                        if (lo > sy + 2 && hi >= lo) {
+                            if (treeSurfaceYs == null) {
+                                treeSurfaceYs = surfaceYs.clone();
+                                floatingSpanLo = new int[256];
+                                java.util.Arrays.fill(floatingSpanLo, Integer.MIN_VALUE);
+                            }
+                            if (hi > treeSurfaceYs[colIdx]) {
+                                treeSurfaceYs[colIdx] = hi;
+                            }
+                            if (floatingSpanLo[colIdx] == Integer.MIN_VALUE || lo < floatingSpanLo[colIdx]) {
+                                floatingSpanLo[colIdx] = lo;
+                            }
+                        }
                     }
                 }
             }
@@ -495,8 +510,9 @@ final class DetailLodChunkGenerator {
             ExactSeedTreePlacer treePlacer = engine.getExactTreePlacer();
             StreamsReflowingRunner streamsRunner = engine.getStreamsReflowingRunner();
             if (treePlacer != null) {
+                int[] decoSurfaceYs = treeSurfaceYs != null ? treeSurfaceYs : surfaceYs;
                 VoxelRegionContext ctx = treePlacer.createContext(
-                        cx, cz, seaLevel, surfaceYs, biomeIds, blockSections, biomeSections
+                        cx, cz, seaLevel, decoSurfaceYs, biomeIds, blockSections, biomeSections
                 );
                 ctx.setColFillFloorY(colFillFloorY);
                 if (streamsRunner != null) {
@@ -521,7 +537,7 @@ final class DetailLodChunkGenerator {
                 }
                 neighborOverhangs = ctx.getGenLevel().exportNeighborOverhangs();
             } else {
-                placeZeroLockTrees(cx, cz, seaLevel, surfaceYs, biomeIds, blockSections, biomeSections);
+                placeZeroLockTrees(cx, cz, seaLevel, treeSurfaceYs != null ? treeSurfaceYs : surfaceYs, biomeIds, blockSections, biomeSections);
                 neighborOverhangs = Collections.emptyMap();
             }
         }
@@ -681,6 +697,37 @@ final class DetailLodChunkGenerator {
         if (!resultSections.isEmpty() && !colorSections.isEmpty()) {
             Int2ObjectOpenHashMap<byte[]> skySections =
                     LodSkyLightSolver.solveColumnSkyLight(colorSections, minVisibleSecY, maxVisibleSecY);
+            if (floatingSpanLo != null) {
+                for (Int2ObjectOpenHashMap.Entry<byte[]> entry : skySections.int2ObjectEntrySet()) {
+                    int secY = entry.getIntKey();
+                    int baseWy = secY << 4;
+                    byte[] sl = entry.getValue();
+                    int[] colors = colorSections.get(secY);
+                    if (colors == null) {
+                        continue;
+                    }
+                    for (int lz = 0; lz < 16; lz++) {
+                        int colRow = lz << 4;
+                        for (int lx = 0; lx < 16; lx++) {
+                            int col = colRow | lx;
+                            int spanLo = floatingSpanLo[col];
+                            if (spanLo == Integer.MIN_VALUE) {
+                                continue;
+                            }
+                            int loY = Math.max(baseWy, surfaceYs[col] - 2);
+                            int hiY = Math.min(baseWy + 15, spanLo - 1);
+                            for (int wy = loY; wy <= hiY; wy++) {
+                                int idx = LodSection.index(lx, wy & 15, lz);
+                                int c = colors[idx];
+                                boolean lightBlocking = c != 0 && LodSection.isLightBlockingOpaqueTag((c >>> 24) & 0xFF);
+                                if (!lightBlocking && (sl[idx] & 0xFF) < 15) {
+                                    sl[idx] = 15;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             for (int i = 0; i < resultSections.size(); i++) {
                 AutonomousWorldGenEngine.GeneratedSectionData secData = resultSections.get(i);
                 byte[] sl = skySections.get(secData.sy());
