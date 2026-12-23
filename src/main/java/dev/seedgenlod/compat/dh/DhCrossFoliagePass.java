@@ -190,6 +190,7 @@ final class DhCrossFoliagePass {
             GL20C.glUniform3f(expandCutoutModelShader.getUniformLocation("u_CameraPos"),
                     (float) camPos.x, (float) camPos.y, (float) camPos.z);
             GL30C.glUniform1ui(expandCutoutModelShader.getUniformLocation("u_MaxCrossQuads"), crossQuadCapacity);
+            GL20C.glUniform1f(expandCutoutModelShader.getUniformLocation("u_MinCrossDist"), minCrossDist);
             GL20C.glUniform1f(expandCutoutModelShader.getUniformLocation("u_LoadedExcludeDist"), loadedExcludeDist);
             GL20C.glUniform1f(expandCutoutModelShader.getUniformLocation("u_MaxCrossDist"), maxCrossDist);
             GL20C.glUniform1i(expandCutoutModelShader.getUniformLocation("u_EmissiveEntityId"), IrisCompat.getEmissiveBlockEntityId());
