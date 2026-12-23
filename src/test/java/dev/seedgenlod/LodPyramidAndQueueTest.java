@@ -2824,4 +2824,53 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void clearOutOfRangeSectionsClearsStaleLod0AboveAndBelowChunkBoundsAndPropagates() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int lava = (LodSection.TAG_LAVA << 24) | 0x00FF5A14;
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x00777777;
+            // In-range real chunk section (sy=31) plus stale out-of-range sections below (sy=-5) and above (sy=32..33)
+            LodSection below = pyramid.getOrCreateSection(0, 0, -5, 0);
+            below.set(4, 4, 4, stone, 1L);
+            LodSection inRange = pyramid.getOrCreateSection(0, 0, 31, 0);
+            inRange.set(4, 4, 4, stone, 1L);
+            LodSection staleAbove0 = pyramid.getOrCreateSection(0, 0, 32, 0);
+            staleAbove0.set(4, 4, 4, lava, 1L);
+            LodSection staleAbove1 = pyramid.getOrCreateSection(0, 0, 33, 0);
+            staleAbove1.set(4, 4, 4, lava, 1L);
+
+            // Parent LOD1 covering sy=32..33 (psy=16) populated from stale lava
+            LodSection parentLod1 = pyramid.getOrCreateSection(1, 0, 16, 0);
+            parentLod1.set(2, 2, 2, lava, 1L);
+
+            Field ingField = LodWorldPyramid.class.getDeclaredField("ingestor");
+            ingField.setAccessible(true);
+            Object ingestor = ingField.get(pyramid);
+            Method clearOut = ingestor.getClass().getDeclaredMethod(
+                    "clearOutOfRangeSections", int.class, int.class, int.class, int.class, long.class, boolean.class);
+            clearOut.setAccessible(true);
+
+            long colKey = LodWorldPyramid.packKey(0, 0, 0, 0);
+            boolean cleared = (boolean) clearOut.invoke(ingestor, 0, 0, -4, 31, colKey, true);
+            assertEquals(true, cleared, "Out-of-range sections must report cleared");
+            assertEquals(true, below.isEmpty(), "Stale section below chunk minSectionY must be cleared");
+            assertEquals(true, staleAbove0.isEmpty(), "Stale lava section at sy=32 must be cleared");
+            assertEquals(true, staleAbove1.isEmpty(), "Stale lava section at sy=33 must be cleared");
+            assertEquals(stone, inRange.get(4, 4, 4), "In-range section at sy=31 must be preserved");
+            assertEquals(LodSection.ORIGIN_AUTHORED, staleAbove0.getOriginFlags(),
+                    "Cleared section from real chunk ingest must be marked ORIGIN_AUTHORED");
+
+            // Now clearStaleParentSkyQuadrants is no longer blocked by stale LOD0 sections at sy=32..33
+            Field propField = LodWorldPyramid.class.getDeclaredField("propagator");
+            propField.setAccessible(true);
+            Object propagator = propField.get(pyramid);
+            Method clearSky = propagator.getClass().getDeclaredMethod(
+                    "clearStaleParentSkyQuadrants", int.class, int.class, int.class);
+            clearSky.setAccessible(true);
+            clearSky.invoke(propagator, 0, 0, 31);
+            assertEquals(0, parentLod1.get(2, 2, 2),
+                    "Parent LOD1 voxel above real chunk maxSectionY must clear once stale LOD0 sections are removed");
+        }
+    }
+
 }

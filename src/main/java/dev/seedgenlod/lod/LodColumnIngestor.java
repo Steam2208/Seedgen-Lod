@@ -604,6 +604,36 @@ final class LodColumnIngestor {
         }
     }
 
+    boolean clearOutOfRangeSections(
+            int chunkX,
+            int chunkZ,
+            int minSectionY,
+            int maxSectionY,
+            long lod0ColKey,
+            boolean fromRealClientChunk
+    ) {
+        if (maxSectionY < minSectionY) {
+            return false;
+        }
+        Long bounds = pyramid.getColumnSyBounds(0, chunkX, chunkZ);
+        if (bounds == null) {
+            return false;
+        }
+        int colMinSy = LodWorldPyramid.unpackMinSy(bounds);
+        int colMaxSy = LodWorldPyramid.unpackMaxSy(bounds);
+        boolean clearedAny = false;
+        for (int sy = colMinSy; sy <= colMaxSy; sy++) {
+            if (sy >= minSectionY && sy <= maxSectionY) {
+                continue;
+            }
+            long staleKey = LodWorldPyramid.packKey(0, chunkX, sy, chunkZ);
+            if (clearSectionOnIngest(staleKey, chunkX, sy, chunkZ, lod0ColKey, fromRealClientChunk)) {
+                clearedAny = true;
+            }
+        }
+        return clearedAny;
+    }
+
     private boolean clearSectionOnIngest(
             long key0,
             int chunkX,
@@ -916,6 +946,11 @@ final class LodColumnIngestor {
         recordMinSectionY(minSectionY);
         int minTouchedSy = Integer.MAX_VALUE;
         int maxTouchedSy = Integer.MIN_VALUE;
+
+        if (chunkSections.length > 0 && clearOutOfRangeSections(
+                pos.x, pos.z, minSectionY, minSectionY + chunkSections.length - 1, lod0ColKey, fromRealClientChunk)) {
+            anySectionChanged = true;
+        }
 
         for (int i = chunkSections.length - 1; i >= 0; i--) {
             LevelChunkSection chunkSection = chunkSections[i];
