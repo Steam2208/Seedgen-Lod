@@ -361,8 +361,8 @@ void main() {
         }
         bool isCaveVoxel = (alphaByte == 0xFEu);
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
-        if (!isLod0 && !isCaveVoxel) {
-            // Keep non-cave coarse LOD1+ surfaces under floating islands at open-sky light
+        if (!isCaveVoxel && (!isLod0 || skyAtten >= 10u)) {
+            // Keep non-cave surfaces under floating islands (both LOD0 and LOD1+) at open-sky light
             // when shaders are active; real caves carry TAG_CAVE_OPAQUE (0xFE).
             skyAtten = 0u;
         }

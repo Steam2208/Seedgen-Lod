@@ -530,10 +530,11 @@ void main() {
 
         bool isCaveVoxel = (alphaByte == 0xFEu);
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
-        if (!isLod0 && !isCaveVoxel) {
-            // Keep non-cave coarse LOD1+ surfaces (including ground/trees beneath floating islands)
-            // at open-sky light so shaderpack shadows aren't doubled by pitch-black skylight holes.
-            // Real caves carry TAG_CAVE_OPAQUE (0xFE) and stay dark; vanilla pipeline is unaffected.
+        if (!isCaveVoxel && (!isLod0 || skyAtten >= 10u)) {
+            // Keep non-cave surfaces (including LOD0 leaves/ground under floating islands
+            // and all coarse LOD1+ outdoor surfaces) at open-sky light so shaderpack shadows
+            // aren't doubled by pitch-black skylight holes. Real caves carry 0xFE and stay dark;
+            // vanilla pipeline (without shaders) is unaffected.
             skyAtten = 0u;
         } else if (!isLod0 && skyAtten <= 6u) {
             // Coarse LOD1+ canopies and downsampled slopes accumulate 1..6 skylight attenuation that
