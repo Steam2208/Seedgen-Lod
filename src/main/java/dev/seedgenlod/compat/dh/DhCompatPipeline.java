@@ -450,7 +450,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
             if (modelShadowLoc >= 0) {
                 GL20C.glUniform1i(modelShadowLoc, shadowPass ? 1 : 0);
             }
-            FrustumHiZStage.uploadVanillaChunkMask(expandDhModelShader, shadowPass ? vanillaCoverage : null);
+            FrustumHiZStage.uploadVanillaChunkMask(expandDhModelShader, vanillaCoverage);
             if (shadowPass) {
                 GL20C.glUniform1i(expandDhModelShader.getUniformLocation("u_SunShadowEnabled"), 0);
             } else {

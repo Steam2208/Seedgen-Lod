@@ -138,7 +138,7 @@ void main() {
 
     DrawArraysIndirectCommand cmd = modelCommands[cmdIdx];
     SectionMeta cmdSec = sections[cmd.baseInstance];
-    if (u_ShadowPass != 0 && u_VanillaMaskEnabled != 0 && (cmdSec.originAndScale.w & 0xFF) == 1
+    if (u_VanillaMaskEnabled != 0 && (cmdSec.originAndScale.w & 0xFF) == 1
             && isVanillaChunkCoveredOrLoaded(cmdSec.originAndScale.x >> 4, cmdSec.originAndScale.z >> 4)) {
         return;
     }
