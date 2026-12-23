@@ -779,6 +779,10 @@ public final class LodWorldPyramid implements AutoCloseable {
         propagator.propagateUpward(childLevel, childSx, childSy, childSz, childSection);
     }
 
+    void propagateSectionUpward(int childLevel, int childSx, int childSy, int childSz, LodSection childSection) {
+        propagator.propagateUpward(childLevel, childSx, childSy, childSz, childSection);
+    }
+
     private static int downsampleBoxArray(int[] childColors, int bx, int by, int bz, int dyCount) {
         return LodVoxelDownsampler.downsampleBoxArray(childColors, bx, by, bz, dyCount);
     }

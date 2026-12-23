@@ -95,6 +95,7 @@ public final class ClientLifecycleHandler {
         });
         activeInstance = this;
         FloatingIslandSkyLight.setDirtyChunkListener(gap -> {
+            FloatingIslandSkyLight.applyToPyramidChunk(lodPyramid, gap);
             Minecraft mc = Minecraft.getInstance();
             if (mc == null || mc.levelRenderer == null) {
                 return;

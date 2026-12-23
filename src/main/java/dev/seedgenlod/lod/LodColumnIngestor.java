@@ -1254,6 +1254,11 @@ final class LodColumnIngestor {
             FloatingIslandSkyLight.recordChunkGap(
                     pos.x, pos.z, fiFloorY, fiCeilingY,
                     fiMinFloorY, fiMaxFloorY, fiMinGapY, fiMaxGapY, fiHasDirectDaylight);
+            FloatingIslandSkyLight.ChunkGapData confirmedGap =
+                    FloatingIslandSkyLight.getConfirmedChunkGap(pos.x, pos.z);
+            if (confirmedGap != null) {
+                FloatingIslandSkyLight.applyToPyramidChunk(pyramid, confirmedGap);
+            }
         }
         if (anyVisibleInChunk && skyLightSections == null) {
             recomputeSectionColumnSkyLight(pos.x, pos.z);

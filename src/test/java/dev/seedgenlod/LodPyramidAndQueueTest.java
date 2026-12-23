@@ -2785,6 +2785,40 @@ final class LodPyramidAndQueueTest {
             // Real enclosed underground cavern stays completely dark
             assertEquals(0, FloatingIslandSkyLight.liftSkyLight(168, 21, 168, 0));
             assertEquals(0, FloatingIslandSkyLight.liftSkyLight(168, 35, 168, 0));
+
+            // Verify baked LOD TAG_CAVE_OPAQUE stripping and skyLight lifting (including steep crater rim face)
+            try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+                int caveGrass = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00448833;
+                int caveStone = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00777777;
+                LodSection sec = pyramid.getOrCreateSection(0, 0, 4, 0); // Y=64..79
+                // Column (8,8) has floor=64, ceiling=120; column (7,8) is rim wall with no gap directly above it
+                short[] rimFloor = FloatingIslandSkyLight.newSentinelColumnArray();
+                short[] rimCeil = FloatingIslandSkyLight.newSentinelColumnArray();
+                rimFloor[(8 << 4) | 8] = 64;
+                rimCeil[(8 << 4) | 8] = 120;
+                rimFloor[(8 << 4) | 7] = 74;
+                rimCeil[(8 << 4) | 7] = 120;
+                FloatingIslandSkyLight.recordChunkGap(0, 0, rimFloor, rimCeil, 64, 74, 65, 119, true);
+
+                sec.set(8, 0, 8, caveGrass, 1L, 0, 0); // Y=64 ground
+                sec.set(7, 4, 8, caveStone, 1L, 0, 0); // Y=68 steep rim face exposed to air (8,4,8)
+                sec.set(8, 4, 8, 0, 0L, 0, 0);         // Y=68 open air in clearing
+                byte[] sky = new byte[LodSection.VOLUME];
+                sec.setSkyLightGrid(sky);
+
+                FloatingIslandSkyLight.ChunkGapData gap = FloatingIslandSkyLight.getConfirmedChunkGap(0, 0);
+                assertNotNull(gap);
+                FloatingIslandSkyLight.applyToPyramidChunk(pyramid, gap);
+
+                assertEquals(LodSection.TAG_OPAQUE, (sec.get(8, 0, 8) >>> 24) & 0xFF,
+                        "Open-air ground under floating island must strip TAG_CAVE_OPAQUE");
+                assertEquals(LodSection.TAG_OPAQUE, (sec.get(7, 4, 8) >>> 24) & 0xFF,
+                        "Steep crater rim face exposed to open-air clearing must strip TAG_CAVE_OPAQUE");
+                assertEquals(15, sec.getSkyLight(8, 4, 8),
+                        "Open-air voxel inside floating-island gap must lift baked LOD skyLight to 15");
+                assertEquals(0, sec.getSkyLight(8, 0, 8),
+                        "Opaque solid block itself stays skyLight=0; adjacent air provides illumination");
+            }
         } finally {
             FloatingIslandSkyLight.clear();
         }

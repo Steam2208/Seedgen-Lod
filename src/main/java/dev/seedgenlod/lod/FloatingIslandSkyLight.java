@@ -78,6 +78,126 @@ public final class FloatingIslandSkyLight {
         return CHUNKS.isEmpty();
     }
 
+    @Nullable
+    public static ChunkGapData getConfirmedChunkGap(int chunkX, int chunkZ) {
+        ChunkGapData data = CHUNKS.get(ChunkPos.asLong(chunkX, chunkZ));
+        return (data != null && data.confirmedOpenAir) ? data : null;
+    }
+
+    /**
+     * Strips baked {@link LodSection#TAG_CAVE_OPAQUE} tags and lifts sky light to 15 inside
+     * the confirmed open-air gap of every LOD0 section belonging to {@code gap}, marking
+     * modified sections (and their neighbors) mesh-dirty so no baked shadow ring remains
+     * on LOD terrain with or without shaders.
+     */
+    public static void applyToPyramidChunk(LodWorldPyramid pyramid, ChunkGapData gap) {
+        if (!gap.confirmedOpenAir || gap.minGapY > gap.maxGapY) {
+            return;
+        }
+        int minSy = (gap.minFloorY - FLOOR_MARGIN_BELOW) >> 4;
+        int maxSy = (gap.maxGapY + 1) >> 4;
+        long colKey = LodWorldPyramid.packKey(0, gap.chunkX, 0, gap.chunkZ);
+        byte[] skyScratch = null;
+        for (int sy = minSy; sy <= maxSy; sy++) {
+            long secKey = LodWorldPyramid.packKey(0, gap.chunkX, sy, gap.chunkZ);
+            LodSection sec = pyramid.getInternalSection(secKey);
+            if (sec == null) {
+                continue;
+            }
+            int baseY = sy << 4;
+            boolean colorChanged = false;
+            boolean skyChanged = false;
+            synchronized (sec) {
+                boolean hasSky = sec.hasSkyLights();
+                if (hasSky) {
+                    if (skyScratch == null) {
+                        skyScratch = new byte[LodSection.VOLUME];
+                    }
+                    sec.extractSkyLightsToScratch(skyScratch);
+                }
+                for (int lz = 0; lz < 16; lz++) {
+                    int colRow = lz << 4;
+                    for (int lx = 0; lx < 16; lx++) {
+                        int col = colRow | lx;
+                        int floor = gap.floorY[col];
+                        int ceiling = (floor != NO_GAP) ? gap.ceilingY[col] : Integer.MIN_VALUE;
+                        // For exposed vertical crater walls right beside a deeper clearing column,
+                        // compute the lowest adjacent clearing floor so steep rim faces never stay TAG_CAVE_OPAQUE.
+                        int adjMinFloor = floor;
+                        for (int[] d : DIRS) {
+                            int nx = lx + d[0];
+                            int nz = lz + d[1];
+                            if (nx >= 0 && nx < 16 && nz >= 0 && nz < 16) {
+                                int nFloor = gap.floorY[(nz << 4) | nx];
+                                if (nFloor != NO_GAP && (adjMinFloor == NO_GAP || nFloor < adjMinFloor)) {
+                                    adjMinFloor = nFloor;
+                                }
+                            }
+                        }
+                        if (adjMinFloor == NO_GAP) {
+                            continue;
+                        }
+                        int wallCeiling = ceiling != Integer.MIN_VALUE ? ceiling : gap.maxGapY + 1;
+                        int loY = Math.max(baseY, adjMinFloor - FLOOR_MARGIN_BELOW);
+                        int hiY = Math.min(baseY + 15, wallCeiling - 1);
+                        if (loY > hiY) {
+                            continue;
+                        }
+                        for (int wy = loY; wy <= hiY; wy++) {
+                            int ly = wy & 15;
+                            int c = sec.get(lx, ly, lz);
+                            boolean inOwnGap = (floor != NO_GAP && wy >= floor - FLOOR_MARGIN_BELOW && wy < ceiling);
+                            if (c != 0 && c != LodSection.SOLID_INTERIOR_SENTINEL
+                                    && ((c >>> 24) & 0xFF) == LodSection.TAG_CAVE_OPAQUE) {
+                                boolean strip = inOwnGap;
+                                if (!strip) {
+                                    for (int[] d : DIRS) {
+                                        int nx = lx + d[0];
+                                        int nz = lz + d[1];
+                                        if (nx >= 0 && nx < 16 && nz >= 0 && nz < 16) {
+                                            int nCol = (nz << 4) | nx;
+                                            int nFloor = gap.floorY[nCol];
+                                            if (nFloor != NO_GAP && wy >= nFloor - FLOOR_MARGIN_BELOW && wy < gap.ceilingY[nCol]
+                                                    && sec.get(nx, ly, nz) == 0) {
+                                                strip = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (strip) {
+                                    int fixed = (LodSection.TAG_OPAQUE << 24) | (c & 0x00FFFFFF);
+                                    sec.set(lx, ly, lz, fixed,
+                                            sec.getAtlasUv(lx, ly, lz),
+                                            sec.getSubBox(lx, ly, lz),
+                                            sec.getBlockId(lx, ly, lz));
+                                    colorChanged = true;
+                                }
+                            }
+                            if (hasSky && inOwnGap) {
+                                int idx = LodSection.index(lx, ly, lz);
+                                boolean lightBlocking = c != 0 && LodSection.isLightBlockingOpaqueTag((c >>> 24) & 0xFF);
+                                if (!lightBlocking && (skyScratch[idx] & 0xFF) < 15) {
+                                    skyScratch[idx] = 15;
+                                    skyChanged = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (skyChanged) {
+                    sec.setSkyLightGrid(skyScratch);
+                }
+            }
+            if (colorChanged || skyChanged) {
+                pyramid.markSectionMeshDirty(secKey);
+                pyramid.markNeighborMeshesDirty(0, gap.chunkX, sy, gap.chunkZ);
+                pyramid.markDirtyDiskColumn(colKey);
+                pyramid.propagateSectionUpward(0, gap.chunkX, sy, gap.chunkZ, sec);
+            }
+        }
+    }
+
     /**
      * Lifts vanilla sky light to open-air daylight (15) when {@code (worldX, worldY, worldZ)} lies
      * in the open-air space between a confirmed floating island ceiling and its lower ground floor.
@@ -276,3 +396,4 @@ public final class FloatingIslandSkyLight {
         }
     }
 }
+
