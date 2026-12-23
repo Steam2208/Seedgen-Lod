@@ -528,8 +528,14 @@ void main() {
         bool isLitNeighbor = (alphaByte >= 0xE1u && alphaByte <= 0xEFu);
         uint blockLight = isEmissive ? 15u : (isLitNeighbor ? (alphaByte & 0xFu) : 0u);
 
+        bool isCaveVoxel = (alphaByte == 0xFEu);
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
-        if (!isLod0 && skyAtten <= 6u) {
+        if (!isLod0 && !isCaveVoxel) {
+            // Keep non-cave coarse LOD1+ surfaces (including ground/trees beneath floating islands)
+            // at open-sky light so shaderpack shadows aren't doubled by pitch-black skylight holes.
+            // Real caves carry TAG_CAVE_OPAQUE (0xFE) and stay dark; vanilla pipeline is unaffected.
+            skyAtten = 0u;
+        } else if (!isLod0 && skyAtten <= 6u) {
             // Coarse LOD1+ canopies and downsampled slopes accumulate 1..6 skylight attenuation that
             // collapses non-linear shaderpack ambient curves (e.g. Bliss pow(lightmap.y, 15.0)); keep
             // outdoor coarse surfaces at open-sky light while preserving dark underground caves (>= 10).

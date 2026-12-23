@@ -359,7 +359,13 @@ void main() {
                 && isVanillaChunkCovered(sec.originAndScale.x >> 4, sec.originAndScale.z >> 4)) {
             continue;
         }
+        bool isCaveVoxel = (alphaByte == 0xFEu);
         uint skyAtten = min((word0 >> 28u) & 0xFu, 14u);
+        if (!isLod0 && !isCaveVoxel) {
+            // Keep non-cave coarse LOD1+ surfaces under floating islands at open-sky light
+            // when shaders are active; real caves carry TAG_CAVE_OPAQUE (0xFE).
+            skyAtten = 0u;
+        }
         uint packedLight = ((max(1u, skyAtten >= 14u ? 1u : (15u - skyAtten)) * 16u) << 16u) | (blockLight * 16u);
 
         vec2 atlasMin = vec2(float(quad.z & 0xFFFFu), float(quad.z >> 16u)) / 65535.0;
