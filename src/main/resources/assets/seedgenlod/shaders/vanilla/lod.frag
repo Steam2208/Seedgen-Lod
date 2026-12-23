@@ -27,6 +27,7 @@ uniform vec3 u_CameraPos;
 uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
+uniform float u_VanillaVertCutoff;
 uniform int u_SunShadowEnabled;
 uniform sampler2D u_SunShadowNear;
 uniform sampler2D u_SunShadowFar;
@@ -94,7 +95,8 @@ bool isVanillaChunkCovered(int cx, int cz) {
 }
 
 void main() {
-    if (u_VanillaMaskEnabled != 0) {
+    bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && abs(v_WorldPos.y - u_CameraPos.y) >= u_VanillaVertCutoff);
+    if (u_VanillaMaskEnabled != 0 && !outsideVanillaVert) {
         ivec2 cXZ = ivec2(floor(v_WorldPos.xz)) >> 4;
         if ((v_LodLevel >= 0.5 || v_CrispTex != 0u) && isVanillaChunkCovered(cXZ.x, cXZ.y)) {
             discard;
@@ -107,7 +109,7 @@ void main() {
             discard;
         }
         // Soften jagged chunk cutoffs on the inner border when vanilla geometry already sits nearby
-        if (u_TransitionWidth > 0.5 && u_VanillaCutoff > 16.0) {
+        if (!outsideVanillaVert && u_TransitionWidth > 0.5 && u_VanillaCutoff > 16.0) {
             float radialXZ = length(v_WorldPos.xz - u_CameraPos.xz);
             if (radialXZ < u_VanillaCutoff) {
                 float fade = clamp((radialXZ - (u_VanillaCutoff - u_TransitionWidth)) / u_TransitionWidth, 0.0, 1.0);
