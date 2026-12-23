@@ -407,8 +407,10 @@ final class LodColumnIngestor {
         for (AutonomousWorldGenEngine.GeneratedSectionData secData : col.sections()) {
             long key = LodWorldPyramid.packKey(level, col.sx(), secData.sy(), col.sz());
             LodSection sec = pyramid.getOrCreateInternalSection(key, level, col.sx(), secData.sy(), col.sz());
+            boolean wasNonEmpty;
             boolean changed;
             synchronized (sec) {
+                wasNonEmpty = !sec.isEmpty();
                 if (level == 0) {
                     sec.fillFromArrayDeferred(secData.colors(), secData.uvs(), secData.subBoxes(), secData.blockIds(), true);
                     sec.collapseInterior();
@@ -427,13 +429,13 @@ final class LodColumnIngestor {
             if (sy < minTouchedSy) minTouchedSy = sy;
             if (sy > maxTouchedSy) maxTouchedSy = sy;
             if (changed && !col.surfaceOnlyPass()) {
-                if (!sec.isEmpty()) {
+                if (!sec.isEmpty() || wasNonEmpty) {
                     pyramid.markSectionMeshDirty(key);
                 }
                 pyramid.markNeighborMeshesDirty(level, col.sx(), sy, col.sz());
                 pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(level, col.sx(), 0, col.sz()));
             } else if (changed) {
-                if (!sec.isEmpty()) {
+                if (!sec.isEmpty() || wasNonEmpty) {
                     pyramid.markSectionMeshDirty(key);
                 }
                 pyramid.markNeighborMeshesDirty(level, col.sx(), sy, col.sz());
@@ -442,10 +444,10 @@ final class LodColumnIngestor {
                 if (!sec.isEmpty() && sy < minPopulatedSy) {
                     minPopulatedSy = sy;
                 }
-                if (!col.surfaceOnlyPass() && (!sec.isEmpty() || sec.hasBlockLights())) {
+                if (!col.surfaceOnlyPass() && (!sec.isEmpty() || wasNonEmpty || sec.hasBlockLights())) {
                     propagator.propagateUpward(0, col.sx(), sy, col.sz(), sec);
                 }
-            } else if (!sec.isEmpty() || sec.hasBlockLights()) {
+            } else if (!sec.isEmpty() || wasNonEmpty || sec.hasBlockLights()) {
                 propagator.propagateCoarseUpward(level, col.sx(), sy, col.sz(), sec);
             }
         }
@@ -1162,7 +1164,7 @@ final class LodColumnIngestor {
             boolean propagateUp = fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get();
             pyramid.propagateBlockLightForColumn(0, pos.x, pos.z, minTouchedSy, maxTouchedSy, propagateUp);
         }
-        if (anySectionChanged && (fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get())) {
+        if (fromRealClientChunk || (anySectionChanged && (!Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get()))) {
             int minPopulatedSy = Integer.MAX_VALUE;
             for (int secIdx = 0; secIdx < chunkSections.length; secIdx++) {
                 int sy = minSectionY + secIdx;

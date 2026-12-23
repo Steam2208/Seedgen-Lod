@@ -101,10 +101,12 @@ final class LodPyramidPropagator {
             boolean borderChanged = false;
             boolean refinedAdded = false;
             boolean staleChild = false;
+            boolean wasNonEmpty = false;
             synchronized (parent) {
                 if (parent.isClosed() || current.isClosed()) {
                     break;
                 }
+                wasNonEmpty = !parent.isEmpty();
                 if (current.getContentVersion() != childVersion) {
                     staleChild = true;
                 } else {
@@ -237,7 +239,7 @@ final class LodPyramidPropagator {
             retries = 0;
 
             if (anyChanged || lightsChanged || skyChanged) {
-                if (!parent.isEmpty()) {
+                if (!parent.isEmpty() || wasNonEmpty) {
                     pyramid.markSectionMeshDirty(parentKey);
                 }
                 if (borderChanged) {
@@ -400,7 +402,7 @@ final class LodPyramidPropagator {
         int psy = Math.floorDiv(childSy, sY);
         long parentKey = LodWorldPyramid.packKey(parentLevel, psx, psy, psz);
         LodSection parent = pyramid.getInternalSection(parentKey);
-        if (parent == null || parent.isEmpty()) {
+        if (parent == null) {
             return;
         }
         int px0 = Math.floorMod(childSx, xzSpan) * boxW;
@@ -410,49 +412,67 @@ final class LodPyramidPropagator {
 
         boolean anyChanged = false;
         boolean skyChanged = false;
+        boolean refinedAdded = false;
         byte[] pSkyLights = ws.parentSkyLights;
         synchronized (parent) {
-            boolean hasSub = parent.hasSubBoxes();
-            boolean hasBid = parent.hasBlockIds();
-            boolean parentHasSky = parent.hasSkyLights();
-            Arrays.fill(pUvs, 0L);
-            if (hasSub) Arrays.fill(pSubs, 0);
-            if (hasBid) Arrays.fill(pBids, 0);
-            parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
-            if (parentHasSky) {
-                parent.extractSkyLightsToScratch(pSkyLights);
+            if (parent.isClosed()) {
+                return;
             }
             for (int z = 0; z < boxW; z++) {
                 int pz = pz0 + z;
                 for (int x = 0; x < boxW; x++) {
                     int px = px0 + x;
-                    for (int y = 0; y < vyCount; y++) {
-                        int pIdx = LodSection.index(px, vy0 + y, pz);
-                        if (pColors[pIdx] != 0 || pUvs[pIdx] != 0L
-                                || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
-                            pColors[pIdx] = 0;
-                            pUvs[pIdx] = 0L;
-                            if (hasSub) pSubs[pIdx] = 0;
-                            if (hasBid) pBids[pIdx] = 0;
-                            anyChanged = true;
-                        }
-                        if (parentHasSky && pSkyLights[pIdx] != 15) {
-                            pSkyLights[pIdx] = 15;
-                            skyChanged = true;
-                        }
+                    if (!parent.isColumnRefined(px, pz)) {
+                        parent.markColumnRefined(px, pz);
+                        refinedAdded = true;
                     }
                 }
             }
-            if (anyChanged) {
-                parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
-            }
-            if (skyChanged) {
-                parent.setSkyLightGrid(pSkyLights);
+            if (!parent.isEmpty() || parent.hasSkyLights()) {
+                boolean hasSub = parent.hasSubBoxes();
+                boolean hasBid = parent.hasBlockIds();
+                boolean parentHasSky = parent.hasSkyLights();
+                Arrays.fill(pUvs, 0L);
+                if (hasSub) Arrays.fill(pSubs, 0);
+                if (hasBid) Arrays.fill(pBids, 0);
+                parent.extractToScratch(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                if (parentHasSky) {
+                    parent.extractSkyLightsToScratch(pSkyLights);
+                }
+                for (int z = 0; z < boxW; z++) {
+                    int pz = pz0 + z;
+                    for (int x = 0; x < boxW; x++) {
+                        int px = px0 + x;
+                        for (int y = 0; y < vyCount; y++) {
+                            int pIdx = LodSection.index(px, vy0 + y, pz);
+                            if (pColors[pIdx] != 0 || pUvs[pIdx] != 0L
+                                    || (hasSub && pSubs[pIdx] != 0) || (hasBid && pBids[pIdx] != 0)) {
+                                pColors[pIdx] = 0;
+                                pUvs[pIdx] = 0L;
+                                if (hasSub) pSubs[pIdx] = 0;
+                                if (hasBid) pBids[pIdx] = 0;
+                                anyChanged = true;
+                            }
+                            if (parentHasSky && pSkyLights[pIdx] != 15) {
+                                pSkyLights[pIdx] = 15;
+                                skyChanged = true;
+                            }
+                        }
+                    }
+                }
+                if (anyChanged) {
+                    parent.fillFromArray(pColors, pUvs, hasSub ? pSubs : null, hasBid ? pBids : null);
+                }
+                if (skyChanged) {
+                    parent.setSkyLightGrid(pSkyLights);
+                }
             }
         }
         if (anyChanged || skyChanged) {
             pyramid.markSectionMeshDirty(parentKey);
             pyramid.markNeighborMeshesDirty(parentLevel, psx, psy, psz);
+            pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
+        } else if (refinedAdded) {
             pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(parentLevel, psx, 0, psz));
         }
     }
@@ -585,10 +605,12 @@ final class LodPyramidPropagator {
             boolean skyChanged = false;
             boolean borderChanged = false;
             boolean staleChild = false;
+            boolean wasNonEmpty = false;
             synchronized (parent) {
                 if (parent.isClosed() || current.isClosed()) {
                     break;
                 }
+                wasNonEmpty = !parent.isEmpty();
                 if (current.getContentVersion() != childVersion) {
                     staleChild = true;
                 } else {
@@ -691,7 +713,7 @@ final class LodPyramidPropagator {
             retries = 0;
 
             if (anyChanged || lightsChanged || skyChanged) {
-                if (!parent.isEmpty()) {
+                if (!parent.isEmpty() || wasNonEmpty) {
                     pyramid.markSectionMeshDirty(parentKey);
                 }
                 if (borderChanged) {
