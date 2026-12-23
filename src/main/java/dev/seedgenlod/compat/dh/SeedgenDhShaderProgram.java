@@ -400,12 +400,10 @@ public final class SeedgenDhShaderProgram {
             uniform vec2 u_SeedgenFarOrigin;
             uniform float u_SeedgenNearSpan;
             uniform float u_SeedgenFarSpan;
-            uniform float u_SeedgenCaveFactor;
 
             float seedgen_sampleDhSunVisibility(vec3 worldPos) {
-                float caveGate = clamp(1.0 - u_SeedgenCaveFactor, 0.0, 1.0);
                 if (u_SeedgenShadowEnabled == 0) {
-                    return caveGate;
+                    return 1.0;
                 }
                 vec2 sh = vec2(1.0, -2048.0);
                 vec2 nearUv = (worldPos.xz - u_SeedgenNearOrigin) / max(1.0, u_SeedgenNearSpan);
@@ -431,11 +429,11 @@ public final class SeedgenDhShaderProgram {
                     }
                 }
                 if (sh.g <= -1500.0) {
-                    return caveGate;
+                    return 1.0;
                 }
                 float inShadowCone = 1.0 - smoothstep(sh.g - 5.0, sh.g + 12.0, worldPos.y);
                 float sunOcc = clamp((sh.r - 0.24) / 0.76, 0.0, 1.0);
-                return mix(1.0, sunOcc, inShadowCone) * caveGate;
+                return mix(1.0, sunOcc, inShadowCone);
             }
             """;
     private static final String DH_TERRAIN_SHADOWMAP_HELPER = """

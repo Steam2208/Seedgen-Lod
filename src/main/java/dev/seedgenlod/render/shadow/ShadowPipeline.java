@@ -71,9 +71,7 @@ public final class ShadowPipeline {
         }
         clipmap.update(pyramid, camPos, level, sunPathRotation, profiler);
         int camSkyLight = sampleEffectiveSkyLight(level, BlockPos.containing(camPos));
-        float caveSuppressFactor = (camSkyLight <= 1)
-                ? 1.0f
-                : ((camSkyLight >= 5) ? 0.0f : (5.0f - camSkyLight) / 4.0f);
+        float caveSuppressFactor = computeCaveSuppressFactor(level, BlockPos.containing(camPos), camSkyLight, vanillaCutoffBlocks);
         ShadowResources.updateFrameState(
                 clipmap.isEnabledAndReady(),
                 clipmap.getVisNearTex(),
@@ -117,6 +115,61 @@ public final class ShadowPipeline {
                 frameCamPos,
                 taaRenderScale
         );
+    }
+
+    private static final int[][] HORIZONTAL_PROBE_DIRS = {
+            {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+            {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
+    };
+    private static final int OPEN_SKY_THRESHOLD = 8;
+    private static final int MIN_OPEN_RAYS_OUTDOOR = 2;
+
+    /**
+     * Computes cave sunlight suppression for the camera position.
+     * Distinguishes enclosed underground caves from open-air overhangs and floating islands
+     * by probing horizontal sightlines for open daylight when {@code camSkyLight < 5}.
+     */
+    public static float computeCaveSuppressFactor(
+            ClientLevel level,
+            BlockPos pos,
+            int camSkyLight,
+            float vanillaCutoffBlocks
+    ) {
+        if (camSkyLight >= 5) {
+            return 0.0f;
+        }
+        int maxProbeSteps = (vanillaCutoffBlocks > 0.0f)
+                ? Math.max(16, (int) Math.ceil(vanillaCutoffBlocks))
+                : 64;
+        int openRays = 0;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int baseX = pos.getX();
+        int baseY = pos.getY();
+        int baseZ = pos.getZ();
+        for (int[] dir : HORIZONTAL_PROBE_DIRS) {
+            int dx = dir[0];
+            int dz = dir[1];
+            int maxStep = (dx != 0 && dz != 0) ? (int) Math.ceil(maxProbeSteps / 1.4142135) : maxProbeSteps;
+            for (int step = 1; step <= maxStep; step++) {
+                int x = baseX + dx * step;
+                int z = baseZ + dz * step;
+                if (!level.hasChunk(x >> 4, z >> 4)) {
+                    break;
+                }
+                cursor.set(x, baseY, z);
+                if (level.getBlockState(cursor).canOcclude()) {
+                    break;
+                }
+                if (level.getBrightness(LightLayer.SKY, cursor) >= OPEN_SKY_THRESHOLD) {
+                    if (++openRays >= MIN_OPEN_RAYS_OUTDOOR) {
+                        return 0.0f;
+                    }
+                    break;
+                }
+            }
+        }
+        float rawFactor = (camSkyLight <= 1) ? 1.0f : (5.0f - camSkyLight) / 4.0f;
+        return openRays == 1 ? rawFactor * 0.5f : rawFactor;
     }
 
     /**
