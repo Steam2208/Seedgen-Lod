@@ -904,7 +904,7 @@ public final class IrisSodiumShadowPatcher {
                     if (seedgen_cachedSunVis >= 0.0) {
                         return seedgen_cachedSunVis;
                     }
-                    if (u_SeedgenShadowEnabled == 0 && u_SeedgenCaveFactor <= 0.001) {
+                    if (u_SeedgenShadowEnabled == 0) {
                         seedgen_cachedSunVis = 1.0;
                         return 1.0;
                     }
@@ -914,11 +914,6 @@ public final class IrisSodiumShadowPatcher {
                 %DH_CHECK%
                         seedgen_cachedSunVis = 1.0;
                         return 1.0;
-                    }
-                    float seedgenCaveGate = clamp(1.0 - u_SeedgenCaveFactor, 0.0, 1.0);
-                    if (u_SeedgenShadowEnabled == 0) {
-                        seedgen_cachedSunVis = seedgenCaveGate;
-                        return seedgen_cachedSunVis;
                     }
                     vec2 seedgenUv = clamp(
                             gl_FragCoord.xy / max(vec2(1.0), vec2(seedgenTexSize) * max(0.25, u_SeedgenTaaScale)),
@@ -930,7 +925,7 @@ public final class IrisSodiumShadowPatcher {
                     vec3 seedgenView = seedgenViewH.xyz / seedgenViewH.w;
                     vec3 seedgenScene = (gbufferModelViewInverse * vec4(seedgenView, 1.0)).xyz;
                     vec3 seedgenWorldPos = seedgenScene + u_SeedgenCamPos;
-                    seedgen_cachedSunVis = seedgen_sampleSunVisibility(seedgenWorldPos) * seedgenCaveGate;
+                    seedgen_cachedSunVis = seedgen_sampleSunVisibility(seedgenWorldPos);
                     return seedgen_cachedSunVis;
                 }
                 """
