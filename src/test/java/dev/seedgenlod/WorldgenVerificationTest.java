@@ -2118,4 +2118,43 @@ final class WorldgenVerificationTest {
         assertEquals(true, sawDeepCoarseSection,
                 "Coarse LOD1 on minY=-128 world with surface y=-90 must emit section sy=-3 (below old -48 floor)");
     }
+
+    @Test
+    void floatingAquiferSpansIgnoredInBaseSurfaceHitAndCoarseSpanTopSamplesSurface() throws Exception {
+        Class<?> srcClass = Class.forName("dev.seedgenlod.bake.SurfaceRuleCompiler");
+        Method isBaseHit = srcClass.getDeclaredMethod(
+                "isBaseTerrainSurfaceHit", boolean.class, boolean.class, boolean.class, double.class);
+        isBaseHit.setAccessible(true);
+
+        // null state = NoiseChunk sentinel for settings.defaultBlock() (positive density)
+        assertEquals(true, isBaseHit.invoke(null, true, true, false, -10.0),
+                "Null defaultBlock sentinel must count as solid terrain surface");
+        assertEquals(false, isBaseHit.invoke(null, true, false, false, 1.0),
+                "Null sentinel with non-solid defaultBlock must not count as solid terrain");
+
+        // Non-null solid block from custom Aquifer (e.g. Origeon sky island/arch) has finalDensity <= 0 -> must be skipped
+        assertEquals(false, isBaseHit.invoke(null, false, true, true, -13.5),
+                "Floating aquifer span (finalDensity < 0) must not hijack base terrain heightmap");
+        assertEquals(false, isBaseHit.invoke(null, false, true, true, 0.0),
+                "Zero-density aquifer block must not hijack base terrain heightmap");
+
+        // Non-null solid block with positive density (e.g. exposed OreVeinifier block) must still count
+        assertEquals(true, isBaseHit.invoke(null, false, true, true, 0.25),
+                "Positive-density solid block must count as terrain surface");
+        assertEquals(false, isBaseHit.invoke(null, false, true, false, 1.0),
+                "Non-solid block must never count as terrain surface");
+
+        // Coarse Origeon span sampling must pick exact top block (rawHiExcl - 1) on the top voxel for grass/snow caps
+        Class<?> coarseClass = Class.forName("dev.seedgenlod.worldgen.CoarseLodColumnGenerator");
+        Method resolveSampleY = coarseClass.getDeclaredMethod(
+                "resolveOrigeonSpanSampleY", int.class, int.class, int.class, int.class);
+        resolveSampleY.setAccessible(true);
+
+        assertEquals(177, resolveSampleY.invoke(null, 177, 179, 180, 1),
+                "scaleY=1 must sample exact voxel Y");
+        assertEquals(179, resolveSampleY.invoke(null, 44, 44, 180, 4),
+                "Top coarse voxel (vy == hiVY) must sample rawHiExcl - 1 so grass/snow tops are preserved");
+        assertEquals(174, resolveSampleY.invoke(null, 43, 44, 180, 4),
+                "Interior coarse voxel (vy < hiVY) must sample vertical cell midpoint");
+    }
 }

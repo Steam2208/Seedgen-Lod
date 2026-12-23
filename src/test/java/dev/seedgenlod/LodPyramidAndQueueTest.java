@@ -2649,4 +2649,80 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void emptyingStaleParentPillarMarksParentMeshDirtyAndRefinesClearedSkyColumns() throws Exception {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x007D7D7D;
+            int grass = (LodSection.TAG_OPAQUE << 24) | 0x0055AA44;
+
+            // Part A: emptying a previously populated parent via propagateUpward must still mark parentKey mesh-dirty
+            // so LodMeshWorker uploads an empty mesh and releases the stale pillar from GPU VRAM.
+            LodSection lod0Pillar = pyramid.getOrCreateSection(0, 0, 6, 0);
+            lod0Pillar.set(2, 2, 2, stone, 1L);
+            Method propagateUp = LodWorldPyramid.class.getDeclaredMethod(
+                    "propagateUpward", int.class, int.class, int.class, int.class, LodSection.class);
+            propagateUp.setAccessible(true);
+            propagateUp.invoke(pyramid, 0, 0, 6, 0, lod0Pillar);
+
+            LodSection lod1Pillar = pyramid.getSection(1, 0, 3, 0);
+            LodSection lod2Pillar = pyramid.getSection(2, 0, 1, 0);
+            assertNotNull(lod1Pillar);
+            assertNotNull(lod2Pillar);
+            assertFalse(lod1Pillar.isEmpty());
+            assertFalse(lod2Pillar.isEmpty());
+
+            // Drain dirty keys so LOD1 and LOD2 start clean
+            pyramid.drainDirtyMeshKeys(128);
+
+            // Real chunk clears LOD0 pillar section to pure air and propagates upward
+            lod0Pillar.clear();
+            propagateUp.invoke(pyramid, 0, 0, 6, 0, lod0Pillar);
+
+            assertEquals(true, lod1Pillar.isEmpty(), "LOD1 pillar section must become empty after LOD0 clears");
+            assertEquals(true, lod2Pillar.isEmpty(), "LOD2 pillar section must become empty after LOD1 clears");
+            java.util.Set<Long> dirtyAfterClear = pyramid.drainDirtyMeshKeys(128);
+            assertEquals(true, dirtyAfterClear.contains(LodWorldPyramid.packKey(1, 0, 3, 0)),
+                    "Emptied LOD1 section must be marked mesh-dirty so GPU releases stale pillar mesh");
+            assertEquals(true, dirtyAfterClear.contains(LodWorldPyramid.packKey(2, 0, 1, 0)),
+                    "Emptied LOD2 section must be marked mesh-dirty so GPU releases stale pillar mesh");
+
+            // Part B: clearStaleParentSkyQuadrants must clear stale pillar slices between ground (sy=4) and
+            // floating island (sy=10) AND mark cleared LOD1..4 columns refined so fillCoarseColumns cannot refill them.
+            LodSection ground = pyramid.getOrCreateSection(0, 0, 4, 0);
+            ground.set(4, 4, 4, grass, 1L);
+            LodSection island = pyramid.getOrCreateSection(0, 0, 10, 0);
+            island.set(4, 4, 4, grass, 1L);
+
+            LodSection staleMidLod1 = pyramid.getOrCreateSection(1, 0, 4, 0); // covers sy=8..9 (pure air gap)
+            int[] pillarColors = new int[LodSection.VOLUME];
+            long[] pillarUvs = new long[LodSection.VOLUME];
+            Arrays.fill(pillarColors, stone);
+            Arrays.fill(pillarUvs, 1L);
+            staleMidLod1.fillFromArray(pillarColors, pillarUvs);
+            pyramid.drainDirtyMeshKeys(128);
+
+            Field propField = LodWorldPyramid.class.getDeclaredField("propagator");
+            propField.setAccessible(true);
+            Object propagator = propField.get(pyramid);
+            Method clearSky = propagator.getClass().getDeclaredMethod(
+                    "clearStaleParentSkyQuadrants", int.class, int.class, int.class);
+            clearSky.setAccessible(true);
+            clearSky.invoke(propagator, 0, 0, 4);
+
+            assertEquals(0, staleMidLod1.get(2, 4, 2),
+                    "Stale LOD1 pillar quadrant under floating island must be cleared to air");
+            assertEquals(true, staleMidLod1.isColumnRefined(2, 2),
+                    "Cleared LOD1 sky column must be marked refined so coarse generation cannot refill it");
+            assertEquals(true, pyramid.drainDirtyMeshKeys(128).contains(LodWorldPyramid.packKey(1, 0, 4, 0)),
+                    "Cleared LOD1 sky section must be marked mesh-dirty");
+
+            // Attempting to fill coarse pillar again must leave the cleared (0..7, 0..7) quadrant air
+            staleMidLod1.fillCoarseColumns(pillarColors, pillarUvs);
+            assertEquals(0, staleMidLod1.get(2, 4, 2),
+                    "fillCoarseColumns must not overwrite refined air gap under floating island");
+            assertEquals(stone, staleMidLod1.get(10, 4, 10),
+                    "Unvisited sibling quadrant may still accept coarse data");
+        }
+    }
+
 }
