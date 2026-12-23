@@ -348,9 +348,10 @@ void main() {
         uint face = (word0 >> 20u) & 0x7u;
         uint shape = (word0 >> 26u) & 0x3u;
 
-        if (isActive && (face >= 6u || (u_ShadowPass != 0 && isWater))) {
-            // DH shaders render solid vertex-colored quads without sampling u_BlockAtlas,
-            // so skip cross-quad foliage/flowers; shadow depth pass also skips translucent water.
+        if (isActive && (face >= 6u || shape != 0u || (u_ShadowPass != 0 && isWater))) {
+            // DH shaders render integer-snapped solid vertex-colored quads without sampling u_BlockAtlas,
+            // so skip cross-quad foliage/flowers and sub-block shapes (thin snow/carpets, slabs, partial boxes)
+            // that would otherwise inflate to full 1x1x1 cubes; shadow depth pass also skips translucent water.
             isActive = false;
         }
         // Axis-aligned backface culling before atlas fetches and VBO writes (~50% quad reduction).
