@@ -925,15 +925,30 @@ public final class LodRenderer {
         int topSec = Mth.clamp(maxSurfY >> 4, minSec, maxSec);
         int botSec = Mth.clamp(minSurfY >> 4, minSec, maxSec);
         if (useSodium) {
-            boolean topOk = dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, topSec, chunkZ);
-            if (botSec == topSec) {
-                if (!topOk) {
-                    return false;
-                }
-            } else {
-                boolean botOk = dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, botSec, chunkZ);
-                if (!topOk && !botOk) {
-                    return false;
+            boolean botOk = dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, botSec, chunkZ);
+            if (!botOk) {
+                // Never mask out a chunk whose ground/lowest heightmap section is not yet built in Sodium;
+                // doing so cuts rectangular sky-void holes through LODs while a high floating island is built.
+                return false;
+            }
+            // If all heightmap probes hit a floating island, verify the ground section below any air gap
+            // is also built before hiding LODs for this chunk column.
+            var sections = chunk.getSections();
+            int startIdx = Mth.clamp(botSec - minSec, 0, sections.length - 1);
+            boolean sawAirGap = false;
+            for (int si = startIdx - 1; si >= 0; si--) {
+                var sec = sections[si];
+                boolean empty = (sec == null || sec.hasOnlyAir());
+                if (!sawAirGap) {
+                    if (empty) {
+                        sawAirGap = true;
+                    }
+                } else if (!empty) {
+                    int lowerGroundSec = minSec + si;
+                    if (!dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, lowerGroundSec, chunkZ)) {
+                        return false;
+                    }
+                    break;
                 }
             }
         } else if (mc.levelRenderer != null) {
