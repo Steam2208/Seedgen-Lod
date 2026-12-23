@@ -1025,6 +1025,16 @@ final class CoarseLodColumnGenerator {
         return h;
     }
 
+    static int resolveOrigeonSpanSampleY(int vy, int hiVY, int rawHiExcl, int scaleY) {
+        if (scaleY == 1) {
+            return vy;
+        }
+        if (vy == hiVY) {
+            return rawHiExcl - 1;
+        }
+        return Math.min(rawHiExcl - 1, vy * scaleY + (scaleY >> 1));
+    }
+
     private static boolean emitOrigeonSpans(
             OrigeonCompat origeon,
             int spanCount,
@@ -1062,7 +1072,7 @@ final class CoarseLodColumnGenerator {
             }
             byte kind = spanKind[s];
             for (int vy = startVY; vy <= endVY; vy++) {
-                int sampleY = (scaleY == 1) ? vy : Math.min(rawHiExcl - 1, vy * scaleY + (scaleY >> 1));
+                int sampleY = resolveOrigeonSpanSampleY(vy, hiVY, rawHiExcl, scaleY);
                 int blockId = origeon.resolveSpanBlockId(kind, sampleY, rawHiExcl);
                 if (blockId == dev.seedgenlod.visual.BlockPalette.AIR_ID) {
                     continue;

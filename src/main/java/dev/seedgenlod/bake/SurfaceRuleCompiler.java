@@ -17,6 +17,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.Beardifier;
+import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseChunk;
@@ -54,6 +55,7 @@ final class SurfaceRuleCompiler {
     private final StructureManager noOpStructureManager;
     private final Aquifer.FluidPicker fluidPicker;
     private final SurfaceRules.RuleSource ruleSource;
+    private final DensityFunction finalDensity;
     private final BlockPalette palette;
     private final int seaLevel;
     private final ConcurrentHashMap<Long, int[]> chunkHeightCache = new ConcurrentHashMap<>();
@@ -84,6 +86,7 @@ final class SurfaceRuleCompiler {
         Aquifer.FluidStatus seaStatus = new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
         this.fluidPicker = (x, y, z) -> y < lavaLevel ? lavaStatus : seaStatus;
         this.ruleSource = settings.surfaceRule();
+        this.finalDensity = randomState.router().finalDensity();
         this.palette = palette;
         this.seaLevel = settings.seaLevel();
     }
@@ -161,6 +164,13 @@ final class SurfaceRuleCompiler {
         }
     }
 
+    static boolean isBaseTerrainSurfaceHit(boolean stateIsNull, boolean defaultBlockIsSolid, boolean stateIsSolidGround, double finalDensityValue) {
+        if (stateIsNull) {
+            return defaultBlockIsSolid;
+        }
+        return stateIsSolidGround && finalDensityValue > 0.0;
+    }
+
     private void extractChunkHeights(NoiseChunk noiseChunk, int chunkX, int chunkZ, int[] outHeights) {
         int minY = noiseSettings.minY();
         int maxY = minY + noiseSettings.height() - 1;
@@ -181,6 +191,8 @@ final class SurfaceRuleCompiler {
         boolean[] found = new boolean[256];
         BlockState defaultBlock = settings.defaultBlock();
         var isSolidGround = Heightmap.Types.OCEAN_FLOOR_WG.isOpaque();
+        boolean defaultBlockIsSolid = isSolidGround.test(defaultBlock);
+        NoiseGraphCompiler.MutablePointContext densityCtx = new NoiseGraphCompiler.MutablePointContext();
 
         noiseChunk.initializeForFirstCellX();
         try {
@@ -206,11 +218,24 @@ final class SurfaceRuleCompiler {
                                     int wz = chunkMinZ + lz;
                                     noiseChunk.updateForZ(wz, (double) dz / (double) cellWidth);
                                     BlockState state = noiseChunk.getInterpolatedState();
+                                    boolean hitSolid;
                                     if (state == null) {
-                                        // NoiseChunk returns null as a sentinel for settings.defaultBlock() (solid stone)
-                                        state = defaultBlock;
+                                        // NoiseChunk returns null as a sentinel for settings.defaultBlock() (solid density > 0)
+                                        hitSolid = defaultBlockIsSolid;
+                                    } else if (isSolidGround.test(state)) {
+                                        // Non-null solid states come either from OreVeinifier (density > 0) or
+                                        // custom Aquifers such as Origeon floating islands/arches (density <= 0).
+                                        // Skip density <= 0 spans so the heightmap tracks the true ground below.
+                                        double density = 1.0;
+                                        if (finalDensity != null) {
+                                            densityCtx.set(wx, wy, wz);
+                                            density = finalDensity.compute(densityCtx);
+                                        }
+                                        hitSolid = isBaseTerrainSurfaceHit(false, defaultBlockIsSolid, true, density);
+                                    } else {
+                                        hitSolid = false;
                                     }
-                                    if (isSolidGround.test(state)) {
+                                    if (hitSolid) {
                                         outHeights[colIdx] = wy;
                                         found[colIdx] = true;
                                         remaining--;
