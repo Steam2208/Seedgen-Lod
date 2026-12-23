@@ -14,12 +14,14 @@ import org.lwjgl.system.MemoryStack;
 import javax.annotation.Nullable;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Owns {@code dhDepthTex} / {@code dhDepthTexNoTranslucent} textures, attaches them to
  * Iris DH framebuffers, and executes the {@code dh_depth_mask.frag} fullscreen depth-masking passes.
  */
 final class DhDepthMaskPass {
+    private static final AtomicBoolean MASK_INIT_WARNED = new AtomicBoolean(false);
     @Nullable
     private static LodShaderProgram dhDepthMaskShader;
     private static int dhEmptyFsVao = 0;
@@ -49,9 +51,17 @@ final class DhDepthMaskPass {
         depthAttached = false;
     }
 
-    static void destroyAll() {
+    /**
+     * Releases only per-pipeline DH depth textures when Iris rebuilds its shader pipeline,
+     * keeping SeedgenLOD's own mask shader and fullscreen VAO compiled across shader switches.
+     */
+    static void releaseDepthTexturesForPipelineClear() {
         markDetached();
         destroyDepthTextures();
+    }
+
+    static void destroyAll() {
+        releaseDepthTexturesForPipelineClear();
         destroyMaskResources();
     }
 
@@ -91,10 +101,15 @@ final class DhDepthMaskPass {
     /**
      * Masks vanilla scene pixels in {@code dhDepthTex} so DH LODs cannot overwrite closer vanilla chunks
      * (mode 0 = seed opaque pre-pass, mode 1 = restore vanilla pixels to 1.0 post-pass, mode 2 = seed water pre-pass).
+     *
+     * @return {@code true} if masking succeeded or was not needed; {@code false} if the mask shader could not initialize.
      */
-    static void runDhDepthMaskPass(int mode, int vanillaDepthTex, int width, int height) {
-        if (vanillaDepthTex <= 0 || !ensureDepthMaskResources()) {
-            return;
+    static boolean runDhDepthMaskPass(int mode, int vanillaDepthTex, int width, int height) {
+        if (vanillaDepthTex <= 0) {
+            return true;
+        }
+        if (!ensureDepthMaskResources()) {
+            return false;
         }
         int prevActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
@@ -135,6 +150,7 @@ final class DhDepthMaskPass {
 
             GL30C.glBindVertexArray(dhEmptyFsVao);
             GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
+            return true;
         } finally {
             GL11C.glColorMask(prevColorMaskR, prevColorMaskG, prevColorMaskB, prevColorMaskA);
             GL11C.glDepthMask(prevDepthMask);
@@ -163,7 +179,7 @@ final class DhDepthMaskPass {
         depthHeight = 0;
     }
 
-    private static void destroyMaskResources() {
+    static void destroyMaskResources() {
         if (dhDepthMaskShader != null) {
             dhDepthMaskShader.destroy();
             dhDepthMaskShader = null;
@@ -174,7 +190,7 @@ final class DhDepthMaskPass {
         }
     }
 
-    private static boolean ensureDepthMaskResources() {
+    static boolean ensureDepthMaskResources() {
         if (dhDepthMaskShader != null && dhEmptyFsVao != 0) {
             return true;
         }
@@ -187,9 +203,12 @@ final class DhDepthMaskPass {
             if (dhEmptyFsVao == 0) {
                 dhEmptyFsVao = GL30C.glGenVertexArrays();
             }
+            MASK_INIT_WARNED.set(false);
             return true;
         } catch (Throwable t) {
-            SeedgenLodMod.LOGGER.warn("Failed initializing DH depth mask shader", t);
+            if (MASK_INIT_WARNED.compareAndSet(false, true)) {
+                SeedgenLodMod.LOGGER.warn("Failed initializing DH depth mask shader; skipping unmasked DH draws", t);
+            }
             destroyMaskResources();
             return false;
         }

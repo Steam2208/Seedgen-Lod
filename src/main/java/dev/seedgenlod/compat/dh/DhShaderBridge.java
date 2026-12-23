@@ -57,6 +57,7 @@ final class DhShaderBridge {
     private static Object dhWaterFramebuffer;
     private static int validatedOpaqueDepthTex = 0;
     private static int validatedWaterDepthTex = 0;
+    private static volatile int pipelineGeneration = 0;
     private static final java.util.concurrent.atomic.AtomicBoolean loggedOpaqueOnce =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final java.util.concurrent.atomic.AtomicBoolean loggedWaterOnce =
@@ -82,6 +83,10 @@ final class DhShaderBridge {
 
     static boolean isLastPackIncompatible() {
         return lastPackIncompatible;
+    }
+
+    static int getPipelineGeneration() {
+        return pipelineGeneration;
     }
 
     static float getNearPlane() {
@@ -312,8 +317,8 @@ final class DhShaderBridge {
             GL11C.glDepthMask(true);
             GL11C.glClearDepth(1.0);
             GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
-            if (vanillaDepthTex > 0) {
-                DhDepthMaskPass.runDhDepthMaskPass(0, vanillaDepthTex, width, height);
+            if (vanillaDepthTex > 0 && !DhDepthMaskPass.runDhDepthMaskPass(0, vanillaDepthTex, width, height)) {
+                return false;
             }
             GL11C.glEnable(GL11C.GL_CULL_FACE);
             GL11C.glCullFace(GL11C.GL_BACK);
@@ -421,8 +426,8 @@ final class DhShaderBridge {
             GL11C.glEnable(GL11C.GL_DEPTH_TEST);
             GL11C.glDepthFunc(GL11C.GL_LEQUAL);
             GL11C.glDepthMask(true);
-            if (vanillaDepthTex > 0) {
-                DhDepthMaskPass.runDhDepthMaskPass(2, vanillaDepthTex, width, height);
+            if (vanillaDepthTex > 0 && !DhDepthMaskPass.runDhDepthMaskPass(2, vanillaDepthTex, width, height)) {
+                return;
             }
             // Water meshes emit flat +Y top surfaces without undersides; disable culling so they render from underwater too
             GL11C.glDisable(GL11C.GL_CULL_FACE);
@@ -480,7 +485,8 @@ final class DhShaderBridge {
         dhWaterFramebuffer = null;
         validatedOpaqueDepthTex = 0;
         validatedWaterDepthTex = 0;
-        DhDepthMaskPass.destroyAll();
+        pipelineGeneration++;
+        DhDepthMaskPass.releaseDepthTexturesForPipelineClear();
     }
 }
 
