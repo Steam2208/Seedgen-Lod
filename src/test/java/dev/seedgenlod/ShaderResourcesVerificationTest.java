@@ -314,7 +314,7 @@ final class ShaderResourcesVerificationTest {
                 "LodColumnIngestor must avoid tagging open ground/logs below floating-island air gaps as TAG_CAVE_OPAQUE");
         String rendererSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/render/vanilla/LodRenderer.java"));
         assertEquals(true, rendererSrc.contains("boolean inOpenAir = ShadowPipeline.computeCaveSuppressFactor(")
-                        && rendererSrc.contains("|| (undergroundCam"),
+                        && rendererSrc.contains("boolean caveVerticalFallback = undergroundCam"),
                 "LodRenderer must not trigger undergroundCam or caveVerticalFallback in open air under floating islands");
         try (var vanIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag")) {
             assertNotNull(vanIn);
@@ -484,20 +484,23 @@ final class ShaderResourcesVerificationTest {
             String dh = new String(dhIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             String iris = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
 
-            assertEquals(true, cull.contains("u_VanillaVertCutoff") && cull.contains("max(-minRel.y, maxRel.y)"),
-                    "cull.comp must test farthest vertical extent against u_VanillaVertCutoff for straddling sections");
+            assertEquals(true, cull.contains("u_VanillaVertCutoff") && cull.contains("max(0.0, max(minRel.y, -maxRel.y))"),
+                    "cull.comp must test nearest vertical gap against u_VanillaVertCutoff so straddling sections never leak into vanilla chunks");
             assertEquals(true, frag.contains("uniform float u_VanillaVertCutoff;")
                             && frag.contains("u_VanillaMaskEnabled != 0 && !outsideVanillaVert")
                             && frag.contains("!outsideVanillaVert && u_TransitionWidth > 0.5"),
                     "lod.frag must bypass 2D vanilla chunk mask and border dither past u_VanillaVertCutoff");
             assertEquals(true, dh.contains("uniform float u_VanillaVertCutoff;")
                             && dh.contains("u_ShadowPass == 0 && u_VanillaVertCutoff > 0.0")
-                            && dh.contains("!outsideVanillaVert && isCoarseQuadCoveredByVanilla("),
-                    "expand_dh_terrain.comp must bypass 2D vanilla mask past u_VanillaVertCutoff in camera pass only");
+                            && dh.contains("quadVertGap >= u_VanillaVertCutoff")
+                            && dh.contains("!outsideVanillaVert && isCoarseQuadCoveredByVanilla(")
+                            && dh.contains("isActive && u_ShadowPass == 0 && !outsideVanillaVert && isVanillaChunkCovered(lod0Cx, lod0Cz)"),
+                    "expand_dh_terrain.comp must enforce vanilla chunk mask for LOD0 solids and straddling quads in camera pass");
             assertEquals(true, iris.contains("uniform float u_VanillaVertCutoff;")
+                            && iris.contains("quadVertGap >= u_VanillaVertCutoff")
                             && iris.contains("!outsideVanillaVert && isCoarseQuadCoveredByVanilla(")
-                            && iris.contains("u_VanillaMaskEnabled != 0 && !outsideVanillaVert"),
-                    "expand_iris_terrain.comp must bypass 2D vanilla mask past u_VanillaVertCutoff");
+                            && iris.contains("isLod0 && u_VanillaMaskEnabled != 0 && !outsideVanillaVert"),
+                    "expand_iris_terrain.comp must enforce vanilla chunk mask for LOD0 solids and straddling quads");
         }
     }
 

@@ -2,6 +2,7 @@ package dev.seedgenlod;
 
 import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.compat.iris.IrisCompat;
+import dev.seedgenlod.lod.FloatingIslandSkyLight;
 import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
@@ -2722,6 +2723,70 @@ final class LodPyramidAndQueueTest {
                     "fillCoarseColumns must not overwrite refined air gap under floating island");
             assertEquals(stone, staleMidLod1.get(10, 4, 10),
                     "Unvisited sibling quadrant may still accept coarse data");
+        }
+    }
+
+    @Test
+    void floatingIslandSkyLightLiftsOpenAirGroundAndPreservesRealCaves() {
+        FloatingIslandSkyLight.clear();
+        try {
+            // Chunk (0, 0): rim chunk with direct daylight inside air gap [65..119]
+            // Chunk (1, 0): interior chunk under wide floating island with 0 daylight in gap [65..119]
+            // Chunk (10, 10): enclosed deep underground cavern [20..55] with 0 daylight in gap
+            int minSec = 0; // Y=0..127 (8 sections)
+            int secCount = 8;
+            int total = secCount * 4096;
+
+            boolean[] rimSolid = new boolean[total];
+            byte[] rimSky = new byte[total];
+            boolean[] midSolid = new boolean[total];
+            byte[] midSky = new byte[total];
+            boolean[] caveSolid = new boolean[total];
+            byte[] caveSky = new byte[total];
+
+            int col = (8 << 4) | 8;
+            for (int y = 0; y < 128; y++) {
+                int idx = ((y >> 4) << 12) | ((y & 15) << 8) | col;
+                // Floating island chunks: ground <= 64, open air 65..119, island 120..127
+                boolean isIslandTerrain = (y <= 64 || y >= 120);
+                rimSolid[idx] = isIslandTerrain;
+                rimSky[idx] = (y >= 65 && y <= 119) ? (byte) 14 : (byte) 0;
+                midSolid[idx] = isIslandTerrain;
+                midSky[idx] = 0;
+
+                // Underground cavern: ground <= 20, cavern air 21..55, mountain roof 56..127
+                caveSolid[idx] = (y <= 20 || y >= 56);
+                caveSky[idx] = 0;
+            }
+
+            // Record interior chunk BEFORE rim chunk to verify neighbor propagation order-independence
+            FloatingIslandSkyLight.scanAndRecordChunk(1, 0, minSec, secCount, midSolid, midSky);
+            assertEquals(0, FloatingIslandSkyLight.liftSkyLight(24, 65, 8, 0),
+                    "Unconfirmed floating-island interior must wait for daylight confirmation");
+
+            FloatingIslandSkyLight.scanAndRecordChunk(0, 0, minSec, secCount, rimSolid, rimSky);
+            FloatingIslandSkyLight.scanAndRecordChunk(10, 10, minSec, secCount, caveSolid, caveSky);
+
+            // Both rim (0,0) and propagated interior (1,0) open-air space lift skyLight to 15
+            assertEquals(15, FloatingIslandSkyLight.liftSkyLight(8, 64, 8, 0));
+            assertEquals(15, FloatingIslandSkyLight.liftSkyLight(8, 65, 8, 0));
+            assertEquals(15, FloatingIslandSkyLight.liftSkyLight(8, 119, 8, 0));
+            assertEquals(15, FloatingIslandSkyLight.liftSkyLight(24, 65, 8, 0),
+                    "Wide floating-island interior must inherit open-air confirmation from rim neighbor");
+
+            // Caves strictly below ground floor (floor - 2 = 62) stay dark
+            assertEquals(0, FloatingIslandSkyLight.liftSkyLight(8, 60, 8, 0));
+            assertEquals(0, FloatingIslandSkyLight.liftSkyLight(24, 40, 8, 0));
+
+            // Solid island interior above ceiling stays untouched
+            assertEquals(0, FloatingIslandSkyLight.liftSkyLight(8, 120, 8, 0));
+            assertEquals(0, FloatingIslandSkyLight.liftSkyLight(8, 125, 8, 0));
+
+            // Real enclosed underground cavern stays completely dark
+            assertEquals(0, FloatingIslandSkyLight.liftSkyLight(168, 21, 168, 0));
+            assertEquals(0, FloatingIslandSkyLight.liftSkyLight(168, 35, 168, 0));
+        } finally {
+            FloatingIslandSkyLight.clear();
         }
     }
 
