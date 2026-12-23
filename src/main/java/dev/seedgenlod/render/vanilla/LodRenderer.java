@@ -327,7 +327,10 @@ public final class LodRenderer {
         int groundYBelowCam = cachedGroundY;
         int camSkyLight = ShadowPipeline.sampleEffectiveSkyLight(mc.level, camera.getBlockPosition());
         boolean inWater = mc.level.getFluidState(camera.getBlockPosition()).is(net.minecraft.tags.FluidTags.WATER);
-        boolean undergroundCam = (camSkyLight <= 2) || (!inWater && camPos.y < (groundYBelowCam - 6.0));
+        boolean inOpenAir = ShadowPipeline.computeCaveSuppressFactor(
+                mc.level, camera.getBlockPosition(), camSkyLight, vanillaDistChunks * 16.0f) <= 0.25f;
+        boolean undergroundCam = !inOpenAir
+                && ((camSkyLight <= 2) || (!inWater && camPos.y < (groundYBelowCam - 6.0)));
 
         float vanillaCutoffBlocks = refreshVanillaCoverage(mc, mc.level, camPos, vanillaDistChunks);
 
@@ -398,7 +401,7 @@ public final class LodRenderer {
         boolean caveVerticalFallback = vanillaDistChunks >= 2
                 && (cachedVanillaLowerGapCutoff > 0.0f
                         || (camPos.y - groundYBelowCam) > safeVanillaVertDist
-                        || ((undergroundCam || camSkyLight < 15)
+                        || (undergroundCam
                                 && ((camPos.y - mc.level.getMinBuildHeight()) > safeVanillaVertDist
                                         || (groundYBelowCam - camPos.y) > safeVanillaVertDist)));
         float vanillaVertCutoff = !caveVerticalFallback
