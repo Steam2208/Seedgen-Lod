@@ -893,6 +893,9 @@ final class LodColumnIngestor {
         Arrays.fill(caveSolidCover, 0);
         Arrays.fill(caveSurfaceRoofY, Integer.MIN_VALUE);
         Arrays.fill(passedCaveRoof, false);
+        int[] airGapAfterRoof = new int[256];
+        boolean[] passedFloatingGap = new boolean[256];
+        int[] postGapStoneCount = new int[256];
         boolean[] aboveBottomOpaque = new boolean[256];
         boolean[] belowTopOpaque = new boolean[256];
         long lod0ColKey = LodWorldPyramid.packKey(0, pos.x, 0, pos.z);
@@ -914,6 +917,11 @@ final class LodColumnIngestor {
                 for (int col = 0; col < 256; col++) {
                     if (caveSolidCover[col] >= 2) {
                         passedCaveRoof[col] = true;
+                        airGapAfterRoof[col] += 16;
+                        if (airGapAfterRoof[col] >= 16) {
+                            passedFloatingGap[col] = true;
+                            postGapStoneCount[col] = 0;
+                        }
                     }
                 }
                 DataLayer airBlockLight = (blockLightSections != null && i < blockLightSections.length)
@@ -1023,8 +1031,23 @@ final class LodColumnIngestor {
                                 caveSurfaceRoofY[col] = wy;
                             }
                             caveSolidCover[col]++;
+                            if (passedFloatingGap[col]) {
+                                if (isOpenGroundOrWoodBlock(state)) {
+                                    postGapStoneCount[col] = 0;
+                                } else if (++postGapStoneCount[col] >= 2) {
+                                    passedFloatingGap[col] = false;
+                                    airGapAfterRoof[col] = 0;
+                                }
+                            } else {
+                                airGapAfterRoof[col] = 0;
+                            }
                         } else if (caveSolidCover[col] >= 2) {
                             passedCaveRoof[col] = true;
+                            airGapAfterRoof[col]++;
+                            if (airGapAfterRoof[col] >= 16) {
+                                passedFloatingGap[col] = true;
+                                postGapStoneCount[col] = 0;
+                            }
                         }
                         int emit = state.getLightEmission();
                         int cellBl = (curBlockLight != null && !opaqueMask[idx])
@@ -1101,7 +1124,7 @@ final class LodColumnIngestor {
                                                 x, y, z, wy, idx, col, belowNonOccluding,
                                                 opaqueMask, caveSolidCover, caveSurfaceRoofY, passedCaveRoof);
                             }
-                            if (isDarkCave) {
+                            if (isDarkCave && !(passedFloatingGap[col] && isOpenGroundOrWoodBlock(state))) {
                                 color = (LodSection.TAG_CAVE_OPAQUE << 24) | (color & 0x00FFFFFF);
                             }
                         }
@@ -1303,6 +1326,14 @@ final class LodColumnIngestor {
                 }
             }
         }
+    }
+
+    private static boolean isOpenGroundOrWoodBlock(BlockState state) {
+        return state.is(BlockTags.DIRT)
+                || state.is(BlockTags.LOGS)
+                || state.is(BlockTags.SAND)
+                || state.is(BlockTags.SNOW)
+                || state.is(BlockTags.TERRACOTTA);
     }
 
     /**
