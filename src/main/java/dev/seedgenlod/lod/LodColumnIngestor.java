@@ -896,6 +896,19 @@ final class LodColumnIngestor {
         int[] airGapAfterRoof = new int[256];
         boolean[] passedFloatingGap = new boolean[256];
         int[] postGapStoneCount = new int[256];
+        boolean trackFloatingSkyLight = fromRealClientChunk && skyLightSections != null;
+        boolean[] fiSeenUpper = trackFloatingSkyLight ? new boolean[256] : null;
+        boolean[] fiDone = trackFloatingSkyLight ? new boolean[256] : null;
+        int[] fiUpperBotY = trackFloatingSkyLight ? new int[256] : null;
+        int[] fiAirRun = trackFloatingSkyLight ? new int[256] : null;
+        int[] fiGapMaxSky = trackFloatingSkyLight ? new int[256] : null;
+        short[] fiFloorY = null;
+        short[] fiCeilingY = null;
+        int fiMinFloorY = Integer.MAX_VALUE;
+        int fiMaxFloorY = Integer.MIN_VALUE;
+        int fiMinGapY = Integer.MAX_VALUE;
+        int fiMaxGapY = Integer.MIN_VALUE;
+        boolean fiHasDirectDaylight = false;
         boolean[] aboveBottomOpaque = new boolean[256];
         boolean[] belowTopOpaque = new boolean[256];
         long lod0ColKey = LodWorldPyramid.packKey(0, pos.x, 0, pos.z);
@@ -921,6 +934,25 @@ final class LodColumnIngestor {
                         if (airGapAfterRoof[col] >= 16) {
                             passedFloatingGap[col] = true;
                             postGapStoneCount[col] = 0;
+                        }
+                    }
+                }
+                if (trackFloatingSkyLight) {
+                    DataLayer airSkyLight = i < skyLightSections.length ? skyLightSections[i] : null;
+                    for (int col = 0; col < 256; col++) {
+                        if (fiSeenUpper[col] && !fiDone[col]) {
+                            fiAirRun[col] += 16;
+                            if (airSkyLight != null) {
+                                int lxAir = col & 15;
+                                int lzAir = col >>> 4;
+                                int sTop = airSkyLight.get(lxAir, 15, lzAir);
+                                int sMid = airSkyLight.get(lxAir, 8, lzAir);
+                                int sBot = airSkyLight.get(lxAir, 0, lzAir);
+                                int sMax = Math.max(sTop, Math.max(sMid, sBot));
+                                if (sMax > fiGapMaxSky[col]) {
+                                    fiGapMaxSky[col] = sMax;
+                                }
+                            }
                         }
                     }
                 }
@@ -1047,6 +1079,44 @@ final class LodColumnIngestor {
                             if (airGapAfterRoof[col] >= 16) {
                                 passedFloatingGap[col] = true;
                                 postGapStoneCount[col] = 0;
+                            }
+                        }
+                        if (trackFloatingSkyLight && !fiDone[col]) {
+                            boolean fiSolid = opaqueMask[idx] && !state.is(BlockTags.LOGS);
+                            if (!fiSeenUpper[col]) {
+                                if (fiSolid) {
+                                    fiSeenUpper[col] = true;
+                                    fiUpperBotY[col] = wy;
+                                }
+                            } else if (!fiSolid) {
+                                fiAirRun[col]++;
+                                if (curSkyLight != null) {
+                                    int slVal = curSkyLight.get(x, y, z);
+                                    if (slVal > fiGapMaxSky[col]) {
+                                        fiGapMaxSky[col] = slVal;
+                                    }
+                                }
+                            } else {
+                                if (fiAirRun[col] >= FloatingIslandSkyLight.MIN_FLOATING_GAP_BLOCKS) {
+                                    if (fiFloorY == null) {
+                                        fiFloorY = FloatingIslandSkyLight.newSentinelColumnArray();
+                                        fiCeilingY = FloatingIslandSkyLight.newSentinelColumnArray();
+                                    }
+                                    fiFloorY[col] = (short) wy;
+                                    fiCeilingY[col] = (short) fiUpperBotY[col];
+                                    if (wy < fiMinFloorY) fiMinFloorY = wy;
+                                    if (wy > fiMaxFloorY) fiMaxFloorY = wy;
+                                    if (wy + 1 < fiMinGapY) fiMinGapY = wy + 1;
+                                    if (fiUpperBotY[col] - 1 > fiMaxGapY) fiMaxGapY = fiUpperBotY[col] - 1;
+                                    if (fiGapMaxSky[col] >= FloatingIslandSkyLight.OPEN_SKY_CONFIRM_LIGHT) {
+                                        fiHasDirectDaylight = true;
+                                    }
+                                    fiDone[col] = true;
+                                } else {
+                                    fiUpperBotY[col] = wy;
+                                    fiAirRun[col] = 0;
+                                    fiGapMaxSky[col] = 0;
+                                }
                             }
                         }
                         int emit = state.getLightEmission();
@@ -1179,6 +1249,11 @@ final class LodColumnIngestor {
                     curSkyLight != null ? skyLightBuffer : null)) {
                 anySectionChanged = true;
             }
+        }
+        if (trackFloatingSkyLight) {
+            FloatingIslandSkyLight.recordChunkGap(
+                    pos.x, pos.z, fiFloorY, fiCeilingY,
+                    fiMinFloorY, fiMaxFloorY, fiMinGapY, fiMaxGapY, fiHasDirectDaylight);
         }
         if (anyVisibleInChunk && skyLightSections == null) {
             recomputeSectionColumnSkyLight(pos.x, pos.z);

@@ -7,6 +7,7 @@ import dev.seedgenlod.compat.common.CompatFlags;
 import dev.seedgenlod.compat.common.DirtyChunkRefreshQueue;
 import dev.seedgenlod.compat.railways.RailwayCompat;
 import dev.seedgenlod.client.ui.SeedlodPerfLogger;
+import dev.seedgenlod.lod.FloatingIslandSkyLight;
 import dev.seedgenlod.lod.LodRegionStorage;
 import dev.seedgenlod.lod.LodWorldPyramid;
 import dev.seedgenlod.render.common.LodMeshWorker;
@@ -93,6 +94,22 @@ public final class ClientLifecycleHandler {
             return t;
         });
         activeInstance = this;
+        FloatingIslandSkyLight.setDirtyChunkListener(gap -> {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.levelRenderer == null) {
+                return;
+            }
+            mc.execute(() -> {
+                if (mc.level == null || mc.levelRenderer == null) {
+                    return;
+                }
+                int minSec = Math.max(mc.level.getMinSection(), (gap.minFloorY - 2) >> 4);
+                int maxSec = Math.min(mc.level.getMaxSection() - 1, (gap.maxGapY + 1) >> 4);
+                for (int sy = minSec; sy <= maxSec; sy++) {
+                    mc.levelRenderer.setSectionDirty(gap.chunkX, sy, gap.chunkZ);
+                }
+            });
+        });
         NeoForge.EVENT_BUS.addListener(this::onGameShuttingDown);
     }
 
@@ -167,6 +184,7 @@ public final class ClientLifecycleHandler {
                 deferredReingestChunks.clear();
                 DirtyChunkRefreshQueue.INSTANCE.clear();
                 DirtyChunkRefreshQueue.VANILLA_INSTANCE.clear();
+                FloatingIslandSkyLight.clear();
                 lodPyramid.flushDirtyToDisk();
                 lodPyramid.clear();
                 lodPyramid.setSeaLevel(mc.level.getSeaLevel());
@@ -258,6 +276,7 @@ public final class ClientLifecycleHandler {
         }
         DirtyChunkRefreshQueue.INSTANCE.clear();
         DirtyChunkRefreshQueue.VANILLA_INSTANCE.clear();
+        FloatingIslandSkyLight.clear();
         pendingChunkIngests.clear();
         reingestPending.clear();
         deferredReingestChunks.clear();
@@ -281,6 +300,8 @@ public final class ClientLifecycleHandler {
         worldEpoch.incrementAndGet();
         DirtyChunkRefreshQueue.INSTANCE.clear();
         DirtyChunkRefreshQueue.VANILLA_INSTANCE.clear();
+        FloatingIslandSkyLight.clear();
+        FloatingIslandSkyLight.setDirtyChunkListener(null);
         pendingChunkIngests.clear();
         reingestPending.clear();
         deferredReingestChunks.clear();
