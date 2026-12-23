@@ -125,4 +125,29 @@ public final class LodViewMath {
         }
         return maxDepthFarBlocks <= 0.0 || (dx * dx + dy * dy + dz * dz) <= maxDepthFarBlocks * maxDepthFarBlocks;
     }
+
+    /**
+     * Resolves a safe vertical cutoff when at least one vanilla-covered chunk has an air-separated
+     * lower terrain layer (e.g. ground under a floating island) that is unbuilt or beyond vanilla's
+     * vertical render range. Places the cutoff strictly between the farthest upper-layer extent
+     * ({@code maxUpperVertDist}) and the closest unrendered lower layer ({@code minUnbuiltLowerVertDist})
+     * so vanilla floating islands never overlap LODs while ground holes below them close cleanly.
+     */
+    public static float resolveLowerGapVerticalCutoff(
+            boolean hasUnrenderedLowerLayer,
+            float maxUpperVertDist,
+            float minUnbuiltLowerVertDist,
+            float safeVanillaVertDist
+    ) {
+        if (!hasUnrenderedLowerLayer || !Float.isFinite(safeVanillaVertDist) || safeVanillaVertDist <= 0.0f) {
+            return 0.0f;
+        }
+        float safeMax = Math.max(24.0f, safeVanillaVertDist);
+        if (Float.isFinite(minUnbuiltLowerVertDist)
+                && minUnbuiltLowerVertDist > maxUpperVertDist + 8.0f) {
+            float mid = 0.5f * (Math.max(0.0f, maxUpperVertDist) + minUnbuiltLowerVertDist);
+            return Math.max(24.0f, Math.min(safeMax, mid));
+        }
+        return safeMax;
+    }
 }
