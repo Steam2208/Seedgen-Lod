@@ -349,13 +349,14 @@ void main() {
         float quadMinY = secOrigin.y + qy * scaleY;
         float quadSpanY = (face == 2u || face == 3u || face >= 6u || shape == 3u) ? scaleY : (h * scaleY);
         float quadMaxY = quadMinY + quadSpanY;
+        float quadVertGap = max(0.0, max(quadMinY - u_CameraPos.y, u_CameraPos.y - quadMaxY));
         bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0
-                && max(u_CameraPos.y - quadMinY, quadMaxY - u_CameraPos.y) >= u_VanillaVertCutoff);
+                && quadVertGap >= u_VanillaVertCutoff);
         if (!isLod0 && face < 6u && !outsideVanillaVert && isCoarseQuadCoveredByVanilla(
                 sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih)) {
             continue;
         }
-        if (isLod0 && u_VanillaMaskEnabled != 0 && !outsideVanillaVert && (face >= 6u || shape != 0u)
+        if (isLod0 && u_VanillaMaskEnabled != 0 && !outsideVanillaVert
                 && isVanillaChunkCovered(sec.originAndScale.x >> 4, sec.originAndScale.z >> 4)) {
             continue;
         }
