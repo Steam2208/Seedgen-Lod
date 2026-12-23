@@ -83,6 +83,7 @@ uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
 uniform uint u_VanillaLoadedMask[128];
+uniform float u_VanillaVertCutoff;
 
 shared uint wgOpaqueTotal;
 shared uint wgWaterTotal;
@@ -376,7 +377,12 @@ void main() {
                 else if (face == 5u && secOrigin.z + bfQz * scaleXZ < u_CameraPos.z) isActive = false;
             }
         }
-        if (isActive && !isLod0 && face < 6u && isCoarseQuadCoveredByVanilla(
+        float quadMinY = secOrigin.y + float((word0 >> 4u) & 0xFu) * scaleY;
+        float quadSpanY = (face == 2u || face == 3u || face >= 6u || shape == 3u) ? scaleY : (float(ih) * scaleY);
+        float quadMaxY = quadMinY + quadSpanY;
+        bool outsideVanillaVert = (u_ShadowPass == 0 && u_VanillaVertCutoff > 0.0
+                && max(u_CameraPos.y - quadMinY, quadMaxY - u_CameraPos.y) >= u_VanillaVertCutoff);
+        if (isActive && !isLod0 && face < 6u && !outsideVanillaVert && isCoarseQuadCoveredByVanilla(
                 sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih, u_ShadowPass == 0)) {
             isActive = false;
         }
@@ -386,7 +392,7 @@ void main() {
             if (u_ShadowPass != 0 && (isVanillaChunkCovered(lod0Cx, lod0Cz) || isVanillaChunkLoaded(lod0Cx, lod0Cz))) {
                 isActive = false;
             }
-            if (isActive && (face >= 6u || shape != 0u) && isVanillaChunkCovered(lod0Cx, lod0Cz)) {
+            if (isActive && !outsideVanillaVert && (face >= 6u || shape != 0u) && isVanillaChunkCovered(lod0Cx, lod0Cz)) {
                 isActive = false;
             }
         }
