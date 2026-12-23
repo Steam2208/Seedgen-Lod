@@ -333,6 +333,7 @@ final class DetailLodChunkGenerator {
         OrigeonCompat origeon = engine.getOrigeonCompat();
         boolean useOrigeon = origeon != null && origeon.isAvailable();
         int origeonLavaId = useOrigeon ? origeon.getLavaId() : BlockPalette.AIR_ID;
+        int maxBuildY = terrain.getMaxY();
         OrigeonCompat.ColumnProbe origeonProbe = scratch.origeonProbe;
         int[] treeSurfaceYs = null;
         int[] floatingSpanLo = null;
@@ -356,10 +357,11 @@ final class DetailLodChunkGenerator {
                 int origeonTerraceTopId = -1;
                 boolean hasOrigeonSample = useOrigeon && origeon.sampleColumn(wx, wz, sy, false, origeonProbe);
                 if (hasOrigeonSample) {
-                    if (origeonProbe.fluidTopY > colWaterTopY) {
-                        colWaterTopY = origeonProbe.fluidTopY;
+                    int clampedFluidTopY = Math.min(maxBuildY, origeonProbe.fluidTopY);
+                    if (clampedFluidTopY > colWaterTopY) {
+                        colWaterTopY = clampedFluidTopY;
                         isOrigeonLava = origeonProbe.isLava;
-                    } else if (origeonProbe.isLava && origeonProbe.fluidTopY > sy && origeonProbe.fluidTopY == colWaterTopY) {
+                    } else if (origeonProbe.isLava && clampedFluidTopY > sy && clampedFluidTopY == colWaterTopY) {
                         isOrigeonLava = true;
                     }
                     if (origeonProbe.isTerraceOverride && origeonProbe.overrideTopBlockId > 0) {
@@ -460,7 +462,7 @@ final class DetailLodChunkGenerator {
                 if (hasOrigeonSample && origeonProbe.spanCount > 0
                         && origeonProbe.spanLo != null && origeonProbe.spanHi != null && origeonProbe.spanKind != null) {
                     int minSpanY = minBuildY;
-                    int maxSpanY = terrain.getMaxY();
+                    int maxSpanY = maxBuildY;
                     for (int s = 0; s < origeonProbe.spanCount; s++) {
                         int lo = Math.max(minSpanY, origeonProbe.spanLo[s]);
                         int hiExcl = origeonProbe.spanHi[s];

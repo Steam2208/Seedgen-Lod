@@ -114,10 +114,11 @@ final class Lod1ExactFeatureOverlay {
                         chunkBiomeIds[colIdx] = terrain.sampleBiomeId(wx, sy, wz);
                         int wTop = terrain.resolveEffectiveWaterTopY(wx, sy, wz);
                         if (useOrigeon && origeon.sampleColumn(wx, wz, sy, false, origeonProbe)) {
-                            if (origeonProbe.fluidTopY > wTop) {
-                                wTop = origeonProbe.fluidTopY;
+                            int clampedFluidTopY = Math.min(maxBuildY, origeonProbe.fluidTopY);
+                            if (clampedFluidTopY > wTop) {
+                                wTop = clampedFluidTopY;
                                 chunkOrigeonLava[colIdx] = origeonProbe.isLava;
-                            } else if (origeonProbe.isLava && origeonProbe.fluidTopY > sy && origeonProbe.fluidTopY == wTop) {
+                            } else if (origeonProbe.isLava && clampedFluidTopY > sy && clampedFluidTopY == wTop) {
                                 chunkOrigeonLava[colIdx] = true;
                             }
                             if (origeonProbe.isTerraceOverride && origeonProbe.overrideTopBlockId > 0) {

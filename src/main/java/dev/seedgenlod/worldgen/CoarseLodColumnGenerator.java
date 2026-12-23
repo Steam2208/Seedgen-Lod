@@ -106,6 +106,7 @@ final class CoarseLodColumnGenerator {
         int scaleY = LodWorldPyramid.scaleY(lodLevel);
         int seaLevel = terrain.getSeaLevel();
         int minBuildY = terrain.getMinY();
+        int maxBuildY = terrain.getMaxY();
         int minFloorVY = Math.floorDiv(minBuildY, scaleY);
 
         CoarseGridScratch gs = GRID_SCRATCH.get();
@@ -297,8 +298,9 @@ final class CoarseLodColumnGenerator {
                     int idx = (lz << 4) | lx;
                     int sy = surfaceYs[idx];
                     if (origeon.sampleColumn(wx, wz, sy, includeMacroSoil, oProbe)) {
-                        if (oProbe.fluidTopY > sy) {
-                            int effFluidY = Math.max(colWaterTopBlockY[idx], oProbe.fluidTopY);
+                        int clampedFluidY = Math.min(maxBuildY, oProbe.fluidTopY);
+                        if (clampedFluidY > sy) {
+                            int effFluidY = Math.max(colWaterTopBlockY[idx], clampedFluidY);
                             int effFluidVY = (scaleY == 1) ? effFluidY : Math.floorDiv(effFluidY, scaleY);
                             hasWaterColumn[idx] = true;
                             colWaterTopBlockY[idx] = effFluidY;
@@ -316,19 +318,23 @@ final class CoarseLodColumnGenerator {
                         }
                         if (oProbe.spanCount > 0
                                 && oProbe.spanLo != null && oProbe.spanHi != null && oProbe.spanKind != null) {
-                            origeonSpanCount[idx] = oProbe.spanCount;
-                            origeonSpanLo[idx] = oProbe.spanLo;
-                            origeonSpanHi[idx] = oProbe.spanHi;
-                            origeonSpanKind[idx] = oProbe.spanKind;
+                            int sCount = oProbe.spanCount;
+                            int[] sLo = Arrays.copyOf(oProbe.spanLo, sCount);
+                            int[] sHi = Arrays.copyOf(oProbe.spanHi, sCount);
+                            byte[] sKind = Arrays.copyOf(oProbe.spanKind, sCount);
+                            origeonSpanCount[idx] = sCount;
+                            origeonSpanLo[idx] = sLo;
+                            origeonSpanHi[idx] = sHi;
+                            origeonSpanKind[idx] = sKind;
                             anyOrigeonSpans = true;
-                            for (int s = 0; s < oProbe.spanCount; s++) {
-                                int rawLo = oProbe.spanLo[s];
-                                int rawHiExcl = oProbe.spanHi[s];
-                                if (rawHiExcl <= rawLo) {
+                            for (int s = 0; s < sCount; s++) {
+                                int rawLo = Math.max(minBuildY, sLo[s]);
+                                int rawHi = Math.min(maxBuildY, sHi[s] - 1);
+                                if (rawHi < rawLo) {
                                     continue;
                                 }
                                 int loVY = (scaleY == 1) ? rawLo : Math.floorDiv(rawLo, scaleY);
-                                int hiVY = (scaleY == 1) ? (rawHiExcl - 1) : Math.floorDiv(rawHiExcl - 1, scaleY);
+                                int hiVY = (scaleY == 1) ? rawHi : Math.floorDiv(rawHi, scaleY);
                                 if (loVY < minOrigeonSpanVY) {
                                     minOrigeonSpanVY = loVY;
                                 }
@@ -802,6 +808,7 @@ final class CoarseLodColumnGenerator {
                                 && emitOrigeonSpans(origeon, origeonSpanCount[colIdx],
                                         origeonSpanLo[colIdx], origeonSpanHi[colIdx], origeonSpanKind[colIdx],
                                         visualMapper, wx, wz,
+                                        minBuildY, maxBuildY,
                                         scaleY, secBaseVY, lx, lz, bId, colors, uvs)) {
                             any = true;
                         }
@@ -812,6 +819,7 @@ final class CoarseLodColumnGenerator {
                             && emitOrigeonSpans(origeon, origeonSpanCount[colIdx],
                                     origeonSpanLo[colIdx], origeonSpanHi[colIdx], origeonSpanKind[colIdx],
                                     visualMapper, wx, wz,
+                                    minBuildY, maxBuildY,
                                     scaleY, secBaseVY, lx, lz, bId, colors, uvs)) {
                         any = true;
                     }
@@ -1059,6 +1067,8 @@ final class CoarseLodColumnGenerator {
             AutonomousWorldGenEngine.VoxelVisualMapper visualMapper,
             int wx,
             int wz,
+            int minBuildY,
+            int maxBuildY,
             int scaleY,
             int secBaseVY,
             int lx,
@@ -1073,13 +1083,14 @@ final class CoarseLodColumnGenerator {
         boolean wrote = false;
         int secTopVY = secBaseVY + 15;
         for (int s = 0; s < spanCount; s++) {
-            int rawLo = spanLo[s];
+            int rawLo = Math.max(minBuildY, spanLo[s]);
             int rawHiExcl = spanHi[s];
-            if (rawHiExcl <= rawLo) {
+            int rawHi = Math.min(maxBuildY, rawHiExcl - 1);
+            if (rawHi < rawLo) {
                 continue;
             }
             int loVY = (scaleY == 1) ? rawLo : Math.floorDiv(rawLo, scaleY);
-            int hiVY = (scaleY == 1) ? (rawHiExcl - 1) : Math.floorDiv(rawHiExcl - 1, scaleY);
+            int hiVY = (scaleY == 1) ? rawHi : Math.floorDiv(rawHi, scaleY);
             int startVY = Math.max(secBaseVY, loVY);
             int endVY = Math.min(secTopVY, hiVY);
             if (startVY > endVY) {
