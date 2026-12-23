@@ -35,6 +35,7 @@ public final class VanillaChunkCoverage {
 
     private boolean active = false;
     private boolean loadedActive = false;
+    private float verticalCutoffBlocks = 0.0f;
 
     public void reset(int originChunkX, int originChunkZ) {
         this.originChunkX = originChunkX;
@@ -47,6 +48,7 @@ public final class VanillaChunkCoverage {
         this.cpuLoadedWords = this.loadedWords;
         this.active = false;
         this.loadedActive = false;
+        this.verticalCutoffBlocks = 0.0f;
         Arrays.fill(this.maskWords, 0);
         Arrays.fill(this.loadedWords, 0);
     }
@@ -90,6 +92,7 @@ public final class VanillaChunkCoverage {
         }
         this.active = false;
         this.loadedActive = false;
+        this.verticalCutoffBlocks = 0.0f;
         Arrays.fill(this.maskWords, 0);
         Arrays.fill(this.loadedWords, 0);
     }
@@ -97,6 +100,7 @@ public final class VanillaChunkCoverage {
     public void clear() {
         this.active = false;
         this.loadedActive = false;
+        this.verticalCutoffBlocks = 0.0f;
         Arrays.fill(this.maskWords, 0);
         Arrays.fill(this.loadedWords, 0);
         if (this.cpuMaskWords != this.maskWords) {
@@ -239,6 +243,16 @@ public final class VanillaChunkCoverage {
 
     public int[] getLoadedWords() {
         return loadedWords;
+    }
+
+    public void setVerticalCutoffBlocks(float verticalCutoffBlocks) {
+        this.verticalCutoffBlocks = (Float.isFinite(verticalCutoffBlocks) && verticalCutoffBlocks > 0.0f)
+                ? verticalCutoffBlocks
+                : 0.0f;
+    }
+
+    public float getVerticalCutoffBlocks() {
+        return verticalCutoffBlocks;
     }
 }
 

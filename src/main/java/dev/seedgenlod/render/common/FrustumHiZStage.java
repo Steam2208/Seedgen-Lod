@@ -233,10 +233,6 @@ public final class FrustumHiZStage {
                 GL20C.glUniform4f(cullShader.getUniformLocation("u_FrustumPlanes[" + i + "]"), p.x, p.y, p.z, p.w);
             }
             GL20C.glUniform1f(cullShader.getUniformLocation("u_VanillaCutoffSq"), vanillaCutoffBlocks);
-            int vertCutoffLoc = cullShader.getUniformLocation("u_VanillaVertCutoff");
-            if (vertCutoffLoc >= 0) {
-                GL20C.glUniform1f(vertCutoffLoc, vanillaVertCutoffBlocks);
-            }
             GL20C.glUniform1f(cullShader.getUniformLocation("u_MaxLodDistSq"), maxLodDistBlocks);
             int modelMaxLoc = cullShader.getUniformLocation("u_ModelMaxDist");
             if (modelMaxLoc >= 0) {
@@ -247,6 +243,10 @@ public final class FrustumHiZStage {
                 GL20C.glUniform1i(strictLoc, strictBorderCull ? 1 : 0);
             }
             uploadVanillaChunkMask(cullShader, vanillaCoverage);
+            int vertCutoffLoc = cullShader.getUniformLocation("u_VanillaVertCutoff");
+            if (vertCutoffLoc >= 0) {
+                GL20C.glUniform1f(vertCutoffLoc, vanillaVertCutoffBlocks);
+            }
 
             GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZEnabled"), useHiZ ? 1 : 0);
             if (useHiZ) {
@@ -395,6 +395,10 @@ public final class FrustumHiZStage {
             }
         } else {
             GL20C.glUniform1i(enabledLoc, 0);
+        }
+        int vertCutoffLoc = shader.getUniformLocation("u_VanillaVertCutoff");
+        if (vertCutoffLoc >= 0) {
+            GL20C.glUniform1f(vertCutoffLoc, vanillaCoverage != null ? vanillaCoverage.getVerticalCutoffBlocks() : 0.0f);
         }
     }
 
