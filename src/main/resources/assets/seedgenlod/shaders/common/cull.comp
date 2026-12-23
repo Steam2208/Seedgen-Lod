@@ -205,8 +205,8 @@ void main() {
     vec3 centerRel = (minRel + maxRel) * 0.5;
     float horizontalDist = length(centerRel.xz);
     float chebDist = max(abs(centerRel.x), abs(centerRel.z));
-    float maxVertDist = max(-minRel.y, maxRel.y);
-    bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && maxVertDist >= u_VanillaVertCutoff);
+    float vertGap = max(0.0, max(minRel.y, -maxRel.y));
+    bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && vertGap >= u_VanillaVertCutoff);
 
     if ((!outsideVanillaVert && isSectionCoveredByVanilla(sec.originAndScale.x, sec.originAndScale.z, iScaleXZ))
             || !shouldDrawLodLevel(sec.drawInfo.z, scaleXZ, horizontalDist, chebDist, sec.modelDrawInfo.z, outsideVanillaVert)) {
