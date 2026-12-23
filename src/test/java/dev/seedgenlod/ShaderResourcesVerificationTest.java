@@ -303,12 +303,19 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, irisSrc.contains("skyAtten >= 14u ? 1u") && irisSrc.contains("skyAtten >= 10u"),
                     "Universal Iris terrain must drop deep cave skyLight to 1 and attenuate cave brightness");
             assertEquals(true, dhSrc.contains("bool isCaveVoxel = (alphaByte == 0xFEu);")
-                            && dhSrc.contains("if (!isLod0 && !isCaveVoxel)"),
-                    "DH terrain must clear non-cave LOD1+ skyAtten so floating islands do not double-cast black skylight shadows under shaders");
+                            && dhSrc.contains("if (!isCaveVoxel && (!isLod0 || skyAtten >= 10u))"),
+                    "DH terrain must clear deep non-cave skyAtten on LOD0 and LOD1+ so floating islands do not double-cast black skylight shadows under shaders");
             assertEquals(true, irisSrc.contains("bool isCaveVoxel = (alphaByte == 0xFEu);")
-                            && irisSrc.contains("if (!isLod0 && !isCaveVoxel)"),
-                    "Universal Iris terrain must clear non-cave LOD1+ skyAtten under floating islands");
+                            && irisSrc.contains("if (!isCaveVoxel && (!isLod0 || skyAtten >= 10u))"),
+                    "Universal Iris terrain must clear deep non-cave skyAtten on LOD0 and LOD1+ under floating islands");
         }
+        String ingestorSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/lod/LodColumnIngestor.java"));
+        assertEquals(true, ingestorSrc.contains("passedFloatingGap") && ingestorSrc.contains("isOpenGroundOrWoodBlock"),
+                "LodColumnIngestor must avoid tagging open ground/logs below floating-island air gaps as TAG_CAVE_OPAQUE");
+        String rendererSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/render/vanilla/LodRenderer.java"));
+        assertEquals(true, rendererSrc.contains("boolean inOpenAir = ShadowPipeline.computeCaveSuppressFactor(")
+                        && rendererSrc.contains("|| (undergroundCam"),
+                "LodRenderer must not trigger undergroundCam or caveVerticalFallback in open air under floating islands");
         try (var vanIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag")) {
             assertNotNull(vanIn);
             String vanSrc = new String(vanIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
