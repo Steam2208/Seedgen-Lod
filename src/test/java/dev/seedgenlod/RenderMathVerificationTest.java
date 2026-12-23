@@ -783,6 +783,21 @@ final class RenderMathVerificationTest {
     }
 
     @Test
+    void sectionVerticalRangeMatchesSodiumCullBoundsAtRenderDistance6() {
+        double safeVert = (6 - 1.5) * 16.0; // 72m safely inside Sodium's 96m |dy| < renderDist cube
+        // Ground section sy=7 [112..127] seen from camY=128 -> inside range
+        assertEquals(true, LodRenderer.isSectionWithinVerticalRange(128.0, 7, safeVert));
+        // Same ground section seen from high altitude camY=250 -> dy=123 > 72 -> must NOT mask out LOD0
+        assertEquals(false, LodRenderer.isSectionWithinVerticalRange(250.0, 7, safeVert));
+        // Floating island section sy=21 [336..351] seen from camY=190 -> dy=146 > 72 -> Sodium culls it
+        assertEquals(false, LodRenderer.isSectionWithinVerticalRange(190.0, 21, safeVert));
+        // Upper edge sy=11 [176..191] within range from camY=250 -> dy=59 <= 72
+        assertEquals(true, LodRenderer.isSectionWithinVerticalRange(250.0, 11, safeVert));
+        // Boundary check: camera inside section -> dy=0
+        assertEquals(true, LodRenderer.isSectionWithinVerticalRange(120.0, 7, safeVert));
+    }
+
+    @Test
     void shadowFrustumPlanesPreserveOrthoSideBoundsWithoutClippingSunwardNearLods() {
         // Complementary/Sildur's Iris default: halfPlane=192, near=-100.05, far=156.0
         Matrix4f shadowProj = new Matrix4f().setOrthoSymmetric(384.0f, 384.0f, -100.05f, 156.0f);

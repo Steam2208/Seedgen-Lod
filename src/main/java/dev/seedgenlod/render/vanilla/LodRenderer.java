@@ -907,13 +907,13 @@ public final class LodRenderer {
         minSurfY = Mth.clamp(minSurfY, minBuild, maxBuild);
         maxSurfY = Mth.clamp(maxSurfY, minBuild, maxBuild);
 
-        // Sodium/vanilla load and render full vertical chunk columns within horizontal render distance
-        // up to the camera's far clip plane; do not clamp vertically to safeDistBlocks or high floating islands
-        // (e.g. Y=336..367 from cam Y=190 at renderDistance=6) drop out of vanilla coverage and leak LODs.
-        double safeVertBlocks = safeDepthFarBlocks > 0.0 ? safeDepthFarBlocks : Double.POSITIVE_INFINITY;
+        // Sodium's OcclusionCuller.isWithinRenderDistance culls every 16x16x16 section with |dy| >= renderDist
+        // (and horizontally dx^2 + dz^2 >= renderDist^2). Keep vertical range bounded to safeDistBlocks for both
+        // lowest and highest surface sections so high-altitude flight or floating layers beyond renderDistance
+        // are never masked out of LODs.
         if (!LodViewMath.isChunkColumnInVanillaRenderRange(
                 camPos.x, camPos.y, camPos.z, chunkX, chunkZ,
-                minSurfY, maxSurfY, safeDistBlocks, safeVertBlocks, safeDepthFarBlocks)) {
+                minSurfY, maxSurfY, safeDistBlocks, safeDistBlocks, safeDepthFarBlocks)) {
             return false;
         }
 
@@ -924,6 +924,10 @@ public final class LodRenderer {
         int maxSec = level.getMaxSection() - 1;
         int topSec = Mth.clamp(maxSurfY >> 4, minSec, maxSec);
         int botSec = Mth.clamp(minSurfY >> 4, minSec, maxSec);
+        if (!isSectionWithinVerticalRange(camPos.y, botSec, safeDistBlocks)
+                || !isSectionWithinVerticalRange(camPos.y, topSec, safeDistBlocks)) {
+            return false;
+        }
         if (useSodium) {
             boolean botOk = dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, botSec, chunkZ);
             if (!botOk) {
@@ -931,8 +935,12 @@ public final class LodRenderer {
                 // doing so cuts rectangular sky-void holes through LODs while a high floating island is built.
                 return false;
             }
+            if (topSec != botSec
+                    && !dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, topSec, chunkZ)) {
+                return false;
+            }
             // If all heightmap probes hit a floating island, verify the ground section below any air gap
-            // is also built before hiding LODs for this chunk column.
+            // is also within Sodium's vertical render range and built before hiding LODs for this chunk column.
             var sections = chunk.getSections();
             int startIdx = Mth.clamp(botSec - minSec, 0, sections.length - 1);
             boolean sawAirGap = false;
@@ -945,7 +953,8 @@ public final class LodRenderer {
                     }
                 } else if (!empty) {
                     int lowerGroundSec = minSec + si;
-                    if (!dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, lowerGroundSec, chunkZ)) {
+                    if (!isSectionWithinVerticalRange(camPos.y, lowerGroundSec, safeDistBlocks)
+                            || !dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, lowerGroundSec, chunkZ)) {
                         return false;
                     }
                     break;
@@ -959,6 +968,13 @@ public final class LodRenderer {
             }
         }
         return true;
+    }
+
+    public static boolean isSectionWithinVerticalRange(double camY, int sectionY, double maxVertDistBlocks) {
+        double secMinY = sectionY << 4;
+        double secMaxY = secMinY + 15.0;
+        double dy = camY < secMinY ? (secMinY - camY) : (camY > secMaxY ? (camY - secMaxY) : 0.0);
+        return dy <= maxVertDistBlocks;
     }
 
     private static boolean isVanillaChunkReady(ClientLevel level, @Nullable LevelChunk chunk) {
