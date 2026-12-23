@@ -6,6 +6,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.render.common.FrameContext;
 import dev.seedgenlod.render.common.FrustumHiZStage;
+import dev.seedgenlod.render.common.GlStateSnapshot;
 import dev.seedgenlod.render.common.LodGpuArena;
 import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodRenderPipeline;
@@ -43,6 +44,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
 
     private LodShaderProgram renderShader;
     private LodShaderProgram modelRenderShader;
+    private LodShaderProgram depthMergeShader;
 
     private int vanillaDepthFbo = 0;
     private int vanillaDepthTex = 0;
@@ -51,11 +53,16 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
     private int vanillaDepthFormat = 0;
     private boolean vanillaDepthFboComplete = false;
 
+    private boolean hasVanillaLodDepth = false;
+    private float lastVanillaLodNear = 1.0f;
+    private float lastVanillaLodFar = 4096.0f;
+
     private int lastFallbackDraws = 0;
     private FloatBuffer mat4Scratch = MemoryUtil.memAllocFloat(16);
 
     @Override
     public boolean renderOpaque(FrameContext ctx) {
+        hasVanillaLodDepth = false;
         if (!ensureReady() || renderShader == null) {
             return false;
         }
@@ -269,8 +276,15 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             if (clipWithCopiedVanillaDepth && mainTarget != null) {
                 restoreMainDepthFromScratch(mainTarget, prevDrawFbo, prevReadFbo);
             } else {
-                if (completedDraws && mainTarget != null && mainTarget.getDepthTextureId() > 0 && ctx.hiZConsumer() != null) {
-                    ctx.hiZConsumer().accept(mainTarget.getDepthTextureId(), mainTarget.width, mainTarget.height);
+                if (completedDraws && mainTarget != null && mainTarget.getDepthTextureId() > 0) {
+                    if (ctx.hiZConsumer() != null) {
+                        ctx.hiZConsumer().accept(mainTarget.getDepthTextureId(), mainTarget.width, mainTarget.height);
+                    }
+                    if (!ctx.shaderActive()) {
+                        hasVanillaLodDepth = copyMainDepthToScratch(mainTarget);
+                        lastVanillaLodNear = ctx.nearPlane();
+                        lastVanillaLodFar = ctx.farPlane();
+                    }
                 }
                 // Clear depth so vanilla terrain renders on top with its native 0.05..far precision
                 GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
@@ -281,6 +295,63 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             }
         }
         return true;
+    }
+
+    public void clearFrameDepthState() {
+        hasVanillaLodDepth = false;
+    }
+
+    /**
+     * Merges reprojected 1:1 vanilla LOD depth into {@code mainTarget}'s depth buffer right before
+     * {@code LevelRenderer.renderClouds} so vanilla clouds and weather occlude behind closer LODs
+     * while still rendering in front of farther mountains (works in Fast, Fancy, and Fabulous).
+     */
+    public void mergeLodDepthIntoMainDepth(int emptyVao, Matrix4f vanillaProj) {
+        if (!hasVanillaLodDepth) {
+            return;
+        }
+        hasVanillaLodDepth = false;
+        if (depthMergeShader == null || !vanillaDepthFboComplete || vanillaDepthTex <= 0 || emptyVao <= 0) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        RenderTarget mainTarget = mc.getMainRenderTarget();
+        if (mainTarget == null || mainTarget.width != vanillaDepthW || mainTarget.height != vanillaDepthH) {
+            return;
+        }
+        float vanNear = 0.05f;
+        float vanFar = (mc.gameRenderer != null)
+                ? Math.max(vanNear + 1.0f, mc.gameRenderer.getDepthFar())
+                : 1024.0f;
+
+        GlStateSnapshot snapshot = GlStateSnapshot.capture();
+        try {
+            mainTarget.bindWrite(false);
+            GL11C.glViewport(0, 0, mainTarget.width, mainTarget.height);
+            RenderSystem.disableScissor();
+            GL11C.glDisable(GL11C.GL_STENCIL_TEST);
+            RenderSystem.colorMask(false, false, false, false);
+            RenderSystem.disableBlend();
+            RenderSystem.disableCull();
+            RenderSystem.enableDepthTest();
+            RenderSystem.depthFunc(GL11C.GL_LESS);
+            RenderSystem.depthMask(true);
+
+            depthMergeShader.bind();
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+            RenderSystem.bindTexture(vanillaDepthTex);
+            GL20C.glUniform1i(depthMergeShader.getUniformLocation("u_LodDepth"), 0);
+            GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_LodNear"), lastVanillaLodNear);
+            GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_LodFar"), lastVanillaLodFar);
+            GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_VanNear"), vanNear);
+            GL20C.glUniform1f(depthMergeShader.getUniformLocation("u_VanFar"), vanFar);
+
+            GL30C.glBindVertexArray(emptyVao);
+            GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
+        } finally {
+            LodShaderProgram.unbind();
+            snapshot.restore(vanillaProj);
+        }
     }
 
     public int getLastFallbackDraws() {
@@ -436,6 +507,10 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                     "/assets/seedgenlod/shaders/vanilla/lod_model.vert",
                     "/assets/seedgenlod/shaders/vanilla/lod_model.frag"
             );
+            depthMergeShader = LodShaderProgram.createGraphics(
+                    "/assets/seedgenlod/shaders/common/fullscreen.vert",
+                    "/assets/seedgenlod/shaders/vanilla/lod_depth_merge.frag"
+            );
             return true;
         } catch (Exception e) {
             supported = false;
@@ -452,9 +527,11 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
 
     @Override
     public void destroy() {
+        hasVanillaLodDepth = false;
         releaseVanillaDepthScratch();
         if (renderShader != null) { renderShader.destroy(); renderShader = null; }
         if (modelRenderShader != null) { modelRenderShader.destroy(); modelRenderShader = null; }
+        if (depthMergeShader != null) { depthMergeShader.destroy(); depthMergeShader = null; }
         if (mat4Scratch != null) {
             MemoryUtil.memFree(mat4Scratch);
             mat4Scratch = null;
