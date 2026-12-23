@@ -425,4 +425,16 @@ final class ShaderResourcesVerificationTest {
         }
     }
 
+    @Test
+    void vanillaDepthMergeShaderReprojectsLodDepthForClouds() throws Exception {
+        try (var mergeIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod_depth_merge.frag")) {
+            assertNotNull(mergeIn, "vanilla/lod_depth_merge.frag resource must exist");
+            String frag = new String(mergeIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, frag.contains("u_LodDepth") && frag.contains("u_LodNear") && frag.contains("u_LodFar"));
+            assertEquals(true, frag.contains("u_VanNear") && frag.contains("u_VanFar"));
+            assertEquals(true, frag.contains("texelFetch(u_LodDepth") && frag.contains("u_VanFar * 0.9995"));
+            assertEquals(true, frag.contains("gl_FragDepth"));
+        }
+    }
+
 }

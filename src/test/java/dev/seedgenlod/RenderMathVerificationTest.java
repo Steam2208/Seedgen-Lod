@@ -1091,4 +1091,41 @@ final class RenderMathVerificationTest {
                 "Inner 64x64 GPU mask must remain populated alongside expanded CPU coverage");
     }
 
+    @Test
+    void vanillaExactDepthReprojectionOccludesBehindCloudsAndPreservesCloserClouds() {
+        float lodNear = 16.0f;
+        float lodFar = 8192.0f;
+        float vanNear = 0.05f;
+        float vanFar = 768.0f;
+
+        // Sky pixel must stay 1.0 (discard)
+        assertEquals(1.0f, dev.seedgenlod.render.common.DepthRangeMath.reprojectLodDepthExactToVanilla(
+                1.0f, lodNear, lodFar, vanNear, vanFar), 1e-6f);
+
+        // Near LOD cliff at 150m must reproject 1:1 to vanilla depth of 150m
+        float distCliff = 150.0f;
+        float lodDepthCliff = 1.0f - (lodNear * (lodFar - distCliff)) / (distCliff * (lodFar - lodNear));
+        float reprojectedCliff = dev.seedgenlod.render.common.DepthRangeMath.reprojectLodDepthExactToVanilla(
+                lodDepthCliff, lodNear, lodFar, vanNear, vanFar);
+        float expectedVanCliff = 1.0f - (vanNear * (vanFar - distCliff)) / (distCliff * (vanFar - vanNear));
+        assertEquals(expectedVanCliff, reprojectedCliff, 1e-5f,
+                "LOD cliff inside vanilla far plane must reproject 1:1 into vanilla depth");
+
+        float cloudBehind = 1.0f - (vanNear * (vanFar - 250.0f)) / (250.0f * (vanFar - vanNear));
+        float cloudInFront = 1.0f - (vanNear * (vanFar - 90.0f)) / (90.0f * (vanFar - vanNear));
+        assertEquals(true, reprojectedCliff < cloudBehind,
+                "LOD cliff at 150m must have smaller depth than cloud behind it at 250m");
+        assertEquals(true, reprojectedCliff > cloudInFront,
+                "Cloud in front at 90m must have smaller depth than LOD cliff at 150m");
+
+        // Distant LOD mountain at 1200m (beyond vanilla far plane 768m) must return 1.0 (discard)
+        // so closer vanilla clouds at 300m render cleanly in front of the mountain
+        float distMountain = 1200.0f;
+        float lodDepthMountain = 1.0f - (lodNear * (lodFar - distMountain)) / (distMountain * (lodFar - lodNear));
+        float reprojectedMountain = dev.seedgenlod.render.common.DepthRangeMath.reprojectLodDepthExactToVanilla(
+                lodDepthMountain, lodNear, lodFar, vanNear, vanFar);
+        assertEquals(1.0f, reprojectedMountain, 1e-6f,
+                "LOD mountain beyond vanilla far plane must not write compressed depth in front of vanilla clouds");
+    }
+
 }

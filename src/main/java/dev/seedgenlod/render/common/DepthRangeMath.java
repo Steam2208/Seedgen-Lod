@@ -73,6 +73,28 @@ public final class DepthRangeMath {
         return Math.max(0.0f, Math.min(0.999998f, vanDepth));
     }
 
+    /**
+     * Exact 1:1 depth reprojection from extended LOD [lodNear..lodFar] to Vanilla [vanNear..vanFar]
+     * without far-horizon compression (mirrors {@code vanilla/lod_depth_merge.frag}).
+     * Returns {@code 1.0f} (sky / discard) for LODs beyond vanilla's far plane so closer vanilla
+     * clouds render cleanly in front of distant mountains while nearer LODs occlude clouds behind them.
+     */
+    public static float reprojectLodDepthExactToVanilla(
+            float lodDepth, float lodNear, float lodFar, float vanNear, float vanFar
+    ) {
+        if (lodDepth <= 0.000001f || lodDepth >= 0.999999f) {
+            return 1.0f;
+        }
+        float denom = Math.max(1e-6f, lodFar - lodDepth * (lodFar - lodNear));
+        float linDist = (lodNear * lodFar) / denom;
+        if (linDist >= vanFar * 0.9995f) {
+            return 1.0f;
+        }
+        float clampedDist = Math.max(vanNear * 1.001f, linDist);
+        float vanDepth = 1.0f - (vanNear * (vanFar - clampedDist)) / (clampedDist * (vanFar - vanNear));
+        return Math.max(0.0f, Math.min(0.999999f, vanDepth));
+    }
+
     public static int computeNextBufferCapacity(int currentCap, long neededQuads, int maxLimit) {
         if (neededQuads <= currentCap || currentCap >= maxLimit) {
             return currentCap;

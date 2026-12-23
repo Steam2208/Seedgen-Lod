@@ -201,6 +201,7 @@ public final class LodRenderer {
             cutoutSelectionThisFrame = null;
             cutoutRenderedThisFrame = false;
             sunShadowsUpdatedThisFrame = false;
+            vanillaPipeline.clearFrameDepthState();
             float[] fog = RenderSystem.getShaderFogColor();
             if (fog != null && fog.length >= 4) {
                 System.arraycopy(fog, 0, cachedFogColor, 0, 4);
@@ -229,6 +230,11 @@ public final class LodRenderer {
             cutoutSelectionThisFrame.pipeline().renderTranslucent(
                     expandedQuadArena, event.getProjectionMatrix(), event.getModelViewMatrix(), gpuProfiler);
             gpuProfiler.recordCpuPhaseNs(LodGpuProfiler.CpuPhase.TRANSLUCENT, System.nanoTime() - trStart);
+            return;
+        } else if (stage == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+            if (!shaderActive && initialized && supported && arena != null && Config.SEEDGEN_ENABLED.get()) {
+                vanillaPipeline.mergeLodDepthIntoMainDepth(arena.getEmptyVao(), event.getProjectionMatrix());
+            }
             return;
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             if (!shaderActive) {
