@@ -1128,4 +1128,47 @@ final class RenderMathVerificationTest {
                 "LOD mountain beyond vanilla far plane must not write compressed depth in front of vanilla clouds");
     }
 
+    @Test
+    void lowerGapVerticalCutoffSplitsFloatingIslandFromUnrenderedGround() {
+        // No unrendered lower layer -> disabled
+        assertEquals(0.0f, LodViewMath.resolveLowerGapVerticalCutoff(false, 20.0f, 160.0f, 164.0f), 1e-6f);
+        assertEquals(0.0f, LodViewMath.resolveLowerGapVerticalCutoff(true, 20.0f, 160.0f, 0.0f), 1e-6f);
+        assertEquals(0.0f, LodViewMath.resolveLowerGapVerticalCutoff(true, 20.0f, 160.0f, Float.NaN), 1e-6f);
+
+        // Camera near floating island (upper extent 40m), lower ground unrendered at 180m, safeVertDist 164m -> midpoint 110m
+        float midCutoff = LodViewMath.resolveLowerGapVerticalCutoff(true, 40.0f, 180.0f, 164.0f);
+        assertEquals(110.0f, midCutoff, 1e-4f);
+        assertEquals(true, midCutoff > 40.0f && midCutoff < 180.0f,
+                "Cutoff must sit strictly between floating island and lower ground");
+
+        // Midpoint clamped to safeVanillaVertDist when gap exceeds vanilla vertical range
+        assertEquals(164.0f, LodViewMath.resolveLowerGapVerticalCutoff(true, 100.0f, 300.0f, 164.0f), 1e-4f);
+
+        // Very narrow gap / overlapping bounds falls back to safeVanillaVertDist
+        assertEquals(164.0f, LodViewMath.resolveLowerGapVerticalCutoff(true, 80.0f, 84.0f, 164.0f), 1e-4f);
+
+        // Very close gap still respects minimum 24m floor
+        assertEquals(24.0f, LodViewMath.resolveLowerGapVerticalCutoff(true, 5.0f, 20.0f, 100.0f), 1e-4f);
+
+        // VanillaChunkCoverage stores, sanitizes, and resets verticalCutoffBlocks
+        dev.seedgenlod.lod.VanillaChunkCoverage cov = new dev.seedgenlod.lod.VanillaChunkCoverage();
+        cov.setVerticalCutoffBlocks(96.0f);
+        assertEquals(96.0f, cov.getVerticalCutoffBlocks(), 1e-6f);
+        cov.setVerticalCutoffBlocks(-10.0f);
+        assertEquals(0.0f, cov.getVerticalCutoffBlocks(), 1e-6f);
+        cov.setVerticalCutoffBlocks(Float.NaN);
+        assertEquals(0.0f, cov.getVerticalCutoffBlocks(), 1e-6f);
+        cov.setVerticalCutoffBlocks(Float.POSITIVE_INFINITY);
+        assertEquals(0.0f, cov.getVerticalCutoffBlocks(), 1e-6f);
+        cov.setVerticalCutoffBlocks(112.0f);
+        cov.resetCentered(0, 0, 12);
+        assertEquals(0.0f, cov.getVerticalCutoffBlocks(), 1e-6f);
+        cov.setVerticalCutoffBlocks(112.0f);
+        cov.reset(0, 0);
+        assertEquals(0.0f, cov.getVerticalCutoffBlocks(), 1e-6f);
+        cov.setVerticalCutoffBlocks(112.0f);
+        cov.clear();
+        assertEquals(0.0f, cov.getVerticalCutoffBlocks(), 1e-6f);
+    }
+
 }

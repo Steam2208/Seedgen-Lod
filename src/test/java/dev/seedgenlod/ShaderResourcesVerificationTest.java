@@ -437,4 +437,37 @@ final class ShaderResourcesVerificationTest {
         }
     }
 
+    @Test
+    void verticalCutoffBypasses2dVanillaMaskUnderFloatingIslandsAcrossShaders() throws Exception {
+        try (var cullIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/common/cull.comp");
+             var fragIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var dhIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp");
+             var irisIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp")) {
+            assertNotNull(cullIn);
+            assertNotNull(fragIn);
+            assertNotNull(dhIn);
+            assertNotNull(irisIn);
+
+            String cull = new String(cullIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String frag = new String(fragIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dh = new String(dhIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String iris = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+
+            assertEquals(true, cull.contains("u_VanillaVertCutoff") && cull.contains("max(-minRel.y, maxRel.y)"),
+                    "cull.comp must test farthest vertical extent against u_VanillaVertCutoff for straddling sections");
+            assertEquals(true, frag.contains("uniform float u_VanillaVertCutoff;")
+                            && frag.contains("u_VanillaMaskEnabled != 0 && !outsideVanillaVert")
+                            && frag.contains("!outsideVanillaVert && u_TransitionWidth > 0.5"),
+                    "lod.frag must bypass 2D vanilla chunk mask and border dither past u_VanillaVertCutoff");
+            assertEquals(true, dh.contains("uniform float u_VanillaVertCutoff;")
+                            && dh.contains("u_ShadowPass == 0 && u_VanillaVertCutoff > 0.0")
+                            && dh.contains("!outsideVanillaVert && isCoarseQuadCoveredByVanilla("),
+                    "expand_dh_terrain.comp must bypass 2D vanilla mask past u_VanillaVertCutoff in camera pass only");
+            assertEquals(true, iris.contains("uniform float u_VanillaVertCutoff;")
+                            && iris.contains("!outsideVanillaVert && isCoarseQuadCoveredByVanilla(")
+                            && iris.contains("u_VanillaMaskEnabled != 0 && !outsideVanillaVert"),
+                    "expand_iris_terrain.comp must bypass 2D vanilla mask past u_VanillaVertCutoff");
+        }
+    }
+
 }
