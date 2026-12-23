@@ -1014,8 +1014,30 @@ final class GlslPatchVerificationTest {
                 "Commented line must stay untouched");
         assertEquals(true, patched.contains("float seedgen_sampleCompositeSunVisibility() {\n"),
                 "Composite helper must remain cleanly placed before main()");
+        assertFalse(patched.contains("seedgenCaveGate"),
+                "Composite sun visibility must not globally darken the whole screen under floating islands");
         assertEquals(patched, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
                 "deferred4", patched), "Patch must be idempotent");
+    }
+
+    @Test
+    void dhTerrainSunVisibilityDoesNotGloballyApplyCaveFactor() {
+        String compDhTerrain = """
+                #version 130
+                in vec3 playerPos;
+                void DoLighting(inout vec4 color, inout vec3 shadowMult, vec3 pp) {}
+                void main() {
+                    vec4 color = vec4(1.0);
+                    vec3 shadowMult = vec3(1.0);
+                    DoLighting(color, shadowMult, playerPos);
+                    gl_FragData[0] = color;
+                }
+                """;
+        String patched = dev.seedgenlod.compat.dh.SeedgenDhShaderProgram.patchDhTerrainShadows(
+                compDhTerrain, false, false, true);
+        assertEquals(true, patched.contains("float seedgen_sampleDhSunVisibility(vec3 worldPos)"));
+        assertFalse(patched.contains("u_SeedgenCaveFactor") || patched.contains("caveGate"),
+                "DH terrain sun visibility must not darken all distant LODs when camera enters a shadowed overhang");
     }
 
     @Test

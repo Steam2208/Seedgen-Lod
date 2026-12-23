@@ -302,6 +302,18 @@ final class ShaderResourcesVerificationTest {
                     "DH terrain must apply subtle cave tint while leaving darkness control to low skyLight");
             assertEquals(true, irisSrc.contains("skyAtten >= 14u ? 1u") && irisSrc.contains("skyAtten >= 10u"),
                     "Universal Iris terrain must drop deep cave skyLight to 1 and attenuate cave brightness");
+            assertEquals(true, dhSrc.contains("bool isCaveVoxel = (alphaByte == 0xFEu);")
+                            && dhSrc.contains("if (!isLod0 && !isCaveVoxel)"),
+                    "DH terrain must clear non-cave LOD1+ skyAtten so floating islands do not double-cast black skylight shadows under shaders");
+            assertEquals(true, irisSrc.contains("bool isCaveVoxel = (alphaByte == 0xFEu);")
+                            && irisSrc.contains("if (!isLod0 && !isCaveVoxel)"),
+                    "Universal Iris terrain must clear non-cave LOD1+ skyAtten under floating islands");
+        }
+        try (var vanIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag")) {
+            assertNotNull(vanIn);
+            String vanSrc = new String(vanIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertFalse(vanSrc.contains("isCaveVoxel"),
+                    "Vanilla LOD fragment shader must keep skyLight darkening under floating islands without shaders");
         }
 
         String seedTerrainSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/worldgen/terrain/SeedTerrainGenerator.java"));
