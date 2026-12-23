@@ -852,8 +852,10 @@ final class CoarseLodColumnGenerator {
                     }
 
                     // Smooth, clustered multi-ring forest transition across LOD1..LOD7
+                    boolean underFloatingSpan = useOrigeon && anyOrigeonSpans
+                            && hasFloatingSpanAbove(origeonSpanCount[colIdx], origeonSpanLo[colIdx], syBlock);
                     float maxTreeSlope = terrain.hasGeneratorForestCover() ? 0.65f : 0.78f;
-                    if (lodLevel >= 1 && !cellHasStruct && !isRiverCell && !hasWater
+                    if (lodLevel >= 1 && !cellHasStruct && !isRiverCell && !hasWater && !underFloatingSpan
                             && syBlock >= seaLevel && syBlock >= effWaterBlockY
                             && gs.slopePerBlock[colIdx] <= maxTreeSlope
                             && surfaceClassifier.canSupportCoarseTrees(bId, topId)) {
@@ -1023,6 +1025,19 @@ final class CoarseLodColumnGenerator {
             return probe.carvedSurfaceY;
         }
         return h;
+    }
+
+    static boolean hasFloatingSpanAbove(int spanCount, @javax.annotation.Nullable int[] spanLo, int surfaceBlockY) {
+        if (spanCount <= 0 || spanLo == null) {
+            return false;
+        }
+        int limit = Math.min(spanCount, spanLo.length);
+        for (int s = 0; s < limit; s++) {
+            if (spanLo[s] > surfaceBlockY + 2) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static int resolveOrigeonSpanSampleY(int vy, int hiVY, int rawHiExcl, int scaleY) {
