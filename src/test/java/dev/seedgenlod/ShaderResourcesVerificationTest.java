@@ -362,10 +362,22 @@ final class ShaderResourcesVerificationTest {
             assertEquals(true, cutout.contains("vec3 relPos = secOrigin + positions[vtx] - u_CameraPos;"),
                     "Cutout DH model expand must emit floating-point camera-relative positions to avoid floor Z-fighting");
             assertEquals(true, cutout.contains("uvs[vtx]") && cutout.contains("u_VanillaChunkMask") && cutout.contains("u_MaxCrossDist"));
+            assertEquals(true, cutout.contains("u_MinCrossDist")
+                    && cutout.contains("length(centerWorld.xz - u_CameraPos.xz) < u_MinCrossDist"),
+                    "Cutout DH model expand must honor u_MinCrossDist like expand_dh_cross.comp");
             assertEquals(false, cutout.contains("ivec3(round("),
                     "Cutout DH model expand must never snap model vertices to integer block coordinates");
             assertEquals(true, dhModel.contains("(maxY - baseY) < 0.25"),
                     "Shadow-only DH model expand must skip flat ground-cover models like pink petals");
+            assertEquals(false, dhModel.contains("u_ShadowPass != 0 && u_VanillaMaskEnabled != 0"),
+                    "Fallback DH model expand must apply u_VanillaMaskEnabled in camera pass too");
+        }
+
+        try (var dhTerrainIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp")) {
+            assertNotNull(dhTerrainIn);
+            String dhTerrain = new String(dhTerrainIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, dhTerrain.contains("face >= 6u || shape != 0u || (u_ShadowPass != 0 && isWater)"),
+                    "DH terrain expand must skip sub-block shapes (snow/slabs/partial boxes) that round to 1x1x1 cubes");
         }
     }
 
