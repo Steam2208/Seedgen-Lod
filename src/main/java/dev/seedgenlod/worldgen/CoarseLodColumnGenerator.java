@@ -26,6 +26,25 @@ import java.util.List;
 final class CoarseLodColumnGenerator {
     private static final int GRID_PAD_SIZE = 18;
     private static final int GRID_PAD_VOL = GRID_PAD_SIZE * GRID_PAD_SIZE;
+    private static final int PLAIN_COARSE_MIN_SCALE_XZ = 4;
+
+    static boolean isPlainCoarseLevel(int scaleXZ) {
+        return scaleXZ >= PLAIN_COARSE_MIN_SCALE_XZ;
+    }
+
+    static boolean shouldEmitCoarseSpan(int rawLo, int rawHiInclusive, int scaleY, boolean plainProfile) {
+        if (rawHiInclusive < rawLo) {
+            return false;
+        }
+        if (!plainProfile) {
+            return true;
+        }
+        return (rawHiInclusive - rawLo + 1) >= Math.max(1, scaleY);
+    }
+
+    static boolean shouldEmitCoarseSnowLayer(int scaleY, boolean plainProfile) {
+        return !plainProfile && scaleY <= 2;
+    }
 
     private static final class CoarseGridScratch {
         final int[] heights = new int[GRID_PAD_VOL];
@@ -104,6 +123,8 @@ final class CoarseLodColumnGenerator {
 
         int scaleXZ = LodWorldPyramid.scaleXZ(lodLevel);
         int scaleY = LodWorldPyramid.scaleY(lodLevel);
+        boolean plainCoarse = isPlainCoarseLevel(scaleXZ);
+        boolean emitSnowLayer = shouldEmitCoarseSnowLayer(scaleY, plainCoarse);
         int seaLevel = terrain.getSeaLevel();
         int minBuildY = terrain.getMinY();
         int maxBuildY = terrain.getMaxY();
@@ -318,28 +339,56 @@ final class CoarseLodColumnGenerator {
                         }
                         if (oProbe.spanCount > 0
                                 && oProbe.spanLo != null && oProbe.spanHi != null && oProbe.spanKind != null) {
-                            int sCount = oProbe.spanCount;
-                            int[] sLo = Arrays.copyOf(oProbe.spanLo, sCount);
-                            int[] sHi = Arrays.copyOf(oProbe.spanHi, sCount);
-                            byte[] sKind = Arrays.copyOf(oProbe.spanKind, sCount);
-                            origeonSpanCount[idx] = sCount;
-                            origeonSpanLo[idx] = sLo;
-                            origeonSpanHi[idx] = sHi;
-                            origeonSpanKind[idx] = sKind;
-                            anyOrigeonSpans = true;
+                            int sCount = Math.min(oProbe.spanCount,
+                                    Math.min(oProbe.spanLo.length, Math.min(oProbe.spanHi.length, oProbe.spanKind.length)));
+                            int kept = 0;
                             for (int s = 0; s < sCount; s++) {
-                                int rawLo = Math.max(minBuildY, sLo[s]);
-                                int rawHi = Math.min(maxBuildY, sHi[s] - 1);
-                                if (rawHi < rawLo) {
-                                    continue;
+                                int rawLo = Math.max(minBuildY, oProbe.spanLo[s]);
+                                int rawHi = Math.min(maxBuildY, oProbe.spanHi[s] - 1);
+                                if (shouldEmitCoarseSpan(rawLo, rawHi, scaleY, plainCoarse)) {
+                                    kept++;
                                 }
-                                int loVY = (scaleY == 1) ? rawLo : Math.floorDiv(rawLo, scaleY);
-                                int hiVY = (scaleY == 1) ? rawHi : Math.floorDiv(rawHi, scaleY);
-                                if (loVY < minOrigeonSpanVY) {
-                                    minOrigeonSpanVY = loVY;
+                            }
+                            if (kept > 0) {
+                                int[] sLo;
+                                int[] sHi;
+                                byte[] sKind;
+                                if (kept == sCount) {
+                                    sLo = Arrays.copyOf(oProbe.spanLo, sCount);
+                                    sHi = Arrays.copyOf(oProbe.spanHi, sCount);
+                                    sKind = Arrays.copyOf(oProbe.spanKind, sCount);
+                                } else {
+                                    sLo = new int[kept];
+                                    sHi = new int[kept];
+                                    sKind = new byte[kept];
+                                    int out = 0;
+                                    for (int s = 0; s < sCount; s++) {
+                                        int rawLo = Math.max(minBuildY, oProbe.spanLo[s]);
+                                        int rawHi = Math.min(maxBuildY, oProbe.spanHi[s] - 1);
+                                        if (shouldEmitCoarseSpan(rawLo, rawHi, scaleY, plainCoarse)) {
+                                            sLo[out] = oProbe.spanLo[s];
+                                            sHi[out] = oProbe.spanHi[s];
+                                            sKind[out] = oProbe.spanKind[s];
+                                            out++;
+                                        }
+                                    }
                                 }
-                                if (hiVY > maxOrigeonSpanVY) {
-                                    maxOrigeonSpanVY = hiVY;
+                                origeonSpanCount[idx] = kept;
+                                origeonSpanLo[idx] = sLo;
+                                origeonSpanHi[idx] = sHi;
+                                origeonSpanKind[idx] = sKind;
+                                anyOrigeonSpans = true;
+                                for (int s = 0; s < kept; s++) {
+                                    int rawLo = Math.max(minBuildY, sLo[s]);
+                                    int rawHi = Math.min(maxBuildY, sHi[s] - 1);
+                                    int loVY = (scaleY == 1) ? rawLo : Math.floorDiv(rawLo, scaleY);
+                                    int hiVY = (scaleY == 1) ? rawHi : Math.floorDiv(rawHi, scaleY);
+                                    if (loVY < minOrigeonSpanVY) {
+                                        minOrigeonSpanVY = loVY;
+                                    }
+                                    if (hiVY > maxOrigeonSpanVY) {
+                                        maxOrigeonSpanVY = hiVY;
+                                    }
                                 }
                             }
                         }
@@ -664,7 +713,9 @@ final class CoarseLodColumnGenerator {
                 ? caveCarver.buildCoarseCaveGrid(originWx, originWz, scaleXZ, scaleY, sampleOffset, useExactChunkCache, surfaceYs)
                 : null;
 
-        int maxCanopyReach = (lodLevel >= 1 && lodLevel <= 4) ? (Math.max(2, 8 / scaleY) + 1) : 2;
+        int maxCanopyReach = (lodLevel >= 1 && lodLevel <= 4)
+                ? (Math.max(2, 8 / scaleY) + (emitSnowLayer ? 1 : 0))
+                : (emitSnowLayer ? 2 : 1);
         int topReachY = Math.max(maxVoxelY + maxCanopyReach, Math.max(maxWaterVY, Math.max(maxStructureVY, maxOrigeonSpanVY)));
         int bottomReachY = Math.max(minFloorVY, Math.min(minVoxelY - 3, minColBottomVY));
         if (minOrigeonSpanVY != Integer.MAX_VALUE) {
@@ -809,7 +860,7 @@ final class CoarseLodColumnGenerator {
                                         origeonSpanLo[colIdx], origeonSpanHi[colIdx], origeonSpanKind[colIdx],
                                         visualMapper, wx, wz,
                                         minBuildY, maxBuildY,
-                                        scaleY, secBaseVY, lx, lz, bId, colors, uvs)) {
+                                        scaleY, plainCoarse, secBaseVY, lx, lz, bId, colors, uvs)) {
                             any = true;
                         }
                         continue;
@@ -820,7 +871,7 @@ final class CoarseLodColumnGenerator {
                                     origeonSpanLo[colIdx], origeonSpanHi[colIdx], origeonSpanKind[colIdx],
                                     visualMapper, wx, wz,
                                     minBuildY, maxBuildY,
-                                    scaleY, secBaseVY, lx, lz, bId, colors, uvs)) {
+                                    scaleY, plainCoarse, secBaseVY, lx, lz, bId, colors, uvs)) {
                         any = true;
                     }
 
@@ -845,15 +896,27 @@ final class CoarseLodColumnGenerator {
                         }
                     }
 
-                    // Thin snow layer on cold LOD1/LOD2 mountains & cliffs
+                    // Thin snow layer on near LOD1 mountains & cliffs; on plain coarse levels tint top voxel directly
+                    // instead of bloating a 1/8-block snow_layer into a scaleY-tall floating cap.
                     if (snowColumn[colIdx] && !cellHasStruct && !isRiverCell) {
-                        int snowVY = topVY + 1;
-                        if (snowVY >= secBaseVY && snowVY <= secBaseVY + 15) {
-                            int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
+                        if (emitSnowLayer) {
+                            int snowVY = topVY + 1;
+                            if (snowVY >= secBaseVY && snowVY <= secBaseVY + 15) {
+                                int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
+                                if (snowColor != 0) {
+                                    int vIdx = LodSection.index(lx, snowVY - secBaseVY, lz);
+                                    colors[vIdx] = snowColor;
+                                    uvs[vIdx] = visualMapper.resolveAtlasUv(engine.snowLayerId);
+                                    any = true;
+                                }
+                            }
+                        } else if (!hasWater && gs.slopePerBlock[colIdx] < 2.2f
+                                && topVY >= secBaseVY && topVY <= secBaseVY + 15) {
+                            int snowColor = visualMapper.resolveColor(engine.snowBlockId, bId, wx, wz);
                             if (snowColor != 0) {
-                                int vIdx = LodSection.index(lx, snowVY - secBaseVY, lz);
+                                int vIdx = LodSection.index(lx, topVY - secBaseVY, lz);
                                 colors[vIdx] = snowColor;
-                                uvs[vIdx] = visualMapper.resolveAtlasUv(engine.snowLayerId);
+                                uvs[vIdx] = visualMapper.resolveAtlasUv(engine.snowBlockId);
                                 any = true;
                             }
                         }
@@ -900,7 +963,7 @@ final class CoarseLodColumnGenerator {
                                         any = true;
                                     }
                                     int canopyTop = topVY + crownH;
-                                    if (snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
+                                    if (emitSnowLayer && snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
                                         int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
                                         if (snowColor != 0) {
                                             int sIdx = LodSection.index(lx, canopyTop + 1 - secBaseVY, lz);
@@ -922,7 +985,7 @@ final class CoarseLodColumnGenerator {
                                         uvs[vIdx] = leafUv;
                                         any = true;
                                     }
-                                    if (snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
+                                    if (emitSnowLayer && snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
                                         int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
                                         if (snowColor != 0) {
                                             int sIdx = LodSection.index(lx, canopyTop + 1 - secBaseVY, lz);
@@ -944,7 +1007,7 @@ final class CoarseLodColumnGenerator {
                                         uvs[vIdx] = leafUv;
                                         any = true;
                                     }
-                                    if (snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
+                                    if (emitSnowLayer && snowColumn[colIdx] && canopyTop + 1 >= secBaseVY && canopyTop + 1 <= secBaseVY + 15) {
                                         int snowColor = visualMapper.resolveColor(engine.snowLayerId, bId, wx, wz);
                                         if (snowColor != 0) {
                                             int sIdx = LodSection.index(lx, canopyTop + 1 - secBaseVY, lz);
@@ -1070,6 +1133,7 @@ final class CoarseLodColumnGenerator {
             int minBuildY,
             int maxBuildY,
             int scaleY,
+            boolean plainProfile,
             int secBaseVY,
             int lx,
             int lz,
@@ -1086,7 +1150,7 @@ final class CoarseLodColumnGenerator {
             int rawLo = Math.max(minBuildY, spanLo[s]);
             int rawHiExcl = spanHi[s];
             int rawHi = Math.min(maxBuildY, rawHiExcl - 1);
-            if (rawHi < rawLo) {
+            if (!shouldEmitCoarseSpan(rawLo, rawHi, scaleY, plainProfile)) {
                 continue;
             }
             int loVY = (scaleY == 1) ? rawLo : Math.floorDiv(rawLo, scaleY);

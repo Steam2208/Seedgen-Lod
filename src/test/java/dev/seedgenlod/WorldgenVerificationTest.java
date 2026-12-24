@@ -2157,4 +2157,56 @@ final class WorldgenVerificationTest {
         assertEquals(174, resolveSampleY.invoke(null, 43, 44, 180, 4),
                 "Interior coarse voxel (vy < hiVY) must sample vertical cell midpoint");
     }
+
+    @Test
+    void plainCoarseProfileSkipsSubVoxelSpansAndThinSnowWhilePreservingLargeLandforms() throws Exception {
+        Class<?> coarseClass = Class.forName("dev.seedgenlod.worldgen.CoarseLodColumnGenerator");
+        Method isPlain = coarseClass.getDeclaredMethod("isPlainCoarseLevel", int.class);
+        Method shouldEmitSpan = coarseClass.getDeclaredMethod(
+                "shouldEmitCoarseSpan", int.class, int.class, int.class, boolean.class);
+        Method shouldEmitSnowLayer = coarseClass.getDeclaredMethod(
+                "shouldEmitCoarseSnowLayer", int.class, boolean.class);
+        isPlain.setAccessible(true);
+        shouldEmitSpan.setAccessible(true);
+        shouldEmitSnowLayer.setAccessible(true);
+
+        // Near LOD0/LOD1 (scaleXZ < 4) are not PLAIN coarse; LOD2..LOD7 (scaleXZ >= 4) are PLAIN coarse
+        assertEquals(false, isPlain.invoke(null, 1));
+        assertEquals(false, isPlain.invoke(null, 2));
+        for (int scaleXZ : new int[]{4, 8, 16, 32, 64, 128}) {
+            assertEquals(true, isPlain.invoke(null, scaleXZ), "Expected PLAIN coarse profile for scaleXZ=" + scaleXZ);
+        }
+
+        // Empty/inverted span is always skipped
+        assertEquals(false, shouldEmitSpan.invoke(null, 100, 99, 1, false));
+        assertEquals(false, shouldEmitSpan.invoke(null, 100, 99, 4, true));
+
+        // 1-block crust span (100..100): preserved on near non-plain LOD1 (scaleY=2), skipped on plain LOD2+ (scaleY>=4)
+        assertEquals(true, shouldEmitSpan.invoke(null, 100, 100, 1, false));
+        assertEquals(true, shouldEmitSpan.invoke(null, 100, 100, 2, false));
+        for (int scaleY : new int[]{4, 8, 16, 32, 64, 128}) {
+            assertEquals(false, shouldEmitSpan.invoke(null, 100, 100, scaleY, true),
+                    "1-block Origeon crust span must be skipped on PLAIN coarse scaleY=" + scaleY);
+        }
+
+        // Boundary span thickness == scaleY is preserved; thickness < scaleY is skipped on PLAIN coarse
+        assertEquals(true, shouldEmitSpan.invoke(null, 100, 103, 4, true));
+        assertEquals(false, shouldEmitSpan.invoke(null, 100, 103, 8, true));
+
+        // Massive floating island / arch span (120..160, thickness 41) is preserved on scaleY=8, 16, 32 and skipped at 64
+        for (int scaleY : new int[]{8, 16, 32}) {
+            assertEquals(true, shouldEmitSpan.invoke(null, 120, 160, scaleY, true),
+                    "Massive floating island/arch (thickness 41) must be preserved on scaleY=" + scaleY);
+        }
+        assertEquals(false, shouldEmitSpan.invoke(null, 120, 160, 64, true),
+                "41-block span becomes sub-voxel at scaleY=64");
+
+        // Thin 1/8-block snow_layer cap is kept only on near LOD1 (scaleY<=2, non-plain), skipped on PLAIN coarse
+        assertEquals(true, shouldEmitSnowLayer.invoke(null, 1, false));
+        assertEquals(true, shouldEmitSnowLayer.invoke(null, 2, false));
+        for (int scaleY : new int[]{4, 8, 16, 32}) {
+            assertEquals(false, shouldEmitSnowLayer.invoke(null, scaleY, true),
+                    "Sub-voxel snow_layer cap must be skipped on PLAIN coarse scaleY=" + scaleY);
+        }
+    }
 }
