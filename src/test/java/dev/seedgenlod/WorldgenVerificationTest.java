@@ -2209,4 +2209,33 @@ final class WorldgenVerificationTest {
                     "Sub-voxel snow_layer cap must be skipped on PLAIN coarse scaleY=" + scaleY);
         }
     }
+
+    @Test
+    void compiledDensityFieldRangeAndBoundaryContractsHold() {
+        // Pure JUnit environment runs without NeoForge Bootstrap/BuiltInRegistries, so we verify
+        // CompiledDensityField.Range contracts directly (MC DensityFunctions parity is tested in-game/GameTest).
+        dev.seedgenlod.bake.CompiledDensityField.Range r = new dev.seedgenlod.bake.CompiledDensityField.Range();
+
+        r.set(0.25, 4.0);
+        assertEquals(true, r.isFinite());
+        assertEquals(1, r.sign(), "Strictly positive interval must report solid (+1)");
+
+        r.set(-3.0, 0.0);
+        assertEquals(true, r.isFinite());
+        assertEquals(-1, r.sign(), "Non-positive interval (<= 0.0) must report air (-1)");
+
+        r.set(-0.5, 0.5);
+        assertEquals(0, r.sign(), "Interval crossing zero must report mixed (0)");
+
+        r.set(0.0, 0.1);
+        assertEquals(0, r.sign(), "Interval touching zero with positive upper bound must report mixed (0)");
+
+        r.setUnbounded();
+        assertEquals(false, r.isFinite());
+        assertEquals(0, r.sign(), "Unbounded interval must report unknown/mixed (0)");
+
+        r.set(Double.NaN, 1.0);
+        assertEquals(false, r.isFinite());
+        assertEquals(0, r.sign(), "NaN interval must safely report unknown/mixed (0)");
+    }
 }

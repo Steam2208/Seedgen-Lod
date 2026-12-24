@@ -149,6 +149,25 @@ public final class NoiseGraphCompiler {
                 )
                 : null;
 
+        CompiledDensityField compiledDensityField = null;
+        if (finalFn != null) {
+            try {
+                compiledDensityField = CompiledDensityField.compile(finalFn);
+                SeedgenLodMod.LOGGER.debug(
+                        "CompiledDensityField ready: total={}, flat={}, remembered={}",
+                        compiledDensityField.getTotalNodeCount(),
+                        compiledDensityField.getFlatNodeCount(),
+                        compiledDensityField.getRememberedNodeCount()
+                );
+            } catch (Throwable t) {
+                SeedgenLodMod.LOGGER.warn(
+                        "CompiledDensityField compile failed; falling back to direct DensityFunction.compute",
+                        t
+                );
+                compiledDensityField = null;
+            }
+        }
+
         return new CompiledTerrainEvaluator(
                 prelimSampler,
                 finalSampler,
@@ -163,6 +182,7 @@ public final class NoiseGraphCompiler {
                 surfaceRuleCompiler,
                 null,
                 null,
+                compiledDensityField,
                 cellWidth,
                 cellHeight
         );
@@ -277,6 +297,7 @@ public final class NoiseGraphCompiler {
                 null,
                 provider,
                 karstSampler,
+                null,
                 1,
                 1
         );
@@ -309,6 +330,8 @@ public final class NoiseGraphCompiler {
         private final LodTerrainProvider terrainProvider;
         @Nullable
         private final KarstCavesSampler karstSampler;
+        @Nullable
+        private final CompiledDensityField compiledDensityField;
         @Nullable
         private final ConcurrentHashMap<Long, ChunkSurfaceSample> providerChunkCache;
         @Nullable
@@ -370,7 +393,7 @@ public final class NoiseGraphCompiler {
                 int defaultFluidId
         ) {
             this(preliminaryDensity, finalDensity, biomeSource, climateSampler, biomeColorMap,
-                    minY, maxY, seaLevel, defaultBlockId, defaultFluidId, null, null, null, 1, 1);
+                    minY, maxY, seaLevel, defaultBlockId, defaultFluidId, null, null, null, null, 1, 1);
         }
 
         public CompiledTerrainEvaluator(
@@ -388,7 +411,7 @@ public final class NoiseGraphCompiler {
                 int cellHeight
         ) {
             this(preliminaryDensity, finalDensity, biomeSource, climateSampler, biomeColorMap,
-                    minY, maxY, seaLevel, defaultBlockId, defaultFluidId, null, null, null, cellWidth, cellHeight);
+                    minY, maxY, seaLevel, defaultBlockId, defaultFluidId, null, null, null, null, cellWidth, cellHeight);
         }
 
         private CompiledTerrainEvaluator(
@@ -405,6 +428,7 @@ public final class NoiseGraphCompiler {
                 @Nullable SurfaceRuleCompiler surfaceRuleCompiler,
                 @Nullable LodTerrainProvider terrainProvider,
                 @Nullable KarstCavesSampler karstSampler,
+                @Nullable CompiledDensityField compiledDensityField,
                 int cellWidth,
                 int cellHeight
         ) {
@@ -423,8 +447,14 @@ public final class NoiseGraphCompiler {
             this.surfaceRuleCompiler = surfaceRuleCompiler;
             this.terrainProvider = terrainProvider;
             this.karstSampler = karstSampler;
+            this.compiledDensityField = compiledDensityField;
             this.providerChunkCache = terrainProvider != null ? new ConcurrentHashMap<>(512) : null;
             this.providerChunkOrder = terrainProvider != null ? new ConcurrentLinkedQueue<>() : null;
+        }
+
+        @Nullable
+        public CompiledDensityField getCompiledDensityField() {
+            return compiledDensityField;
         }
 
         public int getCellWidth() {
@@ -536,7 +566,9 @@ public final class NoiseGraphCompiler {
         }
 
         public double sampleDensity(int wx, int wy, int wz) {
-            return finalDensity.compute(wx, wy, wz);
+            return compiledDensityField != null
+                    ? compiledDensityField.compute(wx, wy, wz)
+                    : finalDensity.compute(wx, wy, wz);
         }
 
         private ChunkSurfaceSample getOrComputeProviderSample(int chunkX, int chunkZ) {
