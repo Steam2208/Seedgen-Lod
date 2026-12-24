@@ -2873,4 +2873,84 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void lodMemoryBudgetAndDetailRequestQueueContractsHold() {
+        // Dynamic vertical layers (no hardcoded Y caps, overflow-safe)
+        assertEquals(25, dev.seedgenlod.lod.LodMemoryBudget.computeVerticalLayers(-64, 320, 1));
+        assertEquals(13, dev.seedgenlod.lod.LodMemoryBudget.computeVerticalLayers(-64, 320, 2));
+        assertEquals(1, dev.seedgenlod.lod.LodMemoryBudget.computeVerticalLayers(100, 50, 1));
+        assertEquals(true, dev.seedgenlod.lod.LodMemoryBudget.computeVerticalLayers(Integer.MIN_VALUE, Integer.MAX_VALUE, 1) >= 1);
+
+        // Unbounded sentinel for unknown/zero capacity
+        assertEquals(true, dev.seedgenlod.lod.LodMemoryBudget.fromArenaBytes(0L, -64, 512, false).isUnbounded());
+        assertEquals(true, dev.seedgenlod.lod.LodMemoryBudget.fromArenaBytes(-100L, -64, 512, true).isUnbounded());
+
+        // Expanded pipeline (Iris/DH) reduces budget proportionally
+        dev.seedgenlod.lod.LodMemoryBudget.Snapshot nativeSnap =
+                dev.seedgenlod.lod.LodMemoryBudget.fromArenaBytes(64L * 1024L * 1024L, -64, 512, false);
+        dev.seedgenlod.lod.LodMemoryBudget.Snapshot expandedSnap =
+                dev.seedgenlod.lod.LodMemoryBudget.fromArenaBytes(64L * 1024L * 1024L, -64, 512, true);
+        assertEquals(false, nativeSnap.isUnbounded());
+        assertEquals(true, nativeSnap.maxSections() > expandedSnap.maxSections());
+        assertEquals(true, nativeSnap.maxActiveLeaves() > expandedSnap.maxActiveLeaves());
+
+        // Taller dimension yields fewer horizontal leaves for same GPU arena bytes
+        dev.seedgenlod.lod.LodMemoryBudget.Snapshot tallSnap =
+                dev.seedgenlod.lod.LodMemoryBudget.fromArenaBytes(64L * 1024L * 1024L, -512, 1024, false);
+        assertEquals(true, nativeSnap.maxActiveLeaves() > tallSnap.maxActiveLeaves());
+
+        // DetailRequestQueue deduplication, capacity cap, droppedCount, and partial drain
+        dev.seedgenlod.lod.DetailRequestQueue q = new dev.seedgenlod.lod.DetailRequestQueue(3);
+        assertEquals(true, q.request(10L));
+        assertEquals(false, q.request(10L), "Duplicate key must return false");
+        assertEquals(0L, q.getDroppedCount(), "Duplicate must not increment droppedCount");
+        assertEquals(true, q.request(20L));
+        assertEquals(true, q.request(30L));
+        assertEquals(false, q.request(40L), "Full queue must reject new key");
+        assertEquals(1L, q.getDroppedCount(), "Full rejection must increment droppedCount");
+        assertEquals(true, q.contains(20L));
+        assertEquals(3, q.size());
+        long[] partial = q.drainUpTo(2);
+        assertEquals(2, partial.length);
+        assertEquals(1, q.size());
+        long[] rest = q.drainAll();
+        assertEquals(1, rest.length);
+        assertEquals(true, q.isEmpty());
+        assertEquals(0, q.drainUpTo(0).length);
+    }
+
+    @Test
+    void quadTreeRespectsMemoryBudgetAndForwardsMissingDetailRequests() {
+        dev.seedgenlod.lod.LodQuadTree tree = new dev.seedgenlod.lod.LodQuadTree();
+        dev.seedgenlod.lod.DetailRequestQueue detailQ = new dev.seedgenlod.lod.DetailRequestQueue(64);
+        tree.setDetailRequestQueue(detailQ);
+
+        // LOD2 root ready at (0, 0) with 4 ready LOD1 children; children want to split to missing LOD0
+        tree.setColumnGpuReady(2, 0, 0, true);
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                tree.setColumnGpuReady(1, dx, dz, true);
+            }
+        }
+        // Unbounded cut splits LOD2 -> 4 LOD1s and queues missing LOD0 requests
+        tree.evaluateCut(32.0, 80.0, 32.0, 1024.0f, 0.0f, 900.0f, 5.0f, 4.0f, null, null, null);
+        assertEquals(4, tree.getLastActiveLeafCount());
+        assertEquals(0, tree.getLastBudgetDeferredSplits());
+        assertEquals(false, detailQ.isEmpty(), "Missing LOD0 children inside split must be forwarded to DetailRequestQueue");
+
+        // Tight budget (maxActiveLeaves = 1) keeps LOD2 intact and does not spam DetailRequestQueue
+        detailQ.clear();
+        tree.setMemoryBudget(new dev.seedgenlod.lod.LodMemoryBudget.Snapshot(10, 1, 16_384L, 1, 1.0));
+        tree.evaluateCut(32.0, 80.0, 32.0, 1024.0f, 0.0f, 900.0f, 5.0f, 4.0f, null, null, null);
+        assertEquals(1, tree.getLastActiveLeafCount(), "Tight budget must keep coarser LOD2 parent");
+        assertEquals(true, tree.getLastBudgetDeferredSplits() >= 1, "Deferred split must be counted");
+        assertEquals(true, detailQ.isEmpty(), "Budget-deferred split must not spam DetailRequestQueue");
+
+        // Reset to unbounded restores full splitting
+        tree.setMemoryBudget(dev.seedgenlod.lod.LodMemoryBudget.Snapshot.UNBOUNDED);
+        tree.evaluateCut(32.0, 80.0, 32.0, 1024.0f, 0.0f, 900.0f, 5.0f, 4.0f, null, null, null);
+        assertEquals(4, tree.getLastActiveLeafCount());
+        assertEquals(0, tree.getLastBudgetDeferredSplits());
+    }
+
 }

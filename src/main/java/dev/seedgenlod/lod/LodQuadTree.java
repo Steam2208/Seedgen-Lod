@@ -153,6 +153,13 @@ public final class LodQuadTree {
     private volatile int pinnedFocusChunkZ = 0;
     private volatile int pinnedFocusRadiusChunks = 0;
     private volatile boolean spyglassZoomActive = false;
+    private volatile @Nullable LodMemoryBudget.Snapshot memoryBudget;
+    private volatile @Nullable DetailRequestQueue detailRequestQueue;
+    private volatile int lastActiveLeafCount = 0;
+    private volatile int lastBudgetDeferredSplits = 0;
+    private int activeLeafCount = 0;
+    private int pendingSiblingLeaves = 0;
+    private int budgetDeferredSplits = 0;
     private int worldMinY = -64;
     private int worldMaxY = 320;
 
@@ -541,6 +548,32 @@ public final class LodQuadTree {
         return latestDemandKeys;
     }
 
+    public void setMemoryBudget(@Nullable LodMemoryBudget.Snapshot memoryBudget) {
+        this.memoryBudget = memoryBudget;
+    }
+
+    @Nullable
+    public LodMemoryBudget.Snapshot getMemoryBudget() {
+        return memoryBudget;
+    }
+
+    public void setDetailRequestQueue(@Nullable DetailRequestQueue detailRequestQueue) {
+        this.detailRequestQueue = detailRequestQueue;
+    }
+
+    @Nullable
+    public DetailRequestQueue getDetailRequestQueue() {
+        return detailRequestQueue;
+    }
+
+    public int getLastActiveLeafCount() {
+        return lastActiveLeafCount;
+    }
+
+    public int getLastBudgetDeferredSplits() {
+        return lastBudgetDeferredSplits;
+    }
+
     public void setFocusTelemetry(
             double altitudeAboveGround,
             boolean spyglassZoomActive,
@@ -685,6 +718,9 @@ public final class LodQuadTree {
         setWorldYBounds(minWorldY, maxWorldY);
         demandScratch.clear();
         demandPoolCursor = 0;
+        activeLeafCount = 0;
+        pendingSiblingLeaves = 0;
+        budgetDeferredSplits = 0;
 
         int rootSize = 16 << MAX_LEVEL; // 2048
         int camRootX = Math.floorDiv((int) Math.floor(camX), rootSize);
@@ -721,6 +757,8 @@ public final class LodQuadTree {
         } else {
             this.latestDemandKeys = new long[0];
         }
+        this.lastActiveLeafCount = activeLeafCount;
+        this.lastBudgetDeferredSplits = budgetDeferredSplits;
     }
 
     private void addDemand(long taskKey, int level, boolean isFocusHotspot, boolean inFrustum, float distSq) {
@@ -790,6 +828,7 @@ public final class LodQuadTree {
         boolean isFocusHotspot = false;
         float sortDistSq = (float) (relCenterX * relCenterX + relCenterZ * relCenterZ);
         boolean inCenterCone = false;
+        boolean inViewCone = false;
         if (focusTarget != null && focusTarget.active()) {
             double fx = focusTarget.x() - centerX;
             double fz = focusTarget.z() - centerZ;
@@ -826,6 +865,7 @@ public final class LodQuadTree {
         if (focusTarget != null && focusTarget.active() && (frustumPlanes == null || inFrustum)) {
             GazeFocusTracker.ViewCone activeCone = deriveViewCone(camX, camY, camZ, effectiveFocal, focusTarget);
             if (isNodeInViewCone(minX, nodeMinY, minZ, maxX, nodeMaxY, maxZ, activeCone)) {
+                inViewCone = true;
                 float coneFocal = computeConeFocalBoost(
                         minX, nodeMinY, minZ, maxX, nodeMaxY, maxZ, colFocal, activeCone);
                 sse = Math.max(sse, computeNodeSse(node.level, distToAabb3D, coneFocal));
@@ -880,23 +920,71 @@ public final class LodQuadTree {
             int childLevel = node.level - 1;
             int cx0 = node.sx * 2;
             int cz0 = node.sz * 2;
+            int gpuLeafChildCount = 0;
+            int readyNonVanillaCount = 0;
+            int childReadyMask = 0;
+            int childGpuLeafMask = 0;
             for (int dz = 0; dz < 2; dz++) {
                 for (int dx = 0; dx < 2; dx++) {
+                    int childIdx = (dz << 1) | dx;
+                    int childBit = 1 << childIdx;
                     int csx = cx0 + dx;
                     int csz = cz0 + dz;
-                    ColumnNode child = node.children != null ? node.children[(dz << 1) | dx] : null;
+                    ColumnNode child = node.children != null ? node.children[childIdx] : null;
                     boolean coveredByVanilla = vanillaCoverage != null
                             && vanillaCoverage.classify(childLevel, csx, csz) == VanillaChunkCoverage.State.FULL;
                     boolean ready = coveredByVanilla || (child != null && child.gpuReady);
+                    boolean suppressedByCutoff = false;
                     if (!ready && childLevel == 0 && vanillaCutoffBlocks > 32.0f) {
                         // A LOD0 chunk well inside vanilla loaded radius does not need to block splitting sibling LOD0
                         float childCenterDist = computeNodeCenterDistXZ(camX, camZ, 0, csx, csz);
                         if (childCenterDist + 16.0f < vanillaCutoffBlocks) {
                             ready = true;
+                            suppressedByCutoff = true;
+                        }
+                    }
+                    if (ready) {
+                        childReadyMask |= childBit;
+                    }
+                    boolean countsAsGpuLeaf = !coveredByVanilla && !suppressedByCutoff;
+                    if (countsAsGpuLeaf) {
+                        childGpuLeafMask |= childBit;
+                        gpuLeafChildCount++;
+                        if (ready) {
+                            readyNonVanillaCount++;
                         }
                     }
                     if (!ready) {
                         allChildrenReady = false;
+                    }
+                }
+            }
+
+            LodMemoryBudget.Snapshot budget = this.memoryBudget;
+            boolean deferForBudget = budget != null
+                    && !budget.isUnbounded()
+                    && vanillaCov != VanillaChunkCoverage.State.PARTIAL
+                    && gpuLeafChildCount > 0
+                    && (activeLeafCount + pendingSiblingLeaves + gpuLeafChildCount) > budget.maxActiveLeaves();
+
+            if (deferForBudget) {
+                budgetDeferredSplits++;
+            } else if (!allChildrenReady) {
+                DetailRequestQueue detailQueue = this.detailRequestQueue;
+                boolean forwardDetailRequest = detailQueue != null
+                        && (inFrustum || isFocusHotspot || inCenterCone || inViewCone);
+                for (int dz = 0; dz < 2; dz++) {
+                    for (int dx = 0; dx < 2; dx++) {
+                        int childIdx = (dz << 1) | dx;
+                        if ((childReadyMask & (1 << childIdx)) != 0) {
+                            continue;
+                        }
+                        int csx = cx0 + dx;
+                        int csz = cz0 + dz;
+                        long childTaskKey = LodWorldPyramid.packKey(childLevel, csx, 0, csz);
+                        if (forwardDetailRequest) {
+                            detailQueue.request(childTaskKey);
+                        }
                         if (inFrustum || isFocusHotspot || distToAabbXZ <= 256.0f) {
                             double childSize = 16.0 * (1 << childLevel);
                             double ccx = (csx + 0.5) * childSize;
@@ -914,25 +1002,24 @@ public final class LodQuadTree {
                             } else {
                                 childSortDistSq = (float) ((ccx - camX) * (ccx - camX) + (ccz - camZ) * (ccz - camZ));
                             }
-                            addDemand(
-                                    LodWorldPyramid.packKey(childLevel, csx, 0, csz),
-                                    childLevel, childHotspot, inFrustum, childSortDistSq
-                            );
+                            addDemand(childTaskKey, childLevel, childHotspot, inFrustum, childSortDistSq);
                         }
                     }
                 }
-            }
-
-            if (allChildrenReady) {
+            } else {
                 node.wasSplit = true;
                 node.cutDrawSelf = false;
                 if (syncConsumer != null && node.lastPushedCutDraw) {
                     node.lastPushedCutDraw = false;
                     syncConsumer.accept(node.colKey, false);
                 }
+                pendingSiblingLeaves += readyNonVanillaCount;
                 for (int i = 0; i < 4; i++) {
                     ColumnNode child = node.children != null ? node.children[i] : null;
                     if (child != null) {
+                        if ((childGpuLeafMask & (1 << i)) != 0 && child.gpuReady) {
+                            pendingSiblingLeaves--;
+                        }
                         evaluateSubtree(
                                 child, camX, camY, camZ, maxLodDistBlocks, vanillaCutoffBlocks,
                                 effectiveFocal, splitSseThreshold, mergeSseThreshold, frustumPlanes,
@@ -947,6 +1034,7 @@ public final class LodQuadTree {
         // Strict Atomic Tree Cut: render this parent node and suppress every descendant
         node.wasSplit = false;
         node.cutDrawSelf = true;
+        activeLeafCount++;
         if (syncConsumer != null && !node.lastPushedCutDraw) {
             node.lastPushedCutDraw = true;
             syncConsumer.accept(node.colKey, true);
@@ -1019,6 +1107,11 @@ public final class LodQuadTree {
         demandScratch.clear();
         demandPoolCursor = 0;
         latestDemandKeys = new long[0];
+        lastActiveLeafCount = 0;
+        lastBudgetDeferredSplits = 0;
+        activeLeafCount = 0;
+        pendingSiblingLeaves = 0;
+        budgetDeferredSplits = 0;
         worldMinY = -64;
         worldMaxY = 320;
     }
