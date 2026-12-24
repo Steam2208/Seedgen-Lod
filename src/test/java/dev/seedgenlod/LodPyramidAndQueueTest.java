@@ -3055,4 +3055,48 @@ final class LodPyramidAndQueueTest {
         assertEquals(true, lowGpuExpanded.maxActiveLeaves() >= 1, "Budget must never deadlock to 0 leaves");
     }
 
+    @Test
+    void uniformSolidInteriorSectionPropagatesToLod1WithoutHolesOrQuads() {
+        try (SvdagBrickPool pool = new SvdagBrickPool();
+             LodWorldPyramid pyramid = new LodWorldPyramid(pool)) {
+            int beforeBricks = pool.getUniqueBrickCount();
+            int[] solid = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            byte[] zeroSky = new byte[LodSection.VOLUME];
+            Arrays.fill(solid, LodSection.SOLID_INTERIOR_SENTINEL);
+
+            LodSection direct = pyramid.getOrCreateSection(0, 10, 2, 10);
+            direct.fillFromArray(solid, uvs, null, null);
+            direct.setSkyLightGrid(zeroSky);
+            assertEquals(beforeBricks, pool.getUniqueBrickCount(),
+                    "Uniform SOLID_INTERIOR_SENTINEL section must allocate 0 SVDAG leaf bricks");
+            assertEquals(0, direct.getSkyLightMode(),
+                    "All-zero skylight on solid rock section must store uniform 0 without a byte array");
+            assertEquals(0, LodGreedyMesher.mesh(direct, null).quadCount(),
+                    "100%-solid SOLID_INTERIOR_SENTINEL section must emit 0 quads");
+
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(
+                            2, solid, uvs, null, null, null, zeroSky))
+            ));
+            LodSection sec0 = pyramid.getSection(0, 0, 2, 0);
+            assertNotNull(sec0, "100%-solid LOD0 section must be retained as SOLID_INTERIOR_SENTINEL");
+            assertEquals(0, LodGreedyMesher.mesh(sec0, null).quadCount(),
+                    "100%-solid LOD0 section must emit 0 quads");
+
+            LodSection lod1 = pyramid.getSection(1, 0, 1, 0);
+            assertNotNull(lod1, "Propagating a 100%-solid LOD0 section must populate its LOD1 parent");
+            for (int y = 0; y < 8; y++) {
+                for (int z = 0; z < 8; z++) {
+                    for (int x = 0; x < 8; x++) {
+                        assertEquals(LodSection.SOLID_INTERIOR_SENTINEL, lod1.get(x, y, z),
+                                "LOD1 quadrant above 100%-solid LOD0 rock must stay SOLID_INTERIOR_SENTINEL, not air");
+                    }
+                }
+            }
+            assertEquals(0, LodGreedyMesher.mesh(lod1, null).quadCount(),
+                    "LOD1 parent containing only uniform SOLID_INTERIOR_SENTINEL must emit 0 quads");
+        }
+    }
+
 }

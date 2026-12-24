@@ -1020,7 +1020,6 @@ final class LodColumnIngestor {
             }
 
             // Pass 1: build solid occlusion mask to skip deep buried interior voxels while preserving outer skin
-            boolean sectionHasAnyNonOpaque = false;
             for (int y = 0; y < 16; y++) {
                 int yOffset = y << 8;
                 for (int z = 0; z < 16; z++) {
@@ -1029,14 +1028,10 @@ final class LodColumnIngestor {
                         int idx = zOffset | x;
                         BlockState state = chunkSection.getBlockState(x, y, z);
                         stateGrid[idx] = state;
-                        boolean occ = !state.isAir()
+                        opaqueMask[idx] = !state.isAir()
                                 && !state.is(BlockTags.LEAVES)
                                 && state.canOcclude()
                                 && BlockPalette.isFullBlockGeometry(state);
-                        opaqueMask[idx] = occ;
-                        if (!occ) {
-                            sectionHasAnyNonOpaque = true;
-                        }
                     }
                 }
             }
@@ -1075,6 +1070,7 @@ final class LodColumnIngestor {
             // Pass 2 (top-to-bottom): cull buried underground solid rock (including section/chunk borders)
             // so only exposed surface shells, cliffs, and cave walls are stored in the LOD pyramid.
             boolean anyVisible = false;
+            boolean anySentinel = false;
             boolean anyModel = false;
             boolean anyBlockLight = false;
             DataLayer curBlockLight = (blockLightSections != null && i < blockLightSections.length)
@@ -1190,14 +1186,16 @@ final class LodColumnIngestor {
                                 boolean occNegZ = (z > 0) ? opaqueMask[idx - 16]
                                         : (nOpaqueNegZ != null ? isBorderBitSet(nOpaqueNegZ, yRow | x) : deepUnderground);
                                 if (occPosX && occNegX && occPosZ && occNegZ) {
-                                    // Mark buried rock uniformly (including section borders) as SOLID_INTERIOR_SENTINEL
-                                    // when the section contains exposed air/caves/surface so adjacent cave walls cull
-                                    // their back-faces without creating border gaps; 100% buried sections stay empty.
-                                    buffer[idx] = sectionHasAnyNonOpaque ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
+                                    // Always preserve buried rock as SOLID_INTERIOR_SENTINEL (never 0) even in
+                                    // 100%-solid sections: uniform 4x4x4 bricks use 0 leaf bytes in SVDAG and
+                                    // emit 0 boundary quads, while preventing LOD0->LOD1 downsampling from
+                                    // punching 8x8x8 checkerboard holes through steep mountains.
+                                    buffer[idx] = LodSection.SOLID_INTERIOR_SENTINEL;
                                     uvBuffer[idx] = 0L;
                                     subBoxBuffer[idx] = 0;
                                     blockIdBuffer[idx] = 0;
                                     blockLightBuffer[idx] = 0;
+                                    anySentinel = true;
                                     continue;
                                 }
                             }
@@ -1261,7 +1259,7 @@ final class LodColumnIngestor {
             // Save this section's bottom slice (y=0) as aboveBottomOpaque for the next lower section (i - 1)
             System.arraycopy(opaqueMask, 0, aboveBottomOpaque, 0, 256);
 
-            if (!anyVisible) {
+            if (!anyVisible && !anySentinel) {
                 if (anyBlockLight) {
                     if (sy < minTouchedSy) minTouchedSy = sy;
                     if (sy > maxTouchedSy) maxTouchedSy = sy;
