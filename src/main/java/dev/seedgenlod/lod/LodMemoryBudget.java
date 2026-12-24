@@ -8,7 +8,7 @@ package dev.seedgenlod.lod;
 public final class LodMemoryBudget {
     public static final double DEFAULT_SAFETY_FACTOR = 0.75;
     public static final long DEFAULT_BYTES_PER_SECTION = 16_384L;
-    public static final double DEFAULT_EXPANDED_MULTIPLIER = 4.0;
+    public static final double DEFAULT_EXPANDED_MULTIPLIER = 1.25;
 
     /**
      * Immutable snapshot of derived memory budgets for a given arena capacity and world height.

@@ -691,6 +691,10 @@ public final class LodGpuArena {
         return sectionCount;
     }
 
+    public int getColumnCount() {
+        return columnActiveCounts.size();
+    }
+
     public long getQuadCapacityBytes() {
         return (long) quadCapacity * (BYTES_PER_QUAD + BYTES_PER_SUBBOX);
     }

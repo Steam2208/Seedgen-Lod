@@ -583,13 +583,13 @@ public final class LodRenderer {
         lastAvailableVramBytes = availVram;
         long usedBytes = arena.getUsedQuadMemoryBytes();
         int secCount = arena.getSectionCount();
-        int activeLeaves = quadTree.getLastActiveLeafCount();
+        int residentColumns = arena.getColumnCount();
         if (secCount > 0 && usedBytes > 0L) {
             emaBytesPerSection = dev.seedgenlod.lod.LodMemoryBudget.updateBytesPerSectionEma(
                     emaBytesPerSection, usedBytes, secCount, 0.15);
-            if (activeLeaves > 0) {
+            if (residentColumns > 0) {
                 emaSectionsPerLeaf = dev.seedgenlod.lod.LodMemoryBudget.updateSectionsPerLeafEma(
-                        emaSectionsPerLeaf, secCount, activeLeaves, 0.15);
+                        emaSectionsPerLeaf, secCount, residentColumns, 0.15);
             }
         }
 
