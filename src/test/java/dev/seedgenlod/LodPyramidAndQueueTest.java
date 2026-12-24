@@ -2953,4 +2953,74 @@ final class LodPyramidAndQueueTest {
         assertEquals(0, tree.getLastBudgetDeferredSplits());
     }
 
+    @Test
+    void columnSpanBufferClampsMergesAndPreservesCavesAndFloatingIslands() {
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x00777777;
+        int caveWall = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00555555;
+        int water = (LodSection.TAG_WATER << 24) | 0x003F76E4;
+        int lava = (LodSection.TAG_LAVA << 24) | 0x00FF5A14;
+
+        dev.seedgenlod.lod.ColumnSpanBuffer buf = new dev.seedgenlod.lod.ColumnSpanBuffer(8);
+        buf.reset(-64, 511);
+
+        // Column (0,0): RLE merge + strict dynamic maxBuildY clamp (blocks Origeon water=744)
+        buf.beginColumn(0, 0);
+        buf.addSpan(10, 20, stone, 1L, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID);
+        buf.addSpan(20, 30, stone, 1L, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID); // merges into [10,30)
+        buf.addVoxel(503, lava, 2L, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_LAVA);
+        buf.addSpan(504, 744, lava, 2L, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_LAVA); // clamped to 512 excl (511 incl)
+        assertEquals(2, buf.getSpanCount(0, 0));
+        assertEquals(10, buf.bottomAt(buf.getSpanOffset(0, 0)));
+        assertEquals(30, buf.topExclAt(buf.getSpanOffset(0, 0)));
+        assertEquals(503, buf.bottomAt(buf.getSpanOffset(0, 0) + 1));
+        assertEquals(512, buf.topExclAt(buf.getSpanOffset(0, 0) + 1), "Lava span must clamp to maxBuildY + 1");
+
+        // Build 5x5x5 solid block at [5..9] x [10..14] x [5..9] with buried interior culled
+        buf.reset(0, 128);
+        for (int lz = 5; lz <= 9; lz++) {
+            for (int lx = 5; lx <= 9; lx++) {
+                buf.beginColumn(lx, lz);
+                buf.addSpan(10, 15, stone, 1L, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID);
+            }
+        }
+        java.util.Map<Integer, LodSection> solidMap = new java.util.HashMap<>();
+        int solidWritten = dev.seedgenlod.lod.SpanSectionWriter.writeBufferToMap(buf, 1, solidMap, 0, 0, 0);
+        assertEquals(5 * 5 * 5 - 3 * 3 * 3, solidWritten, "Buried 3x3x3 interior stone must be culled");
+        assertEquals(0, solidMap.get(0).get(7, 12, 7), "Interior rock voxel must remain air");
+        assertEquals(stone, solidMap.get(0).get(5, 12, 7), "Outer wall voxel must be written");
+
+        // Giant karst cave hollow [12..60) + underground lake [12..16) inside mountain [0..80), plus floating island [100..112)
+        buf.reset(0, 128);
+        for (int lz = 4; lz <= 8; lz++) {
+            for (int lx = 4; lx <= 8; lx++) {
+                buf.beginColumn(lx, lz);
+                boolean inside = (lx >= 5 && lx <= 7 && lz >= 5 && lz <= 7);
+                if (inside) {
+                    buf.addSpan(0, 12, caveWall, 1L, (byte) (dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID | dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_CAVE));
+                    buf.addSpan(12, 16, water, 2L, (byte) (dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_WATER | dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_CAVE));
+                    buf.addSpan(60, 80, caveWall, 1L, (byte) (dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID | dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_CAVE));
+                } else {
+                    buf.addSpan(0, 80, stone, 1L, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID);
+                }
+                if (inside) {
+                    buf.addSpan(100, 112, stone, 3L, (byte) (dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID | dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SURFACE));
+                }
+            }
+        }
+        java.util.Map<Integer, LodSection> caveMap = new java.util.HashMap<>();
+        dev.seedgenlod.lod.SpanSectionWriter.writeBufferToMap(buf, 1, caveMap, 0, 0, 0);
+        // Lake surface Y=15 (sy=0, ly=15), cavern floor Y=11 (sy=0, ly=11), ceiling Y=60 (sy=3, ly=12), wall (4, 30, 6) -> (sy=1, ly=14)
+        assertEquals(water, caveMap.get(0).get(6, 15, 6), "Underground lake top must be preserved");
+        assertEquals(0, caveMap.get(1).get(6, 14, 6), "Cavern open air must stay empty");
+        assertEquals(stone, caveMap.get(1).get(4, 14, 6), "Cavern side wall must be preserved");
+        assertEquals(caveWall, caveMap.get(3).get(6, 12, 6), "Cavern ceiling must be preserved");
+        // Floating island bottom Y=100 (sy=6, ly=4) and top Y=111 (sy=6, ly=15), open sky between 80..99
+        assertNull(caveMap.get(5), "Open air section below floating island must not be allocated");
+        assertEquals(stone, caveMap.get(6).get(6, 4, 6), "Floating island bottom must be preserved");
+        assertEquals(stone, caveMap.get(6).get(6, 15, 6), "Floating island top must be preserved");
+        assertEquals(0, caveMap.get(6).get(6, 10, 6), "Floating island buried interior must be culled");
+        for (LodSection s : solidMap.values()) s.close();
+        for (LodSection s : caveMap.values()) s.close();
+    }
+
 }
