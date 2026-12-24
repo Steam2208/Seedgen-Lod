@@ -704,14 +704,14 @@ public final class NoiseGraphCompiler {
             }
             int hitY = minY;
             for (int y = maxY; y >= minY; y -= 4) {
-                if (finalDensity.compute(wx, y, wz) > 0.0) {
+                if (sampleDensity(wx, y, wz) > 0.0) {
                     hitY = y;
                     break;
                 }
             }
             int fineTop = Math.min(maxY, hitY + 3);
             for (int y = fineTop; y > hitY; y--) {
-                if (finalDensity.compute(wx, y, wz) > 0.0) {
+                if (sampleDensity(wx, y, wz) > 0.0) {
                     return y;
                 }
             }

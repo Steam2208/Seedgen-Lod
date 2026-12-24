@@ -981,7 +981,7 @@ public final class SeedgenManager {
                     if (undergroundMode) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.FULL_WITH_CAVES;
                     } else if (isDetailUpgradePass || spyglassActive || isViewportDemand
-                            || distChunks <= directFeaturesRadiusChunks || Config.FAST_SURFACE_MODE.get()) {
+                            || distChunks <= directFeaturesRadiusChunks) {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_FEATURES;
                     } else {
                         passMode = AutonomousWorldGenEngine.DetailPassMode.SURFACE_ONLY;
