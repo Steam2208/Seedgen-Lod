@@ -1273,4 +1273,117 @@ final class RenderMathVerificationTest {
                 "Cone boost must never exceed MAX_FOCUS_LOCAL_FOCAL_PIXELS");
     }
 
+    @Test
+    void coarseBandsScaleWithoutOverflowAndCapToKeyBits() {
+        assertEquals(14, dev.seedgenlod.lod.CoarseBands.DEFAULT_SECTIONS_ACROSS_BAND);
+        assertEquals(15, dev.seedgenlod.lod.CoarseBands.MAX_KEY_LEVEL);
+        assertEquals(16, dev.seedgenlod.lod.CoarseBands.VOXELS_PER_SECTION);
+
+        // sectionBlocks(0..15) stays exact in long and clamps outside [0, 15]
+        assertEquals(16L, dev.seedgenlod.lod.CoarseBands.sectionBlocks(-5));
+        for (int level = 0; level <= dev.seedgenlod.lod.CoarseBands.MAX_KEY_LEVEL; level++) {
+            assertEquals(16L << level, dev.seedgenlod.lod.CoarseBands.sectionBlocks(level));
+        }
+        assertEquals(524_288L, dev.seedgenlod.lod.CoarseBands.sectionBlocks(99));
+
+        // levelForDistance handles exact powers of 2, clamps, and guards NaN/Inf/<=0
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.levelForDistance(0.0, 256.0, 0, 15));
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.levelForDistance(-100.0, 256.0, 0, 15));
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.levelForDistance(Double.NaN, 256.0, 0, 15));
+        assertEquals(15, dev.seedgenlod.lod.CoarseBands.levelForDistance(Double.POSITIVE_INFINITY, 256.0, 0, 15));
+        assertEquals(2, dev.seedgenlod.lod.CoarseBands.levelForDistance(100.0, 0.0, 2, 12));
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.levelForDistance(256.0, 256.0, 0, 15));
+        assertEquals(1, dev.seedgenlod.lod.CoarseBands.levelForDistance(512.0, 256.0, 0, 15));
+        assertEquals(3, dev.seedgenlod.lod.CoarseBands.levelForDistance(2048.0, 256.0, 0, 15));
+        assertEquals(6, dev.seedgenlod.lod.CoarseBands.levelForDistance(100_000.0, 256.0, 0, 6));
+        assertEquals(4, dev.seedgenlod.lod.CoarseBands.levelForDistance(512.0, 256.0, 4, 10));
+
+        // computeBandRanges covers 100,000+ block horizon monotonically without gaps
+        double[][] bands = dev.seedgenlod.lod.CoarseBands.computeBandRanges(1024.0, 120_000.0, 4, 10, 14);
+        assertEquals(true, bands.length > 0);
+        assertEquals(1024.0, bands[0][0], 1e-6);
+        assertEquals(120_000.0, bands[bands.length - 1][1], 1e-6);
+        double expectedCursor = 1024.0;
+        int bandLevel = 4;
+        for (double[] band : bands) {
+            assertEquals(expectedCursor, band[0], 1e-6, "Bands must have zero gaps or overlaps");
+            assertEquals(true, band[1] > band[0], "Band width must be strictly positive");
+            double maxWidth = 14.0 * dev.seedgenlod.lod.CoarseBands.sectionBlocks(bandLevel);
+            assertEquals(true, (band[1] - band[0]) <= maxWidth + 1e-6,
+                    "Band width must not exceed sectionsAcrossBand * sectionBlocks(level)");
+            expectedCursor = band[1];
+            if (bandLevel < 10) {
+                bandLevel++;
+            }
+        }
+
+        // Degenerate band inputs produce empty array
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.computeBandRanges(500.0, 500.0, 4, 8, 14).length);
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.computeBandRanges(600.0, 500.0, 4, 8, 14).length);
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.computeBandRanges(Double.NaN, 500.0, 4, 8, 14).length);
+
+        // computeBandRanges repeats lastBandLevel cleanly when horizon exceeds single ladder pass
+        double[][] repeated = dev.seedgenlod.lod.CoarseBands.computeBandRanges(0.0, 50_000.0, 4, 5, 14);
+        assertEquals(0.0, repeated[0][0], 1e-6);
+        assertEquals(50_000.0, repeated[repeated.length - 1][1], 1e-6);
+        double maxL5Width = 14.0 * dev.seedgenlod.lod.CoarseBands.sectionBlocks(5);
+        for (int i = 0; i < repeated.length; i++) {
+            assertEquals(true, repeated[i][1] > repeated[i][0]);
+            if (i > 0) {
+                assertEquals(repeated[i - 1][1], repeated[i][0], 1e-6);
+            }
+            assertEquals(true, (repeated[i][1] - repeated[i][0]) <= maxL5Width + 1e-6);
+        }
+
+        // computeVerticalLayers handles dynamic Y bounds without overflow
+        assertEquals(24, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(-64, 320, 0));
+        assertEquals(12, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(-64, 320, 1));
+        assertEquals(1, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(-64, 320, 5));
+        assertEquals(64, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(0, 1024, 0));
+        assertEquals(128, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(-512, 1536, 0));
+        assertEquals(268_435_456, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(Integer.MIN_VALUE, Integer.MAX_VALUE, 0));
+        assertEquals(8192, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(Integer.MIN_VALUE, Integer.MAX_VALUE, 15));
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(320, 320, 0));
+        assertEquals(0, dev.seedgenlod.lod.CoarseBands.computeVerticalLayers(320, -64, 0));
+    }
+
+    @Test
+    void coarseBandsShadowCutoffAndFarFogFade() {
+        // Shadows stop beyond shadowMaxDistBlocks (e.g. never render shadows at 100k blocks)
+        assertEquals(true, dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(0.0, 1024.0));
+        assertEquals(true, dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(512.0, 1024.0));
+        assertEquals(true, dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(1024.0, 1024.0));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(1024.1, 1024.0));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(100_000.0, 1024.0));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(10.0, 0.0));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(10.0, -50.0));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(10.0, Double.NaN));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(10.0, Double.POSITIVE_INFINITY));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(Double.NaN, 1024.0));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(-1.0, 1024.0));
+        assertFalse(dev.seedgenlod.lod.CoarseBands.shouldRenderShadows(Double.POSITIVE_INFINITY, 1024.0));
+
+        // computeFarFogFactor smoothstep ramps 0 -> 0.5 -> 1 over [fogStart, fogEnd]
+        double fogStart = 40_000.0;
+        double fogEnd = 100_000.0;
+        assertEquals(0.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(0.0, fogStart, fogEnd), 1e-6f);
+        assertEquals(0.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(fogStart, fogStart, fogEnd), 1e-6f);
+        assertEquals(0.15625f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(55_000.0, fogStart, fogEnd), 1e-6f);
+        assertEquals(0.5f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(70_000.0, fogStart, fogEnd), 1e-6f);
+        assertEquals(0.84375f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(85_000.0, fogStart, fogEnd), 1e-6f);
+        assertEquals(1.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(fogEnd, fogStart, fogEnd), 1e-6f);
+        assertEquals(1.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(150_000.0, fogStart, fogEnd), 1e-6f);
+
+        // Edge / degenerate / NaN / Infinity guards
+        assertEquals(0.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(999.0, 1000.0, 1000.0), 1e-6f);
+        assertEquals(1.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(1000.0, 1000.0, 1000.0), 1e-6f);
+        assertEquals(0.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(400.0, 1000.0, 500.0), 1e-6f);
+        assertEquals(1.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(500.0, 1000.0, 500.0), 1e-6f);
+        assertEquals(0.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(Double.NaN, fogStart, fogEnd), 1e-6f);
+        assertEquals(0.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(50_000.0, Double.NaN, fogEnd), 1e-6f);
+        assertEquals(0.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(50_000.0, fogStart, Double.NaN), 1e-6f);
+        assertEquals(0.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(Double.NEGATIVE_INFINITY, fogStart, fogEnd), 1e-6f);
+        assertEquals(1.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(Double.POSITIVE_INFINITY, fogStart, fogEnd), 1e-6f);
+    }
+
 }
