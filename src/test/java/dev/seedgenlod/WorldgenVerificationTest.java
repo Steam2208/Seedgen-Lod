@@ -2238,4 +2238,48 @@ final class WorldgenVerificationTest {
         assertEquals(false, r.isFinite());
         assertEquals(0, r.sign(), "NaN interval must safely report unknown/mixed (0)");
     }
+
+    @Test
+    void karstCavesExtractColumnSpansEncodesHallsFiltersThinAirAndKeepsFluids() throws Exception {
+        Class<?> karstCls = Class.forName("dev.seedgenlod.bake.KarstCavesSampler");
+        Method extract = karstCls.getDeclaredMethod(
+                "extractColumnSpans", byte[].class, int.class, int.class, int.class,
+                int[].class, int[].class, byte[].class);
+        extract.setAccessible(true);
+
+        // yMin = -64, length = 80 (y in [-64..15])
+        byte[] col = new byte[80];
+        // Thin 2-block air tunnel at y=-60..-59 (should be filtered at minAirThickness=4)
+        col[4] = 1; col[5] = 1;
+        // 1-block underground lava pool at y=-50 (must be preserved even at minAirThickness=4)
+        col[14] = 20;
+        // Giant 30-block cavern hall at y=-40..-11 with 3-block water lake at bottom y=-40..-38
+        for (int i = 24; i <= 26; i++) col[i] = 4;
+        for (int i = 27; i <= 53; i++) col[i] = 2;
+        // Rock pillar at y=-10..-6 (0) then second 10-block air hall y=-5..4
+        for (int i = 59; i <= 68; i++) col[i] = 3;
+
+        int[] lo = new int[8];
+        int[] hi = new int[8];
+        byte[] ty = new byte[8];
+        int count = (int) extract.invoke(null, col, -64, 15, 4, lo, hi, ty);
+        assertEquals(4, count, "Expected lava + water + lower hall + upper hall (thin air filtered)");
+        assertEquals(-50, lo[0]); assertEquals(-49, hi[0]); assertEquals((byte) 20, ty[0]);
+        assertEquals(-40, lo[1]); assertEquals(-37, hi[1]); assertEquals((byte) 4, ty[1]);
+        assertEquals(-37, lo[2]); assertEquals(-10, hi[2]); assertEquals((byte) 2, ty[2]);
+        assertEquals(-5, lo[3]);  assertEquals(5, hi[3]);   assertEquals((byte) 3, ty[3]);
+
+        // minAirThickness <= 1 keeps the thin 2-block air tunnel too
+        int countAll = (int) extract.invoke(null, col, -64, 15, 1, lo, hi, ty);
+        assertEquals(5, countAll);
+
+        // Output capacity truncation never throws
+        int[] smallLo = new int[2];
+        int[] smallHi = new int[2];
+        byte[] smallTy = new byte[2];
+        assertEquals(2, (int) extract.invoke(null, col, -64, 15, 4, smallLo, smallHi, smallTy));
+
+        // Reversed range returns 0 cleanly
+        assertEquals(0, (int) extract.invoke(null, col, 10, -10, 1, lo, hi, ty));
+    }
 }

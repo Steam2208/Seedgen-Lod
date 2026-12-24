@@ -4,6 +4,7 @@ import net.minecraft.world.level.ChunkPos;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.invoke.MethodHandle;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -266,6 +267,90 @@ final class KarstCavesSampler {
             edgeColumnHandle.invoke(karstCaves, plan, wx, wz, yMin, yMax, outTypes);
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * Zero-allocation convenience wrapper that clears {@code scratchTypes}, samples {@code [yMin, yMax]},
+     * and run-length encodes non-zero spans into {@code (outLo, outHiExcl, outType)}.
+     */
+    int sampleColumnSpans(
+            int wx,
+            int wz,
+            int yMin,
+            int yMax,
+            int minThickness,
+            byte[] scratchTypes,
+            int[] outLo,
+            int[] outHiExcl,
+            byte[] outType,
+            Map<Long, Object> planCache
+    ) {
+        if (yMax < yMin) {
+            return 0;
+        }
+        int len = Math.min(yMax - yMin + 1, scratchTypes.length);
+        if (len <= 0) {
+            return 0;
+        }
+        int effectiveYMax = yMin + len - 1;
+        Arrays.fill(scratchTypes, 0, len, (byte) 0);
+        sampleColumn(wx, wz, yMin, effectiveYMax, scratchTypes, planCache);
+        return extractColumnSpans(scratchTypes, yMin, effectiveYMax, minThickness, outLo, outHiExcl, outType);
+    }
+
+    /**
+     * Run-length encodes consecutive identical non-zero cave bytes in {@code colTypes[y - yMin]}
+     * for {@code y} in {@code [yMin, yMax]} into half-open vertical intervals {@code [outLo[k], outHiExcl[k])}
+     * with type {@code outType[k]}.
+     *
+     * <p>Byte type conventions (matching {@code NoiseGraphCompiler} and {@code CoarseCaveCarver}):
+     * {@code 0} = solid rock, {@code 1} = default cave air, {@code 2} = lush/moss cave air,
+     * {@code 3} = crystal/dripstone cave air, {@code 4} = underground water, {@code 20} = underground lava.
+     * Air-only runs ({@code 1}, {@code 2}, {@code 3}) thinner than {@code Math.max(1, minAirThickness)} are
+     * skipped; water ({@code 4}), lava ({@code 20}), and any other non-zero non-air codes are always preserved.
+     * Stops cleanly when output arrays reach capacity.
+     */
+    public static int extractColumnSpans(
+            byte[] colTypes,
+            int yMin,
+            int yMax,
+            int minAirThickness,
+            int[] outLo,
+            int[] outHiExcl,
+            byte[] outType
+    ) {
+        if (yMax < yMin) {
+            return 0;
+        }
+        int cap = Math.min(outLo.length, Math.min(outHiExcl.length, outType.length));
+        int len = Math.min(yMax - yMin + 1, colTypes.length);
+        if (cap <= 0 || len <= 0) {
+            return 0;
+        }
+        int effectiveMinAir = Math.max(1, minAirThickness);
+        int count = 0;
+        int i = 0;
+        while (i < len && count < cap) {
+            byte t = colTypes[i];
+            if (t == 0) {
+                i++;
+                continue;
+            }
+            int runStart = i;
+            i++;
+            while (i < len && colTypes[i] == t) {
+                i++;
+            }
+            int thickness = i - runStart;
+            if ((t == 1 || t == 2 || t == 3) && thickness < effectiveMinAir) {
+                continue;
+            }
+            outLo[count] = yMin + runStart;
+            outHiExcl[count] = yMin + i;
+            outType[count] = t;
+            count++;
+        }
+        return count;
     }
 }
 
