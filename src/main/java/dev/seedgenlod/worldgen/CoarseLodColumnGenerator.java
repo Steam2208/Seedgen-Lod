@@ -240,8 +240,14 @@ final class CoarseLodColumnGenerator {
         StreamsReflowingRunner streamsBridge = engine.getStreamsReflowingRunner();
         boolean useRiverEngineCoarse = lodLevel >= 2
                 && streamsBridge != null
-                && streamsBridge.hasRiverEngineBridge();
-        boolean allowRiverPlateBuild = (lodLevel <= 3);
+                && streamsBridge.hasRiverEngineBridge()
+                && streamsBridge.isAreaReadyOrRequest(
+                        LodWorldPyramid.packKey(lodLevel, sx, 0, sz),
+                        originWx + 8 * scaleXZ,
+                        originWz + 8 * scaleXZ,
+                        Math.max(64.0, scaleXZ * 10.0),
+                        lodLevel <= 3);
+        boolean allowRiverPlateBuild = false;
         if (useRiverEngineCoarse) {
             StreamsReflowingRunner.RiverColumnProbe probe = gs.riverProbe;
             for (int lz = 0; lz < 16; lz++) {

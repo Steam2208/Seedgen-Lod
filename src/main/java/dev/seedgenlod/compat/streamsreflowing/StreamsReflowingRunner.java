@@ -23,7 +23,11 @@ import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import javax.annotation.Nullable;
 import java.lang.invoke.MethodHandle;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongConsumer;
 
 /**
  * Optional StreamsReflowing integration for LOD0..LOD7 chunk generation.
@@ -54,6 +58,7 @@ public final class StreamsReflowingRunner implements ModCompat {
     private static volatile MethodHandle mhPlanLean;
     private static volatile MethodHandle mhLakeAt;
     private static volatile MethodHandle mhPlatesReadyNear;
+    private static volatile MethodHandle mhWhenPlatesReadyNear;
     private static volatile MethodHandle mhPlanInChannel;
     private static volatile MethodHandle mhPlanInCorridor;
     private static volatile MethodHandle mhPlanWaterSurfaceY;
@@ -73,6 +78,10 @@ public final class StreamsReflowingRunner implements ModCompat {
     private final StepMask topLayerMask;
     @Nullable
     private volatile Object cachedRiverEngine;
+    @Nullable
+    private volatile LongConsumer deferredRefreshCallback;
+    private final Set<Long> pendingPlateBuckets = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<Long, Set<Long>> waitingColumnsByBucket = new ConcurrentHashMap<>();
 
     /**
      * Reusable zero-allocation probe populated by {@link #sampleRiverColumn}.
@@ -146,6 +155,100 @@ public final class StreamsReflowingRunner implements ModCompat {
     @Override
     public void reset() {
         cachedRiverEngine = null;
+        pendingPlateBuckets.clear();
+        waitingColumnsByBucket.clear();
+    }
+
+    public void setDeferredRefreshCallback(@Nullable LongConsumer callback) {
+        this.deferredRefreshCallback = callback;
+    }
+
+    /**
+     * Non-blocking check whether StreamsReflowing plates covering {@code (centerWx, centerWz, radiusBlocks)}
+     * are already built. When not ready and {@code requestAsyncBuild} is true, schedules StreamsReflowing's
+     * own async plate build and remembers {@code packedLodKey} so it can be refreshed once ready.
+     */
+    public boolean isAreaReadyOrRequest(
+            long packedLodKey,
+            int centerWx,
+            int centerWz,
+            double radiusBlocks,
+            boolean requestAsyncBuild
+    ) {
+        if (!hasRiverEngineBridge()) {
+            return false;
+        }
+        try {
+            Object engine = resolveRiverEngine(false);
+            if (engine == null) {
+                return false;
+            }
+            if (mhPlatesReadyNear == null) {
+                return false;
+            }
+            double checkRadius = Math.max(64.0, radiusBlocks);
+            boolean ready = (Boolean) mhPlatesReadyNear.invoke(engine, centerWx + 0.5, centerWz + 0.5, checkRadius);
+            if (ready) {
+                return true;
+            }
+            if (requestAsyncBuild) {
+                requestAsyncPlateBuild(engine, centerWx, centerWz, checkRadius, packedLodKey);
+            }
+            return false;
+        } catch (Throwable t) {
+            ReflectLookup.warnThrottled(LOGGED_BRIDGE_ERRORS, 3,
+                    "StreamsReflowing platesReadyNear failed at ({}, {}): {}", centerWx, centerWz, t.toString());
+            return false;
+        }
+    }
+
+    private void requestAsyncPlateBuild(
+            Object engine,
+            int centerWx,
+            int centerWz,
+            double checkRadius,
+            long packedLodKey
+    ) {
+        if (mhWhenPlatesReadyNear == null) {
+            return;
+        }
+        long bucketKey = (((long) (centerWx >> 9)) << 32) | ((centerWz >> 9) & 0xFFFFFFFFL);
+        if (packedLodKey != Long.MIN_VALUE && waitingColumnsByBucket.size() < 512) {
+            Set<Long> waiters = waitingColumnsByBucket.computeIfAbsent(bucketKey, k -> ConcurrentHashMap.newKeySet());
+            if (waiters.size() < 128) {
+                waiters.add(packedLodKey);
+            }
+        }
+        if (pendingPlateBuckets.size() >= 256 || !pendingPlateBuckets.add(bucketKey)) {
+            return;
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            CompletableFuture<Void> fut = (CompletableFuture<Void>) mhWhenPlatesReadyNear.invoke(
+                    engine, centerWx + 0.5, centerWz + 0.5, checkRadius);
+            if (fut == null) {
+                pendingPlateBuckets.remove(bucketKey);
+                waitingColumnsByBucket.remove(bucketKey);
+                return;
+            }
+            fut.whenComplete((ignored, err) -> {
+                pendingPlateBuckets.remove(bucketKey);
+                Set<Long> waiters = waitingColumnsByBucket.remove(bucketKey);
+                if (err == null && waiters != null) {
+                    LongConsumer cb = deferredRefreshCallback;
+                    if (cb != null) {
+                        for (Long key : waiters) {
+                            cb.accept(key);
+                        }
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            pendingPlateBuckets.remove(bucketKey);
+            waitingColumnsByBucket.remove(bucketKey);
+            ReflectLookup.warnThrottled(LOGGED_BRIDGE_ERRORS, 3,
+                    "StreamsReflowing async plate request failed at ({}, {}): {}", centerWx, centerWz, t.toString());
+        }
     }
 
     public boolean hasAnyFeatures() {
@@ -175,16 +278,21 @@ public final class StreamsReflowingRunner implements ModCompat {
             return false;
         }
         try {
-            Object engine = resolveRiverEngine(allowBuild);
+            Object engine = resolveRiverEngine(false);
             if (engine == null) {
                 return false;
             }
-            if (!allowBuild && mhPlatesReadyNear != null) {
+            if (mhPlatesReadyNear != null) {
                 double checkRadius = Math.max(64.0, scaleXZ * 2.0);
                 boolean ready = (Boolean) mhPlatesReadyNear.invoke(engine, wx + 0.5, wz + 0.5, checkRadius);
                 if (!ready) {
+                    if (allowBuild) {
+                        requestAsyncPlateBuild(engine, wx, wz, checkRadius, Long.MIN_VALUE);
+                    }
                     return false;
                 }
+            } else if (!allowBuild) {
+                return false;
             }
 
             Object plan = mhPlanLean.invoke(engine, wx, wz);
@@ -280,6 +388,7 @@ public final class StreamsReflowingRunner implements ModCompat {
                 MethodHandle hActive = ReflectLookup.findStatic(worldgenCls, "active");
                 MethodHandle hPlanLean = ReflectLookup.findVirtual(engineCls, "planLean", int.class, int.class);
                 MethodHandle hPlatesReady = ReflectLookup.findVirtual(engineCls, "platesReadyNear", double.class, double.class, double.class);
+                MethodHandle hWhenPlatesReady = ReflectLookup.findVirtual(engineCls, "whenPlatesReadyNear", double.class, double.class, double.class);
                 MethodHandle hInChannel = ReflectLookup.findVirtual(planCls, "inChannel");
                 MethodHandle hInCorridor = ReflectLookup.findVirtual(planCls, "inCorridor");
                 MethodHandle hWaterY = ReflectLookup.findVirtual(planCls, "waterSurfaceY");
@@ -314,6 +423,7 @@ public final class StreamsReflowingRunner implements ModCompat {
                 mhActiveEngine = hActive;
                 mhPlanLean = hPlanLean;
                 mhPlatesReadyNear = hPlatesReady;
+                mhWhenPlatesReadyNear = hWhenPlatesReady;
                 mhPlanInChannel = hInChannel;
                 mhPlanInCorridor = hInCorridor;
                 mhPlanWaterSurfaceY = hWaterY;
@@ -424,6 +534,9 @@ public final class StreamsReflowingRunner implements ModCompat {
             long decorationSeed
     ) {
         if (stepMask.activeCount == 0) {
+            return;
+        }
+        if (hasRiverEngineBridge() && !isAreaReadyOrRequest(Long.MIN_VALUE, (cx << 4) + 8, (cz << 4) + 8, 64.0, true)) {
             return;
         }
         featureSequence.runSelectedFeaturesInStep(

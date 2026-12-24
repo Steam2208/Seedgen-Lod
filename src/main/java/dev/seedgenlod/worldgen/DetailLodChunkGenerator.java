@@ -185,14 +185,17 @@ final class DetailLodChunkGenerator {
         boolean anyRiverInChunk = false;
         int[] colRiverWaterTopY = scratch.colRiverWaterTopY;
         int[] colRiverCarvedFloorY = scratch.colRiverCarvedFloorY;
-        if (streamsBridge != null && streamsBridge.hasRiverEngineBridge()) {
+        if (streamsBridge != null && streamsBridge.hasRiverEngineBridge()
+                && streamsBridge.isAreaReadyOrRequest(
+                        dev.seedgenlod.lod.LodWorldPyramid.packKey(0, cx, 0, cz),
+                        baseWx + 8, baseWz + 8, 64.0, true)) {
             StreamsReflowingRunner.RiverColumnProbe probe = scratch.riverProbe;
             for (int lz = 0; lz < 16; lz++) {
                 int wz = baseWz + lz;
                 for (int lx = 0; lx < 16; lx++) {
                     int wx = baseWx + lx;
                     int idx = (lz << 4) | lx;
-                    if (streamsBridge.sampleRiverColumn(wx, wz, surfaceYs[idx], seaLevel, 1, true, probe)) {
+                    if (streamsBridge.sampleRiverColumn(wx, wz, surfaceYs[idx], seaLevel, 1, false, probe)) {
                         if (!anyRiverInChunk) {
                             java.util.Arrays.fill(colRiverWaterTopY, Integer.MIN_VALUE);
                             java.util.Arrays.fill(colRiverCarvedFloorY, Integer.MAX_VALUE);

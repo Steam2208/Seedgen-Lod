@@ -158,7 +158,10 @@ final class Lod1ExactFeatureOverlay {
                 }
 
                 // Extend LOD1 overlay floor beneath StreamsReflowing riverbeds & banks so carved channels are not clipped
-                if (streamsRunner != null && streamsRunner.hasRiverEngineBridge()) {
+                if (streamsRunner != null && streamsRunner.hasRiverEngineBridge()
+                        && streamsRunner.isAreaReadyOrRequest(
+                                dev.seedgenlod.lod.LodWorldPyramid.packKey(1, sx, 0, sz),
+                                baseWx + 8, baseWz + 8, 64.0, true)) {
                     StreamsReflowingRunner.RiverColumnProbe probe = new StreamsReflowingRunner.RiverColumnProbe();
                     for (int lz = 0; lz < 16; lz++) {
                         int wz = baseWz + lz;
@@ -167,7 +170,7 @@ final class Lod1ExactFeatureOverlay {
                             int wx = baseWx + lx;
                             int bx = lx >> 1;
                             int colIdx = (lz << 4) | lx;
-                            if (streamsRunner.sampleRiverColumn(wx, wz, chunkSurfaceYs[colIdx], seaLevel, 1, true, probe)) {
+                            if (streamsRunner.sampleRiverColumn(wx, wz, chunkSurfaceYs[colIdx], seaLevel, 1, false, probe)) {
                                 int carveFloor = Math.max(minBuildY, (probe.carvedSurfaceY - 2) & ~1);
                                 int boxIdx = (bz << 3) | bx;
                                 if (carveFloor < boxMinFloorY[boxIdx]) {

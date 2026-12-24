@@ -73,6 +73,10 @@ public final class SeedgenManager {
     private final java.util.Set<Long> detailUpgradeCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Queue<Long> detailUpgradeOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.Set<Long> demandDirectFeatureKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Deque<Long> riverRefreshQueue = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private final java.util.Set<Long> riverRefreshQueuedSet = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Set<Long> riverRefreshCompleted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Queue<Long> riverRefreshOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private volatile boolean undergroundMode = false;
     private volatile double avgChunkGenMs = 0.0;
     private volatile double avgLod0Pass1Ms = 0.0;
@@ -297,6 +301,27 @@ public final class SeedgenManager {
                         }
                         queuedUpgrades++;
                         submitTrackedTask(uKey, () -> runTask(generator, taskEpoch, uKey, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, true));
+                    }
+                    remainingSlots -= queuedUpgrades;
+                }
+                if (remainingSlots > 0 && !riverRefreshQueue.isEmpty() && !queue.hasDemandPending() && !queue.hasImmediateWork()) {
+                    int maxRiverRefreshes = Math.min(remainingSlots, Math.max(1, desiredThreads / 2));
+                    int queuedRivers = 0;
+                    Long riverKey;
+                    while (queuedRivers < maxRiverRefreshes && (riverKey = riverRefreshQueue.poll()) != null) {
+                        long rKey = riverKey;
+                        riverRefreshQueuedSet.remove(rKey);
+                        int rLevel = LodWorldPyramid.unpackLevel(rKey);
+                        int rx = LodWorldPyramid.unpackSx(rKey);
+                        int rz = LodWorldPyramid.unpackSz(rKey);
+                        if ((rLevel == 0 && activePyramid != null && activePyramid.isChunkAuthored(rx, rz))
+                                || riverRefreshCompleted.contains(rKey)
+                                || inFlightTasks.contains(rKey)) {
+                            continue;
+                        }
+                        queuedRivers++;
+                        NoiseGraphCompiler.recordAndTrimSet(riverRefreshCompleted, riverRefreshOrder, rKey, 16384);
+                        submitTrackedTask(rKey, () -> runTask(generator, taskEpoch, rKey, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, true));
                     }
                 }
             }
@@ -567,6 +592,10 @@ public final class SeedgenManager {
         detailUpgradeCompleted.clear();
         detailUpgradeOrder.clear();
         demandDirectFeatureKeys.clear();
+        riverRefreshQueue.clear();
+        riverRefreshQueuedSet.clear();
+        riverRefreshCompleted.clear();
+        riverRefreshOrder.clear();
         undergroundMode = false;
         sessionTickCounter = 0;
         healTickCounter = 0;
@@ -774,13 +803,23 @@ public final class SeedgenManager {
                             level
                     ));
                     if (CompatFlags.HAS_STREAMS_REFLOWING) {
-                        engine.setStreamsReflowingRunner(new StreamsReflowingRunner(
+                        StreamsReflowingRunner srRunner = new StreamsReflowingRunner(
                                 terrainGen.getChunkGenerator(),
                                 terrainGen.getRegistries(),
                                 evaluator,
                                 treePlacer.getFeatureSequence(),
                                 terrainGen.getServerLevel()
-                        ));
+                        );
+                        final long srEpoch = sessionEpoch.get();
+                        srRunner.setDeferredRefreshCallback(lodKey -> {
+                            if (srEpoch == sessionEpoch.get()
+                                    && !riverRefreshCompleted.contains(lodKey)
+                                    && riverRefreshQueuedSet.size() < 4096
+                                    && riverRefreshQueuedSet.add(lodKey)) {
+                                riverRefreshQueue.offer(lodKey);
+                            }
+                        });
+                        engine.setStreamsReflowingRunner(srRunner);
                     }
                     if (CompatFlags.HAS_ORIGEON) {
                         engine.setOrigeonCompat(OrigeonCompat.tryCreate(
