@@ -11,6 +11,8 @@ import net.minecraft.world.level.levelgen.RandomState;
 
 import javax.annotation.Nullable;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodType;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -58,6 +60,11 @@ public final class OrigeonCompat implements ModCompat {
     private final int calciteId;
     private final int magmaId;
     private final int lavaId;
+    private final int waterId;
+    private final int fallingWaterId;
+    private final int blueIceId;
+    private final int grassBlockId;
+    private final int andesiteId;
     private final int snowBlockId;
     private final int packedIceId;
     private final int gravelId;
@@ -70,6 +77,7 @@ public final class OrigeonCompat implements ModCompat {
     private final int mossId;
     private final int dirtId;
     private final int stoneId;
+    private final ConcurrentHashMap<Object, String> biomeNameCache = new ConcurrentHashMap<>(64);
 
     /**
      * Zero-allocation reusable probe filled by {@link #sampleColumn}.
@@ -108,6 +116,12 @@ public final class OrigeonCompat implements ModCompat {
         this.calciteId = palette.toInternalId(Blocks.CALCITE.defaultBlockState());
         this.magmaId = palette.toInternalId(Blocks.MAGMA_BLOCK.defaultBlockState());
         this.lavaId = palette.toInternalId(Blocks.LAVA.defaultBlockState());
+        this.waterId = palette.toInternalId(Blocks.WATER.defaultBlockState());
+        this.fallingWaterId = palette.toInternalId(
+                Blocks.WATER.defaultBlockState().setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, 8));
+        this.blueIceId = palette.toInternalId(Blocks.BLUE_ICE.defaultBlockState());
+        this.grassBlockId = palette.toInternalId(Blocks.GRASS_BLOCK.defaultBlockState());
+        this.andesiteId = palette.toInternalId(Blocks.ANDESITE.defaultBlockState());
         this.snowBlockId = palette.toInternalId(Blocks.SNOW_BLOCK.defaultBlockState());
         this.packedIceId = palette.toInternalId(Blocks.PACKED_ICE.defaultBlockState());
         this.gravelId = palette.toInternalId(Blocks.GRAVEL.defaultBlockState());
@@ -172,20 +186,20 @@ public final class OrigeonCompat implements ModCompat {
             return false;
         }
         try {
-            Object sample = mhSampleCached.invoke(worldModel, wx, wz);
+            Object sample = mhSampleCached.invokeExact(worldModel, wx, wz);
             if (sample == null) {
                 return false;
             }
 
-            int waterExcl = (Integer) mhSampleWater.invoke(sample);
+            int waterExcl = (int) mhSampleWater.invokeExact(sample);
             if (waterExcl != Integer.MIN_VALUE && waterExcl > surfaceY) {
                 out.fluidTopY = waterExcl - 1;
-                out.isLava = (Boolean) mhSampleLava.invoke(sample);
+                out.isLava = (boolean) mhSampleLava.invokeExact(sample);
             }
 
-            byte terrace = (Byte) mhSampleTerrace.invoke(sample);
+            byte terrace = (byte) mhSampleTerrace.invokeExact(sample);
             if (terrace != 0 && mhTerraceGround != null) {
-                Object groundObj = mhTerraceGround.invoke(sample);
+                Object groundObj = mhTerraceGround.invokeExact(sample);
                 if (groundObj instanceof BlockState bs && !bs.isAir()) {
                     int tid = palette.toInternalId(bs);
                     if (tid != BlockPalette.AIR_ID) {
@@ -197,18 +211,25 @@ public final class OrigeonCompat implements ModCompat {
             }
 
             if (includeMacroSoil && out.overrideTopBlockId < 0) {
-                Object biomeObj = mhModelBiome.invoke(worldModel, sample);
-                if (biomeObj instanceof Enum<?> biomeEnum) {
-                    resolveMacroBiomeSoil(biomeEnum.name(), wx, wz, out);
+                Object biomeObj = mhModelBiome.invokeExact(worldModel, sample);
+                if (biomeObj != null) {
+                    String biomeName = biomeNameCache.get(biomeObj);
+                    if (biomeName == null && biomeObj instanceof Enum<?> biomeEnum) {
+                        biomeName = biomeEnum.name();
+                        biomeNameCache.putIfAbsent(biomeObj, biomeName);
+                    }
+                    if (biomeName != null) {
+                        resolveMacroBiomeSoil(biomeName, wx, wz, out);
+                    }
                 }
             }
 
-            int spans = (Integer) mhSampleSpans.invoke(sample);
+            int spans = (int) mhSampleSpans.invokeExact(sample);
             if (spans > 0) {
                 out.spanCount = spans;
-                out.spanLo = (int[]) mhSampleSpanLo.invoke(sample);
-                out.spanHi = (int[]) mhSampleSpanHi.invoke(sample);
-                out.spanKind = (byte[]) mhSampleSpanKind.invoke(sample);
+                out.spanLo = (int[]) mhSampleSpanLo.invokeExact(sample);
+                out.spanHi = (int[]) mhSampleSpanHi.invokeExact(sample);
+                out.spanKind = (byte[]) mhSampleSpanKind.invokeExact(sample);
             }
             return true;
         } catch (Throwable t) {
@@ -219,24 +240,23 @@ public final class OrigeonCompat implements ModCompat {
     }
 
     /**
-     * Resolves an Origeon {@code Sample.spans} entry block ID at world {@code y} using
-     * {@code OrigeonAquifer.spanState(kind, y, hi)}.
+     * Resolves an Origeon {@code Sample.spans} entry block ID at world {@code y} directly
+     * matching {@code OrigeonAquifer.spanState(kind, y, hi)} with zero per-voxel reflection.
      */
     public int resolveSpanBlockId(byte kind, int y, int hi) {
-        if (!isAvailable() || mhSpanState == null) {
-            return BlockPalette.AIR_ID;
-        }
-        try {
-            Object stObj = mhSpanState.invoke(kind, y, hi);
-            if (stObj instanceof BlockState bs && !bs.isAir()) {
-                return palette.toInternalId(bs);
-            }
-            return BlockPalette.AIR_ID;
-        } catch (Throwable t) {
-            ReflectLookup.warnThrottled(LOGGED_ERRORS, 3,
-                    "OrigeonCompat spanState failed (kind={}, y={}): {}", kind, y, t.toString());
-            return BlockPalette.AIR_ID;
-        }
+        int depth = (hi - 1) - y;
+        return switch (kind) {
+            case 1 -> (depth < 2) ? snowBlockId : ((depth % 7 == 3) ? blueIceId : packedIceId);
+            case 2 -> (depth == 0) ? snowBlockId : packedIceId;
+            case 3 -> (depth == 0) ? grassBlockId : ((depth < 4) ? dirtId : (((depth & 8) == 0) ? stoneId : andesiteId));
+            case 5 -> (depth == 0) ? snowBlockId : ((depth < 3) ? dirtId : stoneId);
+            case 6 -> basaltId;
+            case 7 -> lavaId;
+            case 8 -> magmaId;
+            case 9 -> blackstoneId;
+            case 10 -> fallingWaterId != BlockPalette.AIR_ID ? fallingWaterId : waterId;
+            default -> ((depth & 4) == 0) ? stoneId : andesiteId;
+        };
     }
 
     private void resolveMacroBiomeSoil(String biomeName, int wx, int wz, ColumnProbe out) {
@@ -352,20 +372,29 @@ public final class OrigeonCompat implements ModCompat {
                         ? ReflectLookup.findStatic(terracesCls, "lodGround", sampleCls)
                         : null;
 
+                MethodType objFromObjIntInt = MethodType.methodType(Object.class, Object.class, int.class, int.class);
+                MethodType objFromObjObj = MethodType.methodType(Object.class, Object.class, Object.class);
+                MethodType objFromObj = MethodType.methodType(Object.class, Object.class);
+                MethodType intFromObj = MethodType.methodType(int.class, Object.class);
+                MethodType boolFromObj = MethodType.methodType(boolean.class, Object.class);
+                MethodType byteFromObj = MethodType.methodType(byte.class, Object.class);
+                MethodType intArrFromObj = MethodType.methodType(int[].class, Object.class);
+                MethodType byteArrFromObj = MethodType.methodType(byte[].class, Object.class);
+
                 modelHolderCls = holderCls;
                 mhGetModel = hGetModel;
                 mhIsNether = hIsNether;
-                mhSampleCached = hSampleCached;
-                mhModelBiome = hModelBiome;
+                mhSampleCached = hSampleCached.asType(objFromObjIntInt);
+                mhModelBiome = hModelBiome.asType(objFromObjObj);
                 mhSpanState = hSpanState;
-                mhTerraceGround = hTerraceGround;
-                mhSampleWater = hWater;
-                mhSampleLava = hLava;
-                mhSampleTerrace = hTerrace;
-                mhSampleSpans = hSpans;
-                mhSampleSpanLo = hSpanLo;
-                mhSampleSpanHi = hSpanHi;
-                mhSampleSpanKind = hSpanKind;
+                mhTerraceGround = hTerraceGround != null ? hTerraceGround.asType(objFromObj) : null;
+                mhSampleWater = hWater.asType(intFromObj);
+                mhSampleLava = hLava.asType(boolFromObj);
+                mhSampleTerrace = hTerrace.asType(byteFromObj);
+                mhSampleSpans = hSpans.asType(intFromObj);
+                mhSampleSpanLo = hSpanLo.asType(intArrFromObj);
+                mhSampleSpanHi = hSpanHi.asType(intArrFromObj);
+                mhSampleSpanKind = hSpanKind.asType(byteArrFromObj);
                 lookupReady = true;
                 return true;
             } finally {
