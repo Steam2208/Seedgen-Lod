@@ -3023,4 +3023,36 @@ final class LodPyramidAndQueueTest {
         for (LodSection s : caveMap.values()) s.close();
     }
 
+    @Test
+    void lodMemoryBudgetDynamicEmaCalibrationAdaptsToWorldAndGpu() {
+        // First sample initializes directly; subsequent samples smooth via EMA
+        long ema0 = dev.seedgenlod.lod.LodMemoryBudget.updateBytesPerSectionEma(0L, 10_000_000L, 1000, 0.2);
+        assertEquals(10_000L, ema0);
+        long ema1 = dev.seedgenlod.lod.LodMemoryBudget.updateBytesPerSectionEma(ema0, 30_000_000L, 1000, 0.2);
+        assertEquals(14_000L, ema1, "EMA(alpha=0.2) of 10k -> 30k must be 14k");
+
+        double spl0 = dev.seedgenlod.lod.LodMemoryBudget.updateSectionsPerLeafEma(0.0, 400, 100, 0.25);
+        assertEquals(4.0, spl0, 1e-6);
+        double spl1 = dev.seedgenlod.lod.LodMemoryBudget.updateSectionsPerLeafEma(spl0, 800, 100, 0.25);
+        assertEquals(5.0, spl1, 1e-6);
+
+        // Unknown driver VRAM (<= 0) returns UNBOUNDED so unknown GPUs are never capped
+        assertEquals(true, dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(
+                -1L, 64L * 1024L * 1024L, 16_384L, 4.0, false).isUnbounded());
+        assertEquals(true, dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(
+                0L, 64L * 1024L * 1024L, 16_384L, 4.0, true).isUnbounded());
+
+        // Low-VRAM GPU gets tighter budget than high-VRAM GPU, and expanded pipeline applies 4x factor
+        long mb = 1024L * 1024L;
+        dev.seedgenlod.lod.LodMemoryBudget.Snapshot lowGpu =
+                dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(512L * mb, 64L * mb, 16_384L, 4.0, false);
+        dev.seedgenlod.lod.LodMemoryBudget.Snapshot highGpu =
+                dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(8192L * mb, 64L * mb, 16_384L, 4.0, false);
+        dev.seedgenlod.lod.LodMemoryBudget.Snapshot lowGpuExpanded =
+                dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(512L * mb, 64L * mb, 16_384L, 4.0, true);
+        assertEquals(true, highGpu.maxActiveLeaves() > lowGpu.maxActiveLeaves());
+        assertEquals(true, lowGpu.maxActiveLeaves() > lowGpuExpanded.maxActiveLeaves());
+        assertEquals(true, lowGpuExpanded.maxActiveLeaves() >= 1, "Budget must never deadlock to 0 leaves");
+    }
+
 }

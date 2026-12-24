@@ -136,4 +136,88 @@ public final class LodMemoryBudget {
         );
         return new Snapshot(maxSections, maxActiveLeaves, capacityBytes, verticalLayers, expansionMultiplier);
     }
+
+    /**
+     * Smoothly updates measured bytes-per-section using an exponential moving average (EMA),
+     * adapting automatically across flat worlds, dense mountains, and giant cave systems.
+     */
+    public static long updateBytesPerSectionEma(
+            long currentEma,
+            long usedBytes,
+            int sectionCount,
+            double alpha
+    ) {
+        if (usedBytes <= 0L || sectionCount <= 0) {
+            return currentEma > 0L ? currentEma : DEFAULT_BYTES_PER_SECTION;
+        }
+        long sample = Math.max(256L, usedBytes / sectionCount);
+        if (currentEma <= 0L) {
+            return sample;
+        }
+        double a = Double.isFinite(alpha) ? Math.max(0.01, Math.min(1.0, alpha)) : 0.15;
+        return Math.max(256L, Math.round(currentEma * (1.0 - a) + sample * a));
+    }
+
+    /**
+     * Smoothly updates measured active vertical sections per horizontal leaf column (EMA),
+     * avoiding over-conservative division by empty sky-air layers.
+     */
+    public static double updateSectionsPerLeafEma(
+            double currentEma,
+            int sectionCount,
+            int activeLeafCount,
+            double alpha
+    ) {
+        if (sectionCount <= 0 || activeLeafCount <= 0) {
+            return (Double.isFinite(currentEma) && currentEma >= 1.0) ? currentEma : 4.0;
+        }
+        double sample = Math.max(1.0, (double) sectionCount / (double) activeLeafCount);
+        if (!Double.isFinite(currentEma) || currentEma < 1.0) {
+            return sample;
+        }
+        double a = Double.isFinite(alpha) ? Math.max(0.01, Math.min(1.0, alpha)) : 0.15;
+        return Math.max(1.0, currentEma * (1.0 - a) + sample * a);
+    }
+
+    /**
+     * Builds a runtime-calibrated budget {@link Snapshot} from driver-reported available VRAM,
+     * current arena allocation, and EMA-measured geometry density. Returns {@link Snapshot#UNBOUNDED}
+     * when {@code availableVramBytes <= 0} so unknown GPUs are never artificially capped.
+     */
+    public static Snapshot fromMeasuredRuntime(
+            long availableVramBytes,
+            long allocatedArenaBytes,
+            long bytesPerSection,
+            double sectionsPerLeaf,
+            boolean expandedPipeline
+    ) {
+        if (availableVramBytes <= 0L) {
+            return Snapshot.UNBOUNDED;
+        }
+        long totalBudgetBytes = availableVramBytes + Math.max(0L, allocatedArenaBytes);
+        long safeBytesPerSection = bytesPerSection > 0L ? bytesPerSection : DEFAULT_BYTES_PER_SECTION;
+        int effectiveLayers = (int) Math.max(1L, Math.round(
+                (Double.isFinite(sectionsPerLeaf) && sectionsPerLeaf >= 1.0) ? sectionsPerLeaf : 4.0));
+        double expansionMultiplier = expandedPipeline ? DEFAULT_EXPANDED_MULTIPLIER : 1.0;
+        int maxSections = computeMaxSections(
+                totalBudgetBytes,
+                safeBytesPerSection,
+                expansionMultiplier,
+                DEFAULT_SAFETY_FACTOR
+        );
+        int maxActiveLeaves = computeMaxActiveLeaves(
+                totalBudgetBytes,
+                safeBytesPerSection,
+                expansionMultiplier,
+                DEFAULT_SAFETY_FACTOR,
+                effectiveLayers
+        );
+        return new Snapshot(
+                maxSections,
+                Math.max(1, maxActiveLeaves),
+                totalBudgetBytes,
+                effectiveLayers,
+                expansionMultiplier
+        );
+    }
 }

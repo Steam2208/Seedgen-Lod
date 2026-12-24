@@ -118,7 +118,11 @@ public final class LodRenderer {
     private int lastCutWorldMinY = Integer.MIN_VALUE;
     private int lastCutWorldMaxY = Integer.MAX_VALUE;
     private int framesSinceLastCut = 999;
+    private int framesSinceBudgetSample = 999;
     private long lastBudgetCapacityBytes = -1L;
+    private long emaBytesPerSection = 0L;
+    private double emaSectionsPerLeaf = 0.0;
+    private long lastAvailableVramBytes = -1L;
     private int lastBudgetMinY = Integer.MIN_VALUE;
     private int lastBudgetMaxY = Integer.MAX_VALUE;
     private boolean lastBudgetExpanded = false;
@@ -566,23 +570,36 @@ public final class LodRenderer {
     private void updateQuadTreeMemoryBudget(PipelineSelector.Mode mode, int worldMinY, int worldMaxY) {
         boolean expandedPipeline = (mode == PipelineSelector.Mode.IRIS_GBUFFER
                 || mode == PipelineSelector.Mode.DH_COMPAT);
-        // LodGpuArena does not yet expose a capacity getter (only getUsedQuadMemoryBytes()), and
-        // ExpandedQuadArena starts small and auto-grows per frame, so feeding its initial byte size
-        // into LodMemoryBudget.fromArenaBytes(..., true) would cap leaves to 67-124 and deadlock growth.
-        // Keep capacityBytes = 0L until LodGpuArena exposes actual allocated capacity.
-        long capacityBytes = 0L;
-        if (capacityBytes == lastBudgetCapacityBytes
-                && worldMinY == lastBudgetMinY
-                && worldMaxY == lastBudgetMaxY
-                && expandedPipeline == lastBudgetExpanded) {
+        framesSinceBudgetSample++;
+        boolean pipelineOrBoundsChanged = (worldMinY != lastBudgetMinY
+                || worldMaxY != lastBudgetMaxY
+                || expandedPipeline != lastBudgetExpanded);
+        if (!pipelineOrBoundsChanged && framesSinceBudgetSample < 60) {
             return;
         }
-        dev.seedgenlod.lod.LodMemoryBudget.Snapshot budget = (capacityBytes <= 0L)
+        framesSinceBudgetSample = 0;
+
+        long availVram = LodGpuArena.queryAvailableVramBytes();
+        lastAvailableVramBytes = availVram;
+        long usedBytes = arena.getUsedQuadMemoryBytes();
+        int secCount = arena.getSectionCount();
+        int activeLeaves = quadTree.getLastActiveLeafCount();
+        if (secCount > 0 && usedBytes > 0L) {
+            emaBytesPerSection = dev.seedgenlod.lod.LodMemoryBudget.updateBytesPerSectionEma(
+                    emaBytesPerSection, usedBytes, secCount, 0.15);
+            if (activeLeaves > 0) {
+                emaSectionsPerLeaf = dev.seedgenlod.lod.LodMemoryBudget.updateSectionsPerLeafEma(
+                        emaSectionsPerLeaf, secCount, activeLeaves, 0.15);
+            }
+        }
+
+        long allocatedBytes = arena.getAllocatedMemoryBytes();
+        dev.seedgenlod.lod.LodMemoryBudget.Snapshot budget = (availVram <= 0L)
                 ? dev.seedgenlod.lod.LodMemoryBudget.Snapshot.UNBOUNDED
-                : dev.seedgenlod.lod.LodMemoryBudget.fromArenaBytes(
-                        capacityBytes, worldMinY, worldMaxY, expandedPipeline);
+                : dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(
+                        availVram, allocatedBytes, emaBytesPerSection, emaSectionsPerLeaf, expandedPipeline);
         quadTree.setMemoryBudget(budget);
-        lastBudgetCapacityBytes = capacityBytes;
+        lastBudgetCapacityBytes = budget.geometryCapacityBytes();
         lastBudgetMinY = worldMinY;
         lastBudgetMaxY = worldMaxY;
         lastBudgetExpanded = expandedPipeline;
@@ -661,7 +678,11 @@ public final class LodRenderer {
         quadTree.clear();
         detailRequestQueue.clear();
         quadTree.setMemoryBudget(dev.seedgenlod.lod.LodMemoryBudget.Snapshot.UNBOUNDED);
+        framesSinceBudgetSample = 999;
         lastBudgetCapacityBytes = -1L;
+        emaBytesPerSection = 0L;
+        emaSectionsPerLeaf = 0.0;
+        lastAvailableVramBytes = -1L;
         lastBudgetMinY = Integer.MIN_VALUE;
         lastBudgetMaxY = Integer.MAX_VALUE;
         lastBudgetExpanded = false;

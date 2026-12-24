@@ -691,6 +691,47 @@ public final class LodGpuArena {
         return sectionCount;
     }
 
+    public long getQuadCapacityBytes() {
+        return (long) quadCapacity * (BYTES_PER_QUAD + BYTES_PER_SUBBOX);
+    }
+
+    public long getModelQuadCapacityBytes() {
+        return (long) modelQuadCapacity * BYTES_PER_MODEL_QUAD;
+    }
+
+    public long getAllocatedMemoryBytes() {
+        return getQuadCapacityBytes()
+                + getModelQuadCapacityBytes()
+                + (long) sectionCapacity * (BYTES_PER_SECTION_META + BYTES_PER_INDIRECT_CMD * 2L);
+    }
+
+    /**
+     * Queries driver-reported available VRAM in bytes via standard vendor extensions
+     * ({@code GL_NVX_gpu_memory_info} or {@code GL_ATI_meminfo}). Returns {@code -1L} when
+     * unsupported so callers never rely on hardcoded GPU memory assumptions.
+     */
+    public static long queryAvailableVramBytes() {
+        try {
+            var caps = org.lwjgl.opengl.GL.getCapabilities();
+            if (caps.GL_NVX_gpu_memory_info) {
+                int availKb = org.lwjgl.opengl.GL11C.glGetInteger(0x9049); // GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX
+                if (availKb > 0) {
+                    return (long) availKb * 1024L;
+                }
+            }
+            if (caps.GL_ATI_meminfo) {
+                int[] info = new int[4];
+                org.lwjgl.opengl.GL11C.glGetIntegerv(0x87FB, info); // GL_VBO_FREE_MEMORY_ATI
+                if (info[0] > 0) {
+                    return (long) info[0] * 1024L;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Extension unavailable or called outside a valid GL context
+        }
+        return -1L;
+    }
+
     public long getUsedQuadMemoryBytes() {
         return (long) quadUsedTail * (BYTES_PER_QUAD + BYTES_PER_SUBBOX)
                 + (long) modelQuadUsedTail * BYTES_PER_MODEL_QUAD;
