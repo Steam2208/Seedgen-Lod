@@ -77,6 +77,7 @@ public final class LodRenderer {
             IrisCompat::isUniversalGbufferSupported
     );
     private final dev.seedgenlod.lod.LodQuadTree quadTree = new dev.seedgenlod.lod.LodQuadTree();
+    private final dev.seedgenlod.lod.DetailRequestQueue detailRequestQueue = new dev.seedgenlod.lod.DetailRequestQueue();
     private final dev.seedgenlod.lod.VanillaChunkCoverage vanillaCoverage = new dev.seedgenlod.lod.VanillaChunkCoverage();
     private final dev.seedgenlod.lod.GazeFocusTracker gazeFocusTracker = new dev.seedgenlod.lod.GazeFocusTracker();
     @Nullable
@@ -117,9 +118,14 @@ public final class LodRenderer {
     private int lastCutWorldMinY = Integer.MIN_VALUE;
     private int lastCutWorldMaxY = Integer.MAX_VALUE;
     private int framesSinceLastCut = 999;
+    private long lastBudgetCapacityBytes = -1L;
+    private int lastBudgetMinY = Integer.MIN_VALUE;
+    private int lastBudgetMaxY = Integer.MAX_VALUE;
+    private boolean lastBudgetExpanded = false;
 
     public LodRenderer(LodMeshWorker meshWorker) {
         this.meshWorker = meshWorker;
+        this.quadTree.setDetailRequestQueue(this.detailRequestQueue);
         for (int i = 0; i < 6; i++) {
             frustumPlanes[i] = new Vector4f();
             shadowFrustumPlanes[i] = new Vector4f();
@@ -419,6 +425,7 @@ public final class LodRenderer {
                 || Math.abs(effectiveFocal - lastCutEffectiveFocal) > 4.0f
                 || Math.abs(vanillaCutoffBlocks - lastCutVanillaCutoff) > 0.5f
                 || Math.abs(maxLodDistBlocks - lastCutMaxLodDist) > 1.0f;
+        updateQuadTreeMemoryBudget(selection.mode(), worldMinY, worldMaxY);
         if (needsCutReeval) {
             quadTree.evaluateCut(
                     camPos.x, camPos.y, camPos.z,
@@ -556,6 +563,31 @@ public final class LodRenderer {
         return quadTree;
     }
 
+    private void updateQuadTreeMemoryBudget(PipelineSelector.Mode mode, int worldMinY, int worldMaxY) {
+        boolean expandedPipeline = (mode == PipelineSelector.Mode.IRIS_GBUFFER
+                || mode == PipelineSelector.Mode.DH_COMPAT);
+        // LodGpuArena does not yet expose a capacity getter (only getUsedQuadMemoryBytes()), and
+        // ExpandedQuadArena starts small and auto-grows per frame, so feeding its initial byte size
+        // into LodMemoryBudget.fromArenaBytes(..., true) would cap leaves to 67-124 and deadlock growth.
+        // Keep capacityBytes = 0L until LodGpuArena exposes actual allocated capacity.
+        long capacityBytes = 0L;
+        if (capacityBytes == lastBudgetCapacityBytes
+                && worldMinY == lastBudgetMinY
+                && worldMaxY == lastBudgetMaxY
+                && expandedPipeline == lastBudgetExpanded) {
+            return;
+        }
+        dev.seedgenlod.lod.LodMemoryBudget.Snapshot budget = (capacityBytes <= 0L)
+                ? dev.seedgenlod.lod.LodMemoryBudget.Snapshot.UNBOUNDED
+                : dev.seedgenlod.lod.LodMemoryBudget.fromArenaBytes(
+                        capacityBytes, worldMinY, worldMaxY, expandedPipeline);
+        quadTree.setMemoryBudget(budget);
+        lastBudgetCapacityBytes = capacityBytes;
+        lastBudgetMinY = worldMinY;
+        lastBudgetMaxY = worldMaxY;
+        lastBudgetExpanded = expandedPipeline;
+    }
+
     public void setGazeHeightSampler(@Nullable dev.seedgenlod.lod.GazeFocusTracker.HeightSampler sampler) {
         this.gazeHeightSampler = sampler;
     }
@@ -627,6 +659,12 @@ public final class LodRenderer {
                     meshWorker.getActiveWorkerCount());
         }
         quadTree.clear();
+        detailRequestQueue.clear();
+        quadTree.setMemoryBudget(dev.seedgenlod.lod.LodMemoryBudget.Snapshot.UNBOUNDED);
+        lastBudgetCapacityBytes = -1L;
+        lastBudgetMinY = Integer.MIN_VALUE;
+        lastBudgetMaxY = Integer.MAX_VALUE;
+        lastBudgetExpanded = false;
         vanillaCoverage.clear();
         cachedVanillaChunkX = Integer.MIN_VALUE;
         cachedVanillaChunkZ = Integer.MIN_VALUE;
@@ -662,6 +700,7 @@ public final class LodRenderer {
         cutoutRenderedThisFrame = false;
         sunShadowsUpdatedThisFrame = false;
         quadTree.clear();
+        detailRequestQueue.clear();
         vanillaCoverage.clear();
         gazeFocusTracker.clear();
         touchedColumns.clear();

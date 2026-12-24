@@ -247,29 +247,11 @@ public final class SeedgenManager {
             });
         }
         if (qt != null && activePyramid != null) {
-            long[] demandKeys = qt.getLatestDemandKeys();
             int demandCap = 256;
-            for (int i = 0; i < demandKeys.length; i++) {
-                long dk = demandKeys[i];
-                if (inFlightTasks.contains(dk) || taskFailures.getOrDefault(dk, 0) > 2) {
-                    continue;
-                }
-                int dLevel = LodWorldPyramid.unpackLevel(dk);
-                int dsx = LodWorldPyramid.unpackSx(dk);
-                int dsz = LodWorldPyramid.unpackSz(dk);
-                boolean inRam = (dLevel == 0)
-                        ? activePyramid.hasAnyNonEmptySection(0, dsx, dsz)
-                        : activePyramid.hasAllFourQuadrantsContent(dLevel, dsx, dsz);
-                if (!inRam) {
-                    if (queue.enqueueDemandPriority(dk, demandCap) && dLevel == 0) {
-                        demandDirectFeatureKeys.add(dk);
-                    }
-                } else if (dLevel == 0
-                        && !detailUpgradeCompleted.contains(dk)
-                        && !activePyramid.isChunkAuthored(dsx, dsz)
-                        && detailUpgradeQueuedSet.add(dk)) {
-                    detailUpgradeQueue.offerFirst(dk);
-                }
+            enqueueDemandKeys(qt.getLatestDemandKeys(), activePyramid, demandCap);
+            dev.seedgenlod.lod.DetailRequestQueue detailQueue = qt.getDetailRequestQueue();
+            if (detailQueue != null) {
+                enqueueDemandKeys(detailQueue.drainUpTo(demandCap), activePyramid, demandCap);
             }
         }
 
@@ -498,6 +480,31 @@ public final class SeedgenManager {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private void enqueueDemandKeys(long[] demandKeys, LodWorldPyramid activePyramid, int demandCap) {
+        for (int i = 0; i < demandKeys.length; i++) {
+            long dk = demandKeys[i];
+            if (inFlightTasks.contains(dk) || taskFailures.getOrDefault(dk, 0) > 2) {
+                continue;
+            }
+            int dLevel = LodWorldPyramid.unpackLevel(dk);
+            int dsx = LodWorldPyramid.unpackSx(dk);
+            int dsz = LodWorldPyramid.unpackSz(dk);
+            boolean inRam = (dLevel == 0)
+                    ? activePyramid.hasAnyNonEmptySection(0, dsx, dsz)
+                    : activePyramid.hasAllFourQuadrantsContent(dLevel, dsx, dsz);
+            if (!inRam) {
+                if (queue.enqueueDemandPriority(dk, demandCap) && dLevel == 0) {
+                    demandDirectFeatureKeys.add(dk);
+                }
+            } else if (dLevel == 0
+                    && !detailUpgradeCompleted.contains(dk)
+                    && !activePyramid.isChunkAuthored(dsx, dsz)
+                    && detailUpgradeQueuedSet.add(dk)) {
+                detailUpgradeQueue.offerFirst(dk);
             }
         }
     }
