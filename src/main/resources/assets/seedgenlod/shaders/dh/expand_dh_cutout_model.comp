@@ -80,6 +80,7 @@ uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
 uniform uint u_VanillaLoadedMask[128];
+uniform float u_VanillaVertCutoff;
 
 bool isVanillaChunkCovered(int cx, int cz) {
     int dx = cx - u_VanillaMaskOrigin.x;
@@ -177,7 +178,9 @@ void main() {
     int cmdChunkZ = cmdSec.originAndScale.z >> 4;
     vec3 cmdOrigin = vec3(cmdSec.originAndScale.xyz);
     float cmdDistXZ = length((cmdOrigin.xz + vec2(8.0)) - u_CameraPos.xz);
-    if (u_VanillaMaskEnabled != 0
+    float cmdVertGap = max(0.0, max(cmdOrigin.y - u_CameraPos.y, u_CameraPos.y - (cmdOrigin.y + 16.0)));
+    bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && cmdVertGap >= u_VanillaVertCutoff);
+    if (u_VanillaMaskEnabled != 0 && !outsideVanillaVert
             && (isVanillaChunkCovered(cmdChunkX, cmdChunkZ)
                 || (cmdDistXZ <= u_LoadedExcludeDist && isVanillaChunkLoaded(cmdChunkX, cmdChunkZ)))) {
         return;
@@ -192,7 +195,7 @@ void main() {
         vec3 secOrigin = vec3(sec.originAndScale.xyz);
         vec3 centerWorld = secOrigin + 0.25 * (mq.p0u0.xyz + mq.p1u1.xyz + mq.p2u2.xyz + mq.p3u3.xyz);
         if (length(centerWorld - u_CameraPos) > u_MaxCrossDist
-                || length(centerWorld.xz - u_CameraPos.xz) < u_MinCrossDist) {
+                || (!outsideVanillaVert && length(centerWorld.xz - u_CameraPos.xz) < u_MinCrossDist)) {
             continue;
         }
 

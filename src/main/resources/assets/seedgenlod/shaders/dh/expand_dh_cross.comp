@@ -74,6 +74,7 @@ uniform uint u_VanillaChunkMask[128];
 uniform uint u_VanillaLoadedMask[128];
 uniform float u_MinCrossDist;
 uniform float u_LoadedExcludeDist;
+uniform float u_VanillaVertCutoff;
 
 shared uint wgCrossTotal;
 shared uint wgCrossBase;
@@ -192,7 +193,9 @@ void main() {
     vec3 secOrigin = vec3(sec.originAndScale.xyz);
     vec2 secCenterXZ = secOrigin.xz + vec2(8.0);
     float secDistXZ = length(secCenterXZ - u_CameraPos.xz);
-    if (u_VanillaMaskEnabled != 0
+    float secVertGap = max(0.0, max(secOrigin.y - u_CameraPos.y, u_CameraPos.y - (secOrigin.y + 16.0)));
+    bool outsideVanillaVert = (u_ShadowPass == 0 && u_VanillaVertCutoff > 0.0 && secVertGap >= u_VanillaVertCutoff);
+    if (u_VanillaMaskEnabled != 0 && !outsideVanillaVert
             && (isVanillaChunkCovered(secChunkX, secChunkZ)
                 || ((u_ShadowPass != 0 || secDistXZ <= u_LoadedExcludeDist)
                     && isVanillaChunkLoaded(secChunkX, secChunkZ)))) {
@@ -238,7 +241,7 @@ void main() {
         vec3 normVec = vec3(0.0, 0.0, 1.0);
         if (isActive) {
             float dist3D = length(worldPos - u_CameraPos);
-            if (dist3D > u_MaxCrossDist || (u_ShadowPass == 0 && length(worldPos.xz - u_CameraPos.xz) < u_MinCrossDist)) {
+            if (dist3D > u_MaxCrossDist || (u_ShadowPass == 0 && !outsideVanillaVert && length(worldPos.xz - u_CameraPos.xz) < u_MinCrossDist)) {
                 isActive = false;
             } else {
                 if (face == 6u) {

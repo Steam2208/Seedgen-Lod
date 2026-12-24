@@ -220,7 +220,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         boolean includeCrossPlants = !Config.SPEC.isLoaded() || Config.RENDER_SMALL_PLANTS.get();
         int vanillaDistChunks = mc.options != null ? Math.max(2, mc.options.getEffectiveRenderDistance()) : 8;
         float loadedExcludeDist = Math.max(24.0f, (vanillaDistChunks - 1.25f) * 16.0f);
-        float minCrossDist = 16.0f;
+        float minCrossDist = Math.max(16.0f, vanillaCutoffBlocks);
         float focalPx = dev.seedgenlod.lod.LodQuadTree.computeEffectiveFocal(vanillaProj.m11(), h);
         // Scale cross-foliage draw distance by screen-space blade height (~3.5 px) so sub-pixel grass
         // does not flood heavy forward-lit TERRAIN_CUTOUT shaders, while spyglass/high-res stretches cleanly.
