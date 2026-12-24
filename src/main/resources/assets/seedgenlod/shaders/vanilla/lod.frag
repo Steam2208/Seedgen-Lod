@@ -94,6 +94,31 @@ bool isVanillaChunkCovered(int cx, int cz) {
     return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
 }
 
+vec3 sampleOpaqueAvg(vec2 atlasMin, vec2 atlasSize) {
+    // Alpha-weighted opaque sprite average prevents cutout leaves (rgba=0,0,0,0) from blackening mips
+    vec3 opaqueSum = vec3(0.0);
+    float opaqueWeight = 0.0;
+    const vec2 OFFSETS[4] = vec2[4](
+        vec2(0.25, 0.25),
+        vec2(0.75, 0.25),
+        vec2(0.25, 0.75),
+        vec2(0.75, 0.75)
+    );
+    for (int i = 0; i < 4; i++) {
+        vec4 s = textureLod(u_BlockAtlas, atlasMin + OFFSETS[i] * atlasSize, 0.0);
+        if (s.a >= 0.35) {
+            opaqueSum += s.rgb * s.a;
+            opaqueWeight += s.a;
+        }
+    }
+    vec4 centerSample = textureLod(u_BlockAtlas, atlasMin + vec2(0.5) * atlasSize, 0.0);
+    if (centerSample.a >= 0.35) {
+        opaqueSum += centerSample.rgb * centerSample.a;
+        opaqueWeight += centerSample.a;
+    }
+    return (opaqueWeight > 0.001) ? (opaqueSum / opaqueWeight) : centerSample.rgb;
+}
+
 void main() {
     bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && abs(v_WorldPos.y - u_CameraPos.y) >= u_VanillaVertCutoff);
     if (u_VanillaMaskEnabled != 0 && !outsideVanillaVert) {
@@ -141,34 +166,13 @@ void main() {
         vec2 uvGradScale = v_AtlasSize * 0.96;
         vec4 texel = textureGrad(u_BlockAtlas, atlasUV, rawDx * uvGradScale, rawDy * uvGradScale);
 
-        // Alpha-weighted opaque sprite average prevents cutout leaves (rgba=0,0,0,0) from blackening mips
-        vec3 opaqueSum = vec3(0.0);
-        float opaqueWeight = 0.0;
-        const vec2 OFFSETS[4] = vec2[4](
-            vec2(0.25, 0.25),
-            vec2(0.75, 0.25),
-            vec2(0.25, 0.75),
-            vec2(0.75, 0.75)
-        );
-        for (int i = 0; i < 4; i++) {
-            vec4 s = textureLod(u_BlockAtlas, v_AtlasMin + OFFSETS[i] * v_AtlasSize, 0.0);
-            if (s.a >= 0.35) {
-                opaqueSum += s.rgb * s.a;
-                opaqueWeight += s.a;
-            }
-        }
-        vec4 centerSample = textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.5) * v_AtlasSize, 0.0);
-        if (centerSample.a >= 0.35) {
-            opaqueSum += centerSample.rgb * centerSample.a;
-            opaqueWeight += centerSample.a;
-        }
-        vec3 opaqueAvg = (opaqueWeight > 0.001)
-            ? (opaqueSum / opaqueWeight)
-            : textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.5) * v_AtlasSize, 0.0).rgb;
-
+        bool hasOpaqueAvg = false;
+        vec3 opaqueAvg = vec3(0.0);
         if (!isTranslucentWater && texel.a < 0.4) {
             if (isOpaqueCube) {
                 // Never punch sky X-ray holes into full cubes whose neighbors were culled; shade inner canopy gaps instead
+                opaqueAvg = sampleOpaqueAvg(v_AtlasMin, v_AtlasSize);
+                hasOpaqueAvg = true;
                 texel = vec4(opaqueAvg * 0.56, 1.0);
             } else {
                 discard;
@@ -177,38 +181,48 @@ void main() {
         // True screen-space MIP anti-aliasing: crisp 16x16 textures when close/zoomed on LOD1..3, smooth mip only at sub-pixel range
         pxPerTexel = max(length(rawDx), length(rawDy)) * 16.0;
         float smoothAmt = (v_CrispTex == 0u) ? smoothstep(1.15, 4.25, pxPerTexel) : 0.0;
+        float detailMask = (v_LodLevel >= 0.5 && v_CrispTex == 0u && !isTranslucentWater)
+            ? (1.0 - smoothstep(0.9, 2.8, pxPerTexel))
+            : 0.0;
         // Clamp mip level to <= 2.0 (4x4 within each 16x16 sprite) so high-altitude LODs never bleed adjacent atlas sprites into gray
         float targetMip = clamp(v_LodLevel * 0.55 + log2(max(1.0, v_Dist / 96.0)) * 0.45, 0.0, 2.0);
         vec3 coarseRgb = texel.rgb;
-        if (smoothAmt > 0.001 || (v_LodLevel >= 0.5 && !isTranslucentWater)) {
+        if (smoothAmt > 0.001 || detailMask > 0.01) {
             vec4 mipCenter = textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.5) * v_AtlasSize, targetMip);
             if (mipCenter.a < 0.90) {
                 // Cutout/foliage texture: blend toward clean alpha-weighted solid average instead of black-alpha mips
+                if (!hasOpaqueAvg) {
+                    opaqueAvg = sampleOpaqueAvg(v_AtlasMin, v_AtlasSize);
+                }
                 coarseRgb = opaqueAvg;
             } else {
-                vec3 quarterAvg = (
-                    textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.25, 0.25) * v_AtlasSize, min(2.0, targetMip)).rgb +
-                    textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.75, 0.25) * v_AtlasSize, min(2.0, targetMip)).rgb +
-                    textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.25, 0.75) * v_AtlasSize, min(2.0, targetMip)).rgb +
-                    textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.75, 0.75) * v_AtlasSize, min(2.0, targetMip)).rgb
-                ) * 0.25;
-                coarseRgb = mix(quarterAvg, mipCenter.rgb,
-                        clamp((v_LodLevel - 1.0) * 0.35 + smoothstep(128.0, 512.0, v_Dist) * 0.65, 0.0, 1.0));
+                float centerWeight = clamp((v_LodLevel - 1.0) * 0.35 + smoothstep(128.0, 512.0, v_Dist) * 0.65, 0.0, 1.0);
+                if (smoothAmt > 0.001 && centerWeight < 0.99) {
+                    float qMip = min(2.0, targetMip);
+                    vec3 quarterAvg = (
+                        textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.25, 0.25) * v_AtlasSize, qMip).rgb +
+                        textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.75, 0.25) * v_AtlasSize, qMip).rgb +
+                        textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.25, 0.75) * v_AtlasSize, qMip).rgb +
+                        textureLod(u_BlockAtlas, v_AtlasMin + vec2(0.75, 0.75) * v_AtlasSize, qMip).rgb
+                    ) * 0.25;
+                    coarseRgb = mix(quarterAvg, mipCenter.rgb, centerWeight);
+                } else {
+                    coarseRgb = mipCenter.rgb;
+                }
             }
-            texel.rgb = mix(texel.rgb, coarseRgb, smoothAmt);
+            if (smoothAmt > 0.001) {
+                texel.rgb = mix(texel.rgb, coarseRgb, smoothAmt);
+            }
         }
         baseColor.rgb *= texel.rgb;
 
         // Zero-cost id-style micro-bump & subtle voxel seam bevel on close/zoomed coarse LODs
-        if (v_LodLevel >= 0.5 && v_CrispTex == 0u && !isTranslucentWater) {
-            float detailMask = 1.0 - smoothstep(0.9, 2.8, pxPerTexel);
-            if (detailMask > 0.01) {
-                const vec3 LUMA = vec3(0.299, 0.587, 0.114);
-                float bump = clamp((dot(texel.rgb, LUMA) - dot(coarseRgb, LUMA)) * 0.42, -0.09, 0.09);
-                float seamDist = min(min(uvSample.x, 1.0 - uvSample.x), min(uvSample.y, 1.0 - uvSample.y));
-                float seamAo = smoothstep(0.0, 0.09, seamDist);
-                baseColor.rgb *= (1.0 + bump * detailMask) * mix(1.0, 0.96 + 0.04 * seamAo, detailMask);
-            }
+        if (detailMask > 0.01) {
+            const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+            float bump = clamp((dot(texel.rgb, LUMA) - dot(coarseRgb, LUMA)) * 0.42, -0.09, 0.09);
+            float seamDist = min(min(uvSample.x, 1.0 - uvSample.x), min(uvSample.y, 1.0 - uvSample.y));
+            float seamAo = smoothstep(0.0, 0.09, seamDist);
+            baseColor.rgb *= (1.0 + bump * detailMask) * mix(1.0, 0.96 + 0.04 * seamAo, detailMask);
         }
         if (isOpaqueCube || v_Color.a > 0.99) {
             baseColor.a = 1.0;

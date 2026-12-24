@@ -51,6 +51,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
     private int vanillaDepthW = 0;
     private int vanillaDepthH = 0;
     private int vanillaDepthFormat = 0;
+    private int vanillaDepthSrcTexId = 0;
     private boolean vanillaDepthFboComplete = false;
 
     private boolean hasVanillaLodDepth = false;
@@ -128,7 +129,8 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             RenderSystem.depthFunc(GL11C.GL_LEQUAL);
             RenderSystem.depthMask(true);
             RenderSystem.enableCull();
-            RenderSystem.enableBlend();
+            // Disable color blending for opaque terrain & cutout models to avoid redundant RMW bandwidth
+            RenderSystem.disableBlend();
             RenderSystem.defaultBlendFunc();
 
             renderShader.bind();
@@ -194,6 +196,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                 GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getIndirectCmdSsbo());
                 GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, arena.getDrawCounterSsbo());
                 GL20C.glUniform1i(renderPassLoc, 1);
+                RenderSystem.enableBlend();
                 GL11C.glDepthMask(false);
                 GL11C.glDisable(GL11C.GL_CULL_FACE);
                 GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
@@ -226,6 +229,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                     renderShader.bind();
                     GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getIndirectCmdSsbo());
                     GL20C.glUniform1i(renderPassLoc, 1);
+                    RenderSystem.enableBlend();
                     GL11C.glDepthMask(false);
                     GL11C.glDisable(GL11C.GL_CULL_FACE);
                     GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
@@ -248,6 +252,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             GL11C.glPolygonOffset(0.0f, 0.0f);
             GL11C.glEnable(GL11C.GL_CULL_FACE);
             GL11C.glDepthMask(true);
+            RenderSystem.enableBlend();
             if (gl46) {
                 GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, 0);
             }
@@ -415,35 +420,38 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         int prevTex2D = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
         try {
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, mainDepthTex);
-            int fmt = GL11C.glGetTexLevelParameteri(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_TEXTURE_INTERNAL_FORMAT);
-            if (fmt <= 0) {
-                return false;
-            }
-            if (vanillaDepthFbo == 0 || w != vanillaDepthW || h != vanillaDepthH || fmt != vanillaDepthFormat) {
-                releaseVanillaDepthScratch();
-                vanillaDepthTex = GL11C.glGenTextures();
-                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, vanillaDepthTex);
-                boolean depthStencil24 = fmt == GL30C.GL_DEPTH24_STENCIL8;
-                boolean depthStencil32f = fmt == GL30C.GL_DEPTH32F_STENCIL8;
-                int uploadFmt = (depthStencil24 || depthStencil32f) ? GL30C.GL_DEPTH_STENCIL : GL11C.GL_DEPTH_COMPONENT;
-                int uploadType = depthStencil24 ? GL30C.GL_UNSIGNED_INT_24_8
-                        : (depthStencil32f ? GL30C.GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL11C.GL_FLOAT);
-                GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, fmt, w, h, 0,
-                        uploadFmt, uploadType, 0L);
-                GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
-                GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
+            if (vanillaDepthFbo == 0 || w != vanillaDepthW || h != vanillaDepthH || mainDepthTex != vanillaDepthSrcTexId) {
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, mainDepthTex);
+                int fmt = GL11C.glGetTexLevelParameteri(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_TEXTURE_INTERNAL_FORMAT);
+                if (fmt <= 0) {
+                    return false;
+                }
+                if (vanillaDepthFbo == 0 || w != vanillaDepthW || h != vanillaDepthH || fmt != vanillaDepthFormat) {
+                    releaseVanillaDepthScratch();
+                    vanillaDepthTex = GL11C.glGenTextures();
+                    GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, vanillaDepthTex);
+                    boolean depthStencil24 = fmt == GL30C.GL_DEPTH24_STENCIL8;
+                    boolean depthStencil32f = fmt == GL30C.GL_DEPTH32F_STENCIL8;
+                    int uploadFmt = (depthStencil24 || depthStencil32f) ? GL30C.GL_DEPTH_STENCIL : GL11C.GL_DEPTH_COMPONENT;
+                    int uploadType = depthStencil24 ? GL30C.GL_UNSIGNED_INT_24_8
+                            : (depthStencil32f ? GL30C.GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL11C.GL_FLOAT);
+                    GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, fmt, w, h, 0,
+                            uploadFmt, uploadType, 0L);
+                    GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
+                    GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
 
-                vanillaDepthFbo = GL30C.glGenFramebuffers();
-                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, vanillaDepthFbo);
-                int attachment = (depthStencil24 || depthStencil32f)
-                        ? GL30C.GL_DEPTH_STENCIL_ATTACHMENT
-                        : GL30C.GL_DEPTH_ATTACHMENT;
-                GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, attachment, GL11C.GL_TEXTURE_2D, vanillaDepthTex, 0);
-                vanillaDepthFboComplete = GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) == GL30C.GL_FRAMEBUFFER_COMPLETE;
-                vanillaDepthW = w;
-                vanillaDepthH = h;
-                vanillaDepthFormat = fmt;
+                    vanillaDepthFbo = GL30C.glGenFramebuffers();
+                    GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, vanillaDepthFbo);
+                    int attachment = (depthStencil24 || depthStencil32f)
+                            ? GL30C.GL_DEPTH_STENCIL_ATTACHMENT
+                            : GL30C.GL_DEPTH_ATTACHMENT;
+                    GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, attachment, GL11C.GL_TEXTURE_2D, vanillaDepthTex, 0);
+                    vanillaDepthFboComplete = GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER) == GL30C.GL_FRAMEBUFFER_COMPLETE;
+                    vanillaDepthW = w;
+                    vanillaDepthH = h;
+                    vanillaDepthFormat = fmt;
+                }
+                vanillaDepthSrcTexId = mainDepthTex;
             }
             if (!vanillaDepthFboComplete) {
                 return false;
@@ -480,6 +488,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         vanillaDepthW = 0;
         vanillaDepthH = 0;
         vanillaDepthFormat = 0;
+        vanillaDepthSrcTexId = 0;
         vanillaDepthFboComplete = false;
     }
 
