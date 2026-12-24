@@ -8,11 +8,100 @@ import javax.annotation.Nullable;
  */
 public final class GazeFocusTracker {
     public static final float BASE_TAN_HALF_FOV_M11 = 1.428148f; // 70 deg reference FOV
+    public static final float DEFAULT_VIEW_ASPECT = 16.0f / 9.0f;
+    public static final int DEFAULT_VIEWPORT_HEIGHT_PX = 1080;
     public static final float MIN_ZOOM_RATIO_FOR_FOCUS = 2.2f;
     public static final long POST_ZOOM_PIN_GRACE_MS = 7_000L;
     public static final long RAYMARCH_INTERVAL_MS = 160L;
     public static final long AIM_DWELL_FOR_LOD0_MS = 80L;
     public static final double AIM_DEADBAND_BLOCKS = 32.0;
+
+    /**
+     * Forward sightline view cone used to smoothly sharpen LOD corridors during zoom/spyglass
+     * even when raymarching is sweeping or misses distant terrain.
+     */
+    public record ViewCone(
+            double originX,
+            double originY,
+            double originZ,
+            float dirX,
+            float dirY,
+            float dirZ,
+            float halfAngleRad,
+            float zoomFocalPx,
+            boolean allowLod0
+    ) {
+        public static final ViewCone INACTIVE = new ViewCone(
+                0.0, 0.0, 0.0, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, false);
+
+        public boolean isActive() {
+            double dirLenSq = (double) dirX * dirX + (double) dirY * dirY + (double) dirZ * dirZ;
+            return Float.isFinite(halfAngleRad) && halfAngleRad > 0.0f
+                    && Float.isFinite(zoomFocalPx) && zoomFocalPx > 0.0f
+                    && dirLenSq > 1e-6;
+        }
+
+        /**
+         * Conservative angular cone test against a world-space AABB using bounding sphere padding:
+         * {@code dot >= cos(min(PI, halfAngle + asin(min(1, radius / dist))))}.
+         */
+        public boolean containsNode(
+                double minX, double minY, double minZ,
+                double maxX, double maxY, double maxZ
+        ) {
+            if (!isActive()) {
+                return false;
+            }
+            double cx = (minX + maxX) * 0.5;
+            double cy = (minY + maxY) * 0.5;
+            double cz = (minZ + maxZ) * 0.5;
+            double hx = Math.abs(maxX - minX) * 0.5;
+            double hy = Math.abs(maxY - minY) * 0.5;
+            double hz = Math.abs(maxZ - minZ) * 0.5;
+            double radius = Math.sqrt(hx * hx + hy * hy + hz * hz);
+
+            double rx = cx - originX;
+            double ry = cy - originY;
+            double rz = cz - originZ;
+            double dist = Math.sqrt(rx * rx + ry * ry + rz * rz);
+            if (dist <= radius || dist < 1e-5) {
+                return true;
+            }
+            double dirLen = Math.sqrt((double) dirX * dirX + (double) dirY * dirY + (double) dirZ * dirZ);
+            if (dirLen < 1e-6) {
+                return false;
+            }
+            double dot = (rx * dirX + ry * dirY + rz * dirZ) / (dist * dirLen);
+            double angularPad = Math.asin(Math.min(1.0, radius / dist));
+            double totalHalfAngle = Math.min(Math.PI, halfAngleRad + angularPad);
+            return dot >= Math.cos(totalHalfAngle);
+        }
+
+        public static ViewCone fromZoom(
+                double camX, double camY, double camZ,
+                float lookX, float lookY, float lookZ,
+                float projM11, float aspect, int viewportHeightPx,
+                boolean isScoping, boolean allowLod0
+        ) {
+            if (!isZoomActive(isScoping, projM11)) {
+                return INACTIVE;
+            }
+            double lookLen = Math.sqrt((double) lookX * lookX + (double) lookY * lookY + (double) lookZ * lookZ);
+            if (lookLen < 1e-5) {
+                return INACTIVE;
+            }
+            float nx = (float) (lookX / lookLen);
+            float ny = (float) (lookY / lookLen);
+            float nz = (float) (lookZ / lookLen);
+
+            float effectiveZoom = computeZoomFactor(isScoping, projM11);
+            float effectiveM11 = effectiveZoom * BASE_TAN_HALF_FOV_M11;
+            float safeAspect = (Float.isFinite(aspect) && aspect > 0.1f) ? aspect : DEFAULT_VIEW_ASPECT;
+            float halfAngleRad = (float) Math.atan(Math.max(1.0f, safeAspect) / effectiveM11);
+            float zoomFocalPx = LodQuadTree.computeFocusLocalFocal(effectiveM11, viewportHeightPx);
+            return new ViewCone(camX, camY, camZ, nx, ny, nz, halfAngleRad, zoomFocalPx, allowLod0);
+        }
+    }
 
     @FunctionalInterface
     public interface HeightSampler {
@@ -20,6 +109,7 @@ public final class GazeFocusTracker {
     }
 
     private volatile LodQuadTree.FocusTarget activeFocus = LodQuadTree.FocusTarget.INACTIVE;
+    private volatile ViewCone activeCone = ViewCone.INACTIVE;
     private volatile int pinnedChunkX;
     private volatile int pinnedChunkZ;
     private volatile int pinnedRadiusChunks;
@@ -174,6 +264,7 @@ public final class GazeFocusTracker {
         if (!enabled) {
             this.zoomActiveNow = false;
             this.activeFocus = LodQuadTree.FocusTarget.INACTIVE;
+            this.activeCone = ViewCone.INACTIVE;
             this.lastHit = null;
             this.anchorX = Double.NaN;
             return LodQuadTree.FocusTarget.INACTIVE;
@@ -182,6 +273,7 @@ public final class GazeFocusTracker {
         this.zoomActiveNow = zooming;
         if (!zooming) {
             this.activeFocus = LodQuadTree.FocusTarget.INACTIVE;
+            this.activeCone = ViewCone.INACTIVE;
             this.lastHit = null;
             this.anchorX = Double.NaN;
             return LodQuadTree.FocusTarget.INACTIVE;
@@ -190,6 +282,7 @@ public final class GazeFocusTracker {
         double lookLen = Math.sqrt((double) lookX * lookX + (double) lookY * lookY + (double) lookZ * lookZ);
         if (lookLen < 1e-5) {
             this.activeFocus = LodQuadTree.FocusTarget.INACTIVE;
+            this.activeCone = ViewCone.INACTIVE;
             this.anchorX = Double.NaN;
             return LodQuadTree.FocusTarget.INACTIVE;
         }
@@ -225,6 +318,10 @@ public final class GazeFocusTracker {
             }
         }
         if (hit == null) {
+            // Keep forward ViewCone active during sky/ridge sweeps without locking a stale pin or LOD0 focus
+            this.activeCone = ViewCone.fromZoom(
+                    camX, camY, camZ, normLookX, normLookY, normLookZ,
+                    projM11, DEFAULT_VIEW_ASPECT, DEFAULT_VIEWPORT_HEIGHT_PX, isScoping, false);
             this.activeFocus = LodQuadTree.FocusTarget.INACTIVE;
             this.anchorX = Double.NaN;
             return LodQuadTree.FocusTarget.INACTIVE;
@@ -242,8 +339,13 @@ public final class GazeFocusTracker {
 
         float zoomFactor = computeZoomFactor(isScoping, projM11);
         float radiusBlocks = Math.max(24.0f, focusRadiusChunks * 16.0f);
+        ViewCone cone = ViewCone.fromZoom(
+                camX, camY, camZ, normLookX, normLookY, normLookZ,
+                projM11, DEFAULT_VIEW_ASPECT, DEFAULT_VIEWPORT_HEIGHT_PX, isScoping, allowLod0);
+        this.activeCone = cone;
         LodQuadTree.FocusTarget target = new LodQuadTree.FocusTarget(
-                true, hit[0], hit[1], hit[2], normLookX, normLookY, normLookZ, zoomFactor, radiusBlocks, allowLod0);
+                true, hit[0], hit[1], hit[2], normLookX, normLookY, normLookZ,
+                zoomFactor, radiusBlocks, allowLod0, cone);
         this.activeFocus = target;
         this.pinnedChunkX = ((int) Math.floor(hit[0])) >> 4;
         this.pinnedChunkZ = ((int) Math.floor(hit[2])) >> 4;
@@ -254,6 +356,10 @@ public final class GazeFocusTracker {
 
     public LodQuadTree.FocusTarget getActiveFocus() {
         return activeFocus;
+    }
+
+    public ViewCone getActiveCone() {
+        return activeCone;
     }
 
     public boolean isZoomActiveNow() {
@@ -277,6 +383,7 @@ public final class GazeFocusTracker {
 
     public void clear() {
         activeFocus = LodQuadTree.FocusTarget.INACTIVE;
+        activeCone = ViewCone.INACTIVE;
         pinnedRadiusChunks = 0;
         pinExpiresAtMs = 0L;
         zoomActiveNow = false;

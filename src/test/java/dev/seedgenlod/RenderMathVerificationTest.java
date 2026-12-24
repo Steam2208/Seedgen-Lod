@@ -1186,4 +1186,91 @@ final class RenderMathVerificationTest {
         assertEquals(0.0f, cov.getVerticalCutoffBlocks(), 1e-6f);
     }
 
+    @Test
+    void lodSectionMeshRevisionTracksMutationsAndSkipsCompaction() {
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x00777777;
+        try (LodSection sec = new LodSection(0, 0, 4, 0)) {
+            assertEquals(0L, sec.getMeshRevision(), "Initial meshRevision must be 0");
+            assertEquals(0L, sec.getRevision(), "Disk revision must remain untouched");
+
+            sec.set(1, 1, 1, stone, 1L);
+            long rev1 = sec.getMeshRevision();
+            assertEquals(true, rev1 > 0L, "Voxel write must bump meshRevision");
+            assertEquals(0L, sec.getRevision(), "Voxel write must not mutate disk revision");
+
+            assertFalse(sec.clearDirtyMeshIfUnchanged(0L), "Stale revision must not clear dirtyMesh");
+            assertEquals(true, sec.isDirtyMesh(), "dirtyMesh must remain true on stale clear attempt");
+            assertEquals(true, sec.clearDirtyMeshIfUnchanged(rev1), "Matching revision must clear dirtyMesh");
+            assertFalse(sec.isDirtyMesh(), "dirtyMesh must clear when revision matches");
+
+            sec.restoreDirtyMesh();
+            assertEquals(true, sec.isDirtyMesh(), "restoreDirtyMesh must set dirtyMesh");
+            assertEquals(rev1, sec.getMeshRevision(), "restoreDirtyMesh must not bump meshRevision");
+
+            sec.clearDirtyMesh();
+            sec.commitDenseToSvdag();
+            assertEquals(rev1, sec.getMeshRevision(), "Internal SVDAG compaction must not bump meshRevision");
+            assertFalse(sec.isDirtyMesh(), "Internal SVDAG compaction must not flip dirtyMesh");
+
+            sec.clear();
+            long rev2 = sec.getMeshRevision();
+            assertEquals(true, rev2 > rev1, "clear() must bump meshRevision");
+
+            sec.markDirtyMesh();
+            long rev3 = sec.getMeshRevision();
+            assertEquals(true, rev3 > rev2, "markDirtyMesh() must bump meshRevision");
+        }
+    }
+
+    @Test
+    void viewConeFromZoomAndContainsNodeGeometry() {
+        // Normal FOV / zero look vector returns INACTIVE
+        assertFalse(dev.seedgenlod.lod.GazeFocusTracker.ViewCone.fromZoom(
+                0, 80, 0, 0, 0, 1, 1.43f, 16f / 9f, 1080, false, true).isActive());
+        assertFalse(dev.seedgenlod.lod.GazeFocusTracker.ViewCone.fromZoom(
+                0, 80, 0, 0, 0, 0, 14.3f, 16f / 9f, 1080, true, true).isActive());
+
+        // Scoping enforces active cone even with unzoomed projM11
+        dev.seedgenlod.lod.GazeFocusTracker.ViewCone cone = dev.seedgenlod.lod.GazeFocusTracker.ViewCone.fromZoom(
+                0, 80, 0, 1, 0, 0, 1.43f, 16f / 9f, 1080, true, false);
+        assertEquals(true, cone.isActive());
+        assertFalse(cone.allowLod0());
+        assertEquals(true, cone.containsNode(900, 60, -16, 932, 100, 16), "On-axis node must be inside cone");
+        assertEquals(true, cone.containsNode(-10, 60, -10, 10, 100, 10), "Node enclosing origin must be inside cone");
+        assertFalse(cone.containsNode(-932, 60, -16, -900, 100, 16), "Behind-camera node must be outside cone");
+        assertFalse(cone.containsNode(500, 60, 800, 532, 100, 832), "Far off-axis node must be outside cone");
+
+        // Sky miss keeps activeCone with allowLod0 = false
+        dev.seedgenlod.lod.GazeFocusTracker tracker = new dev.seedgenlod.lod.GazeFocusTracker();
+        dev.seedgenlod.lod.LodQuadTree.FocusTarget target = tracker.update(
+                true, true, 14.3f, 0, 80, 0, 0, 1, 0, 2000f, 3, (wx, wz) -> 64, 100L, false, -64, 512);
+        assertFalse(target.active(), "Sky miss must still return inactive FocusTarget");
+        assertEquals(true, tracker.getActiveCone().isActive(), "Active zoom cone must persist on sky miss");
+        assertFalse(tracker.getActiveCone().allowLod0(), "Sky miss cone must keep allowLod0 disabled");
+        tracker.clear();
+        assertFalse(tracker.getActiveCone().isActive(), "clear() must reset activeCone");
+    }
+
+    @Test
+    void computeConeFocalBoostFalloffAndCap() {
+        dev.seedgenlod.lod.GazeFocusTracker.ViewCone cone = dev.seedgenlod.lod.GazeFocusTracker.ViewCone.fromZoom(
+                0, 80, 0, 1, 0, 0, 14.28148f, 16f / 9f, 1080, true, true);
+        float baseFocal = 770.0f;
+        float axial = dev.seedgenlod.lod.LodQuadTree.computeConeFocalBoost(
+                500, 60, -16, 532, 100, 16, baseFocal, cone);
+        float offAxisEdge = dev.seedgenlod.lod.LodQuadTree.computeConeFocalBoost(
+                500, 60, 60, 532, 100, 92, baseFocal, cone);
+        float outside = dev.seedgenlod.lod.LodQuadTree.computeConeFocalBoost(
+                500, 60, 800, 532, 100, 832, baseFocal, cone);
+        float farAxial = dev.seedgenlod.lod.LodQuadTree.computeConeFocalBoost(
+                4000, 60, -16, 4032, 100, 16, baseFocal, cone);
+
+        assertEquals(true, axial > offAxisEdge, "Axial cone boost must exceed edge boost");
+        assertEquals(true, offAxisEdge >= baseFocal, "Edge cone boost must stay >= baseFocal");
+        assertEquals(baseFocal, outside, 1e-4f, "Outside cone must return exact baseFocal");
+        assertEquals(true, axial > farAxial, "Distance attenuation past 1200m must taper boost");
+        assertEquals(true, axial <= dev.seedgenlod.lod.LodQuadTree.MAX_FOCUS_LOCAL_FOCAL_PIXELS,
+                "Cone boost must never exceed MAX_FOCUS_LOCAL_FOCAL_PIXELS");
+    }
+
 }

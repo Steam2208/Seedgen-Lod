@@ -35,16 +35,27 @@ public final class LodQuadTree {
             float lookZ,
             float zoomFactor,
             float focusRadiusBlocks,
-            boolean allowLod0
+            boolean allowLod0,
+            @Nullable GazeFocusTracker.ViewCone viewCone
     ) {
-        public static final FocusTarget INACTIVE = new FocusTarget(false, 0.0, 64.0, 0.0, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, false);
+        public static final FocusTarget INACTIVE = new FocusTarget(
+                false, 0.0, 64.0, 0.0, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, false, GazeFocusTracker.ViewCone.INACTIVE);
+
+        public FocusTarget(
+                boolean active, double x, double y, double z,
+                float lookX, float lookY, float lookZ,
+                float zoomFactor, float focusRadiusBlocks,
+                boolean allowLod0
+        ) {
+            this(active, x, y, z, lookX, lookY, lookZ, zoomFactor, focusRadiusBlocks, allowLod0, null);
+        }
 
         public FocusTarget(
                 boolean active, double x, double y, double z,
                 float lookX, float lookY, float lookZ,
                 float zoomFactor, float focusRadiusBlocks
         ) {
-            this(active, x, y, z, lookX, lookY, lookZ, zoomFactor, focusRadiusBlocks, true);
+            this(active, x, y, z, lookX, lookY, lookZ, zoomFactor, focusRadiusBlocks, true, null);
         }
     }
 
@@ -288,6 +299,102 @@ public final class LodQuadTree {
         float zoomScale = Math.max(1.0f, Math.min(18.0f, focus.zoomFactor()));
         double falloff = 1.0 - (focusDistXZ / (r + 1.0)) * 0.55;
         return 1.0f + (float) (falloff * (2.0 + zoomScale * 1.15));
+    }
+
+    /**
+     * Resolves an active {@link GazeFocusTracker.ViewCone} from {@code focusTarget} when present,
+     * or derives one directly from camera position, look vector, and zoom factor for legacy callers.
+     */
+    public static GazeFocusTracker.ViewCone deriveViewCone(
+            double camX, double camY, double camZ,
+            float effectiveFocal,
+            @Nullable FocusTarget focusTarget
+    ) {
+        if (focusTarget == null || !focusTarget.active()) {
+            return GazeFocusTracker.ViewCone.INACTIVE;
+        }
+        GazeFocusTracker.ViewCone explicit = focusTarget.viewCone();
+        if (explicit != null && explicit.isActive()) {
+            return explicit;
+        }
+        double lookLen = Math.sqrt(
+                (double) focusTarget.lookX() * focusTarget.lookX()
+                        + (double) focusTarget.lookY() * focusTarget.lookY()
+                        + (double) focusTarget.lookZ() * focusTarget.lookZ());
+        if (lookLen < 1e-5) {
+            return GazeFocusTracker.ViewCone.INACTIVE;
+        }
+        float zoomFactor = Math.max(1.0f, focusTarget.zoomFactor());
+        float projM11 = zoomFactor * GazeFocusTracker.BASE_TAN_HALF_FOV_M11;
+        float halfAngleRad = (float) Math.atan(GazeFocusTracker.DEFAULT_VIEW_ASPECT / projM11);
+        float baseFocal = Float.isFinite(effectiveFocal) && effectiveFocal > 0.0f
+                ? effectiveFocal
+                : REFERENCE_FOCAL_PIXELS;
+        float zoomFocalPx = Math.min(MAX_FOCUS_LOCAL_FOCAL_PIXELS, Math.max(baseFocal, baseFocal * zoomFactor));
+        return new GazeFocusTracker.ViewCone(
+                camX, camY, camZ,
+                (float) (focusTarget.lookX() / lookLen),
+                (float) (focusTarget.lookY() / lookLen),
+                (float) (focusTarget.lookZ() / lookLen),
+                halfAngleRad,
+                zoomFocalPx,
+                focusTarget.allowLod0()
+        );
+    }
+
+    public static boolean isNodeInViewCone(
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            @Nullable GazeFocusTracker.ViewCone cone
+    ) {
+        return cone != null && cone.containsNode(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /**
+     * Smoothly boosts effective focal length for nodes inside the forward zoom {@link GazeFocusTracker.ViewCone}
+     * with angular falloff and gentle far-range attenuation, bounded by {@link #MAX_FOCUS_LOCAL_FOCAL_PIXELS}.
+     */
+    public static float computeConeFocalBoost(
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            float baseFocal,
+            @Nullable GazeFocusTracker.ViewCone cone
+    ) {
+        if (cone == null || !cone.isActive() || !cone.containsNode(minX, minY, minZ, maxX, maxY, maxZ)) {
+            return baseFocal;
+        }
+        double cx = (minX + maxX) * 0.5;
+        double cy = (minY + maxY) * 0.5;
+        double cz = (minZ + maxZ) * 0.5;
+        double hx = Math.abs(maxX - minX) * 0.5;
+        double hy = Math.abs(maxY - minY) * 0.5;
+        double hz = Math.abs(maxZ - minZ) * 0.5;
+        double radius = Math.sqrt(hx * hx + hy * hy + hz * hz);
+
+        double rx = cx - cone.originX();
+        double ry = cy - cone.originY();
+        double rz = cz - cone.originZ();
+        double dist = Math.sqrt(rx * rx + ry * ry + rz * rz);
+        double dirLen = Math.sqrt(
+                (double) cone.dirX() * cone.dirX()
+                        + (double) cone.dirY() * cone.dirY()
+                        + (double) cone.dirZ() * cone.dirZ());
+        double dot = (dist < 1e-5 || dirLen < 1e-6)
+                ? 1.0
+                : Math.max(-1.0, Math.min(1.0, (rx * cone.dirX() + ry * cone.dirY() + rz * cone.dirZ()) / (dist * dirLen)));
+        double angle = Math.acos(dot);
+        double angularPad = Math.asin(Math.min(1.0, radius / Math.max(dist, 1e-5)));
+        double angularSpan = Math.min(Math.PI, cone.halfAngleRad() + angularPad);
+        double edgeNorm = angularSpan > 1e-5 ? Math.min(1.0, angle / angularSpan) : 0.0;
+        double angularWeight = 1.0 - 0.75 * (edgeNorm * edgeNorm);
+
+        double distFactor = dist <= 1200.0 ? 1.0 : (1.0 / (1.0 + (dist - 1200.0) / 4096.0));
+        double safeBase = Float.isFinite(baseFocal) && baseFocal > 0.0f ? baseFocal : REFERENCE_FOCAL_PIXELS;
+        double targetFocal = Math.min(MAX_FOCUS_LOCAL_FOCAL_PIXELS, Math.max(safeBase, cone.zoomFocalPx()));
+        return (float) Math.min(
+                MAX_FOCUS_LOCAL_FOCAL_PIXELS,
+                safeBase + (targetFocal - safeBase) * angularWeight * distFactor
+        );
     }
 
     public static int computeRootSpan(float maxLodDistBlocks) {
@@ -716,6 +823,14 @@ public final class LodQuadTree {
                 ? Math.min(effectiveFocal, REFERENCE_FOCAL_PIXELS)
                 : effectiveFocal;
         float sse = computeNodeSse(node.level, distToAabb3D, colFocal) * focusMult;
+        if (focusTarget != null && focusTarget.active() && (frustumPlanes == null || inFrustum)) {
+            GazeFocusTracker.ViewCone activeCone = deriveViewCone(camX, camY, camZ, effectiveFocal, focusTarget);
+            if (isNodeInViewCone(minX, nodeMinY, minZ, maxX, nodeMaxY, maxZ, activeCone)) {
+                float coneFocal = computeConeFocalBoost(
+                        minX, nodeMinY, minZ, maxX, nodeMaxY, maxZ, colFocal, activeCone);
+                sse = Math.max(sse, computeNodeSse(node.level, distToAabb3D, coneFocal));
+            }
+        }
         boolean wantsSplit = node.level > 0 && (node.wasSplit ? (sse >= mergeSseThreshold) : (sse > splitSseThreshold));
         if (vanillaCov == VanillaChunkCoverage.State.PARTIAL && node.level > 0) {
             // Always refine coarse nodes straddling the vanilla border so loaded chunks are suppressed cleanly
