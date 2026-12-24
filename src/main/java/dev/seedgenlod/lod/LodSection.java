@@ -11,6 +11,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Off-heap SVDAG-backed 16x16x16 voxel section at a given LOD level (0..7).
@@ -151,6 +152,7 @@ public final class LodSection implements AutoCloseable {
     private byte originFlags = ORIGIN_SEEDGEN;
     private long revision = 0L;
     private volatile long contentVersion = 0L;
+    private final AtomicLong meshRevision = new AtomicLong(0L);
     private volatile boolean dirtyMesh = true;
     private volatile boolean dirtyDisk = false;
     private volatile boolean closed = false;
@@ -405,7 +407,7 @@ public final class LodSection implements AutoCloseable {
             return false;
         }
         this.curveModelQuads = quads;
-        this.dirtyMesh = true;
+        markMeshChangedLocked();
         this.dirtyDisk = true;
         return true;
     }
@@ -441,7 +443,7 @@ public final class LodSection implements AutoCloseable {
             return false;
         }
         this.curveModelQuads = merged;
-        this.dirtyMesh = true;
+        markMeshChangedLocked();
         this.dirtyDisk = true;
         return true;
     }
@@ -507,7 +509,7 @@ public final class LodSection implements AutoCloseable {
                 hasBlockIds = false;
             }
             contentVersion++;
-            dirtyMesh = true;
+            markMeshChangedLocked();
             dirtyDisk = true;
             return;
         }
@@ -564,7 +566,7 @@ public final class LodSection implements AutoCloseable {
             hasSubBoxes = false;
             hasBlockIds = false;
             contentVersion++;
-            dirtyMesh = true;
+            markMeshChangedLocked();
             dirtyDisk = true;
             return;
         }
@@ -575,7 +577,7 @@ public final class LodSection implements AutoCloseable {
             pool.release(oldRef);
         }
         contentVersion++;
-        dirtyMesh = true;
+        markMeshChangedLocked();
         dirtyDisk = true;
     }
 
@@ -592,6 +594,16 @@ public final class LodSection implements AutoCloseable {
             long[] srcUvs,
             @Nullable int[] srcSubBoxes,
             @Nullable int[] srcBlockIds
+    ) {
+        fillFromArrayInternal(srcColors, srcUvs, srcSubBoxes, srcBlockIds, true);
+    }
+
+    private void fillFromArrayInternal(
+            int[] srcColors,
+            long[] srcUvs,
+            @Nullable int[] srcSubBoxes,
+            @Nullable int[] srcBlockIds,
+            boolean markChanged
     ) {
         if (closed || pool.isClosed()) {
             return;
@@ -615,8 +627,10 @@ public final class LodSection implements AutoCloseable {
             hasSubBoxes = false;
             hasBlockIds = false;
             contentVersion++;
-            dirtyMesh = true;
-            dirtyDisk = true;
+            if (markChanged) {
+                markMeshChangedLocked();
+                dirtyDisk = true;
+            }
             return;
         }
 
@@ -691,8 +705,10 @@ public final class LodSection implements AutoCloseable {
         this.hasSubBoxes = anySub;
         this.hasBlockIds = anyBid;
         this.contentVersion++;
-        this.dirtyMesh = true;
-        this.dirtyDisk = true;
+        if (markChanged) {
+            markMeshChangedLocked();
+            this.dirtyDisk = true;
+        }
     }
 
     /**
@@ -736,7 +752,7 @@ public final class LodSection implements AutoCloseable {
             this.hasSubBoxes = false;
             this.hasBlockIds = false;
             this.contentVersion++;
-            this.dirtyMesh = true;
+            markMeshChangedLocked();
             this.dirtyDisk = true;
             return;
         }
@@ -760,7 +776,7 @@ public final class LodSection implements AutoCloseable {
         this.hasSubBoxes = anySub;
         this.hasBlockIds = anyBid;
         this.contentVersion++;
-        this.dirtyMesh = true;
+        markMeshChangedLocked();
         this.dirtyDisk = true;
     }
 
@@ -780,12 +796,8 @@ public final class LodSection implements AutoCloseable {
             this.denseStaging = null;
             return false;
         }
-        boolean prevDirtyMesh = this.dirtyMesh;
-        boolean prevDirtyDisk = this.dirtyDisk;
         this.denseStaging = null;
-        fillFromArray(staged.colors, staged.uvs, staged.subBoxes, staged.blockIds);
-        this.dirtyMesh = prevDirtyMesh;
-        this.dirtyDisk = prevDirtyDisk;
+        fillFromArrayInternal(staged.colors, staged.uvs, staged.subBoxes, staged.blockIds, false);
         return true;
     }
 
@@ -912,11 +924,7 @@ public final class LodSection implements AutoCloseable {
             }
         }
         if (changed && denseStaging == null) {
-            boolean prevDirtyMesh = dirtyMesh;
-            boolean prevDirtyDisk = dirtyDisk;
-            fillFromArray(colors, uvs, subBoxes, blockIds);
-            this.dirtyMesh = prevDirtyMesh;
-            this.dirtyDisk = prevDirtyDisk;
+            fillFromArrayInternal(colors, uvs, subBoxes, blockIds, false);
         }
         return changed;
     }
@@ -1116,7 +1124,7 @@ public final class LodSection implements AutoCloseable {
             if (this.blockLights != null) {
                 this.blockLights = null;
                 this.contentVersion++;
-                this.dirtyMesh = true;
+                markMeshChangedLocked();
                 this.dirtyDisk = true;
                 return true;
             }
@@ -1130,7 +1138,7 @@ public final class LodSection implements AutoCloseable {
         }
         System.arraycopy(src, 0, this.blockLights, 0, VOLUME);
         this.contentVersion++;
-        this.dirtyMesh = true;
+        markMeshChangedLocked();
         this.dirtyDisk = true;
         return true;
     }
@@ -1154,7 +1162,7 @@ public final class LodSection implements AutoCloseable {
         if (packed2048 == null || packed2048.length != BLOCK_LIGHT_PACKED_BYTES) {
             if (this.blockLights != null) {
                 this.blockLights = null;
-                this.dirtyMesh = true;
+                markMeshChangedLocked();
             }
             return;
         }
@@ -1173,13 +1181,13 @@ public final class LodSection implements AutoCloseable {
         if (!any) {
             if (this.blockLights != null) {
                 this.blockLights = null;
-                this.dirtyMesh = true;
+                markMeshChangedLocked();
             }
             return;
         }
         if (this.blockLights == null || !Arrays.equals(this.blockLights, unpacked)) {
             this.blockLights = unpacked;
-            this.dirtyMesh = true;
+            markMeshChangedLocked();
         }
     }
 
@@ -1268,7 +1276,7 @@ public final class LodSection implements AutoCloseable {
                 this.skyLightUniform = -1;
                 this.skyLights = null;
                 this.contentVersion++;
-                this.dirtyMesh = true;
+                markMeshChangedLocked();
                 this.dirtyDisk = true;
             }
             return;
@@ -1287,7 +1295,7 @@ public final class LodSection implements AutoCloseable {
                 this.skyLightUniform = (byte) first;
                 this.skyLights = null;
                 this.contentVersion++;
-                this.dirtyMesh = true;
+                markMeshChangedLocked();
                 this.dirtyDisk = true;
             }
             return;
@@ -1302,7 +1310,7 @@ public final class LodSection implements AutoCloseable {
             this.skyLightUniform = -2;
             this.skyLights = packed;
             this.contentVersion++;
-            this.dirtyMesh = true;
+            markMeshChangedLocked();
             this.dirtyDisk = true;
         }
     }
@@ -1312,18 +1320,18 @@ public final class LodSection implements AutoCloseable {
             if (this.skyLightUniform != (byte) mode || this.skyLights != null) {
                 this.skyLightUniform = (byte) mode;
                 this.skyLights = null;
-                this.dirtyMesh = true;
+                markMeshChangedLocked();
             }
         } else if (mode == -2 && packed2048 != null && packed2048.length == SKY_LIGHT_PACKED_BYTES) {
             if (this.skyLightUniform != -2 || this.skyLights == null || !Arrays.equals(this.skyLights, packed2048)) {
                 this.skyLightUniform = -2;
                 this.skyLights = packed2048.clone();
-                this.dirtyMesh = true;
+                markMeshChangedLocked();
             }
         } else if (this.skyLightUniform != -1 || this.skyLights != null) {
             this.skyLightUniform = -1;
             this.skyLights = null;
-            this.dirtyMesh = true;
+            markMeshChangedLocked();
         }
     }
 
@@ -1480,21 +1488,26 @@ public final class LodSection implements AutoCloseable {
         curveQuadsBySource = null;
         nonEmptyCount = 0;
         contentVersion++;
-        dirtyMesh = true;
+        markMeshChangedLocked();
         dirtyDisk = true;
     }
 
     public synchronized void clear() {
+        boolean hadLights = blockLights != null || skyLightUniform != -1 || skyLights != null;
         clearVoxels();
         blockLights = null;
         skyLightUniform = -1;
         skyLights = null;
+        if (hadLights) {
+            markMeshChangedLocked();
+        }
     }
 
     @Override
     public synchronized void close() {
         closed = true;
         contentVersion++;
+        meshRevision.incrementAndGet();
         denseStaging = null;
         blockLights = null;
         skyLightUniform = -1;
@@ -1571,6 +1584,20 @@ public final class LodSection implements AutoCloseable {
         return contentVersion;
     }
 
+    /**
+     * Monotonic in-memory revision token bumped whenever mesh-affecting state changes
+     * (voxels, curve quads, light grids, clear, close, or explicit {@link #markDirtyMesh()}).
+     * Never serialized to disk; distinct from disk-cache {@link #getRevision()}.
+     */
+    public long getMeshRevision() {
+        return meshRevision.get();
+    }
+
+    private void markMeshChangedLocked() {
+        this.dirtyMesh = true;
+        this.meshRevision.incrementAndGet();
+    }
+
     public boolean isEmpty() {
         return nonEmptyCount <= 0 && !hasCurveModelQuads();
     }
@@ -1583,12 +1610,33 @@ public final class LodSection implements AutoCloseable {
         return dirtyMesh;
     }
 
-    public void clearDirtyMesh() {
+    public synchronized void clearDirtyMesh() {
         this.dirtyMesh = false;
     }
 
-    public void markDirtyMesh() {
+    /**
+     * Clears {@code dirtyMesh} only if {@link #getMeshRevision()} still equals {@code expectedMeshRevision}.
+     *
+     * @return {@code true} if {@code dirtyMesh} was cleared, {@code false} if a newer revision arrived first
+     */
+    public synchronized boolean clearDirtyMeshIfUnchanged(long expectedMeshRevision) {
+        if (this.meshRevision.get() != expectedMeshRevision) {
+            return false;
+        }
+        this.dirtyMesh = false;
+        return true;
+    }
+
+    /**
+     * Marks {@code dirtyMesh = true} without bumping {@link #getMeshRevision()},
+     * used when requeuing a stale-dropped mesh so neighbor revision checks cannot ping-pong.
+     */
+    public synchronized void restoreDirtyMesh() {
         this.dirtyMesh = true;
+    }
+
+    public synchronized void markDirtyMesh() {
+        markMeshChangedLocked();
     }
 
     public boolean isDirtyDisk() {

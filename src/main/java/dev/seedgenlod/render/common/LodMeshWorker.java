@@ -25,7 +25,12 @@ public final class LodMeshWorker {
     private static final int MAX_DIRTY_BATCH = 256;
     private static final int MAX_PENDING_UPLOADS = 1024;
 
-    private record ReadyMesh(LodGreedyMesher.SectionMeshData mesh, long epoch) {
+    private record ReadyMesh(
+            LodGreedyMesher.SectionMeshData mesh,
+            long epoch,
+            LodSection section,
+            long meshRevision
+    ) {
     }
 
     private static final class MeshTask implements Runnable {
@@ -50,6 +55,7 @@ public final class LodMeshWorker {
     private final ConcurrentHashMap<Long, Long> inFlightKeyEpochs = new ConcurrentHashMap<>();
     private final AtomicInteger inFlight = new AtomicInteger(0);
     private final AtomicLong worldEpoch = new AtomicLong(0L);
+    private final AtomicLong droppedStaleMeshes = new AtomicLong(0L);
     private final AtomicInteger activeWorkers = new AtomicInteger(0);
     private final Object quiesceLock = new Object();
     private final AtomicInteger loggedMeshErrors = new AtomicInteger(0);
@@ -161,8 +167,14 @@ public final class LodMeshWorker {
                     if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                         return;
                     }
+                    long capturedRev = section.getMeshRevision();
+                    long[] capturedNeighborRevs = captureNeighborRevisions(neighbors);
+                    if (!section.clearDirtyMeshIfUnchanged(capturedRev)) {
+                        droppedStaleMeshes.incrementAndGet();
+                        pyramid.requeueDirtyMesh(key);
+                        return;
+                    }
                     long t0 = System.nanoTime();
-                    section.clearDirtyMesh();
                     long[] caveCoveredMask = pyramid.computeCaveCoveredColumnMask(
                             section.lodLevel, section.sx, section.sy, section.sz);
                     long neighborBorderCaveMask = pyramid.computeNeighborBorderCaveMask(
@@ -176,12 +188,31 @@ public final class LodMeshWorker {
                     if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                         return;
                     }
+                    if (section.getMeshRevision() != capturedRev
+                            || haveNeighborsChanged(neighbors, capturedNeighborRevs)) {
+                        droppedStaleMeshes.incrementAndGet();
+                        section.restoreDirtyMesh();
+                        pyramid.requeueDirtyMesh(key);
+                        return;
+                    }
                     section.commitDenseToSvdag();
+                    boolean staleAtPublish = false;
                     synchronized (quiesceLock) {
-                        if (taskEpoch != worldEpoch.get()) {
+                        if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                             return;
                         }
-                        readyMeshes.add(new ReadyMesh(mesh, taskEpoch));
+                        if (section.getMeshRevision() != capturedRev
+                                || haveNeighborsChanged(neighbors, capturedNeighborRevs)) {
+                            staleAtPublish = true;
+                        } else {
+                            readyMeshes.add(new ReadyMesh(mesh, taskEpoch, section, capturedRev));
+                        }
+                    }
+                    if (staleAtPublish) {
+                        droppedStaleMeshes.incrementAndGet();
+                        section.restoreDirtyMesh();
+                        pyramid.requeueDirtyMesh(key);
+                        return;
                     }
                     double meshMs = (System.nanoTime() - t0) / 1_000_000.0;
                     double prev = avgMeshMs;
@@ -250,8 +281,20 @@ public final class LodMeshWorker {
             }
             LodGreedyMesher.SectionMeshData mesh = entry.mesh();
             long secKey = LodWorldPyramid.packKey(mesh.lodLevel(), mesh.sx(), mesh.sy(), mesh.sz());
-            if (pyramid.getSection(secKey) == null) {
+            LodSection current = pyramid.getSection(secKey);
+            if (current == null) {
                 pyramid.markSectionMeshCompleted(secKey);
+                continue;
+            }
+            if (current != entry.section() || current.isClosed()
+                    || current.getMeshRevision() != entry.meshRevision()) {
+                droppedStaleMeshes.incrementAndGet();
+                if (!current.isClosed()) {
+                    current.restoreDirtyMesh();
+                    pyramid.requeueDirtyMesh(secKey);
+                } else {
+                    pyramid.markSectionMeshCompleted(secKey);
+                }
                 continue;
             }
             arena.uploadSectionMesh(mesh);
@@ -295,6 +338,29 @@ public final class LodMeshWorker {
 
     public long getWorldEpoch() {
         return worldEpoch.get();
+    }
+
+    public long getDroppedStaleMeshes() {
+        return droppedStaleMeshes.get();
+    }
+
+    private static long[] captureNeighborRevisions(LodSection[] neighbors) {
+        long[] revs = new long[neighbors.length];
+        for (int i = 0; i < neighbors.length; i++) {
+            LodSection n = neighbors[i];
+            revs[i] = n != null ? n.getMeshRevision() : Long.MIN_VALUE;
+        }
+        return revs;
+    }
+
+    private static boolean haveNeighborsChanged(LodSection[] neighbors, long[] capturedRevs) {
+        for (int i = 0; i < neighbors.length; i++) {
+            LodSection n = neighbors[i];
+            if (n != null && (n.isClosed() || n.getMeshRevision() != capturedRevs[i])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public int getReadyMeshCount() {
