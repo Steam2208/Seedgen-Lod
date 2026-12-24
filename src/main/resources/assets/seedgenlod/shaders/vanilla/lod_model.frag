@@ -16,11 +16,25 @@ uniform float u_FogStart;
 uniform float u_FogEnd;
 uniform int u_HasLightMap;
 uniform float u_SkyBrightness;
+uniform float u_VanillaCutoff;
+uniform float u_TransitionWidth;
+uniform vec3 u_CameraPos;
 uniform int u_VanillaMaskEnabled;
 uniform ivec2 u_VanillaMaskOrigin;
 uniform uint u_VanillaChunkMask[128];
+uniform float u_VanillaVertCutoff;
 
 out vec4 fragColor;
+
+float bayer4x4(ivec2 p) {
+    const float m[16] = float[16](
+         0.0,  8.0,  2.0, 10.0,
+        12.0,  4.0, 14.0,  6.0,
+         3.0, 11.0,  1.0,  9.0,
+        15.0,  7.0, 13.0,  5.0
+    );
+    return (m[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0;
+}
 
 bool isVanillaChunkCovered(int cx, int cz) {
     int dx = cx - u_VanillaMaskOrigin.x;
@@ -33,7 +47,8 @@ bool isVanillaChunkCovered(int cx, int cz) {
 }
 
 void main() {
-    if (u_VanillaMaskEnabled != 0) {
+    bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && abs(v_WorldPos.y - u_CameraPos.y) >= u_VanillaVertCutoff);
+    if (u_VanillaMaskEnabled != 0 && !outsideVanillaVert) {
         ivec2 cXZ = ivec2(floor(v_WorldPos.xz)) >> 4;
         if (isVanillaChunkCovered(cXZ.x, cXZ.y)) {
             discard;
@@ -43,6 +58,15 @@ void main() {
         float vanillaDepth = texelFetch(u_VanillaDepth, ivec2(gl_FragCoord.xy), 0).r;
         if (vanillaDepth < 0.99995) {
             discard;
+        }
+        if (!outsideVanillaVert && u_TransitionWidth > 0.5 && u_VanillaCutoff > 16.0) {
+            float radialXZ = length(v_WorldPos.xz - u_CameraPos.xz);
+            if (radialXZ < u_VanillaCutoff) {
+                float fade = clamp((radialXZ - (u_VanillaCutoff - u_TransitionWidth)) / u_TransitionWidth, 0.0, 1.0);
+                if (fade <= bayer4x4(ivec2(gl_FragCoord.xy))) {
+                    discard;
+                }
+            }
         }
     }
 

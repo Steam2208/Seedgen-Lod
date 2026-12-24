@@ -397,6 +397,8 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_FogStart"), fogStart);
         GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_FogEnd"), fogEnd);
         GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_SkyBrightness"), ctx.skyBrightness());
+        GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_VanillaCutoff"), ctx.vanillaCutoffBlocks());
+        GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_TransitionWidth"), ctx.transitionWidth());
         FrustumHiZStage.uploadVanillaChunkMask(modelRenderShader, ctx.vanillaCoverage());
 
         GL11C.glDepthMask(true);
