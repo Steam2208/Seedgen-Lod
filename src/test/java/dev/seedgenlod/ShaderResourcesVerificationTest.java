@@ -314,8 +314,9 @@ final class ShaderResourcesVerificationTest {
                 "LodColumnIngestor must avoid tagging open ground/logs below floating-island air gaps as TAG_CAVE_OPAQUE");
         String rendererSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/render/vanilla/LodRenderer.java"));
         assertEquals(true, rendererSrc.contains("boolean inOpenAir = ShadowPipeline.computeCaveSuppressFactor(")
-                        && rendererSrc.contains("boolean caveVerticalFallback = undergroundCam"),
-                "LodRenderer must not trigger undergroundCam or caveVerticalFallback in open air under floating islands");
+                        && rendererSrc.contains("boolean caveVerticalFallback = vanillaDistChunks >= 2")
+                        && rendererSrc.contains("(mc.level.getMaxBuildHeight() - camPos.y) > safeVanillaVertDist"),
+                "LodRenderer must keep undergroundCam gated by inOpenAir while enabling 3D vanillaVertCutoff whenever world vertical bounds exceed safeVanillaVertDist");
         try (var vanIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag")) {
             assertNotNull(vanIn);
             String vanSrc = new String(vanIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);

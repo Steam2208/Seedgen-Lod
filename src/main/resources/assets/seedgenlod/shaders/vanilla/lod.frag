@@ -123,7 +123,7 @@ void main() {
     bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && abs(v_WorldPos.y - u_CameraPos.y) >= u_VanillaVertCutoff);
     if (u_VanillaMaskEnabled != 0 && !outsideVanillaVert) {
         ivec2 cXZ = ivec2(floor(v_WorldPos.xz)) >> 4;
-        if ((v_LodLevel >= 0.5 || v_CrispTex != 0u) && isVanillaChunkCovered(cXZ.x, cXZ.y)) {
+        if (isVanillaChunkCovered(cXZ.x, cXZ.y)) {
             discard;
         }
     }
