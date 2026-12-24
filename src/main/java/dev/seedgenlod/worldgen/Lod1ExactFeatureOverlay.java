@@ -228,9 +228,16 @@ final class Lod1ExactFeatureOverlay {
                             }
                         }
                         int waterTopY = chunkWaterTops[colIdx];
-                        int fluidId = (useOrigeon && chunkOrigeonLava[colIdx]) ? origeonLavaId : engine.waterId;
+                        boolean isLavaCol = useOrigeon && chunkOrigeonLava[colIdx];
+                        int wx = baseWx + lx;
+                        int wz = baseWz + lz;
+                        boolean freezeTop = !isLavaCol && waterTopY > sy
+                                && terrain.shouldSnowAt(wx, waterTopY + 1, wz);
                         for (int y = Math.max(minBuildY, sy + 1); y <= waterTopY; y++) {
-                            CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, fluidId, bId);
+                            int id = isLavaCol
+                                    ? origeonLavaId
+                                    : ((freezeTop && y == waterTopY) ? engine.iceId : engine.waterId);
+                            CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, y, lz, id, bId);
                         }
                         if (useOrigeon && chunkOrigeonSpanCount[colIdx] > 0) {
                             int sCount = chunkOrigeonSpanCount[colIdx];
@@ -422,13 +429,15 @@ final class Lod1ExactFeatureOverlay {
                         }
                     }
                 }
-                if (highestY >= seaLevel - 1
-                        && (palette == null || !palette.isWaterTinted(highestId))
-                        && highestId != engine.waterId && highestId != engine.iceId
-                        && highestId != engine.snowLayerId && highestId != origeonLavaId
-                        && terrain.shouldSnowAt(wx, highestY + 1, wz)) {
-                    if (CoarseCaveCarver.getVoxel(blockSections, lx, highestY + 1, lz) == BlockPalette.AIR_ID) {
-                        CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestY + 1, lz, engine.snowLayerId, chunkBiomeIds[colIdx]);
+                if (highestY >= seaLevel - 1 && terrain.shouldSnowAt(wx, highestY + 1, wz)) {
+                    if (highestId == engine.waterId) {
+                        CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestY, lz, engine.iceId, chunkBiomeIds[colIdx]);
+                    } else if ((palette == null || !palette.isWaterTinted(highestId))
+                            && highestId != engine.iceId
+                            && highestId != engine.snowLayerId && highestId != origeonLavaId) {
+                        if (CoarseCaveCarver.getVoxel(blockSections, lx, highestY + 1, lz) == BlockPalette.AIR_ID) {
+                            CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestY + 1, lz, engine.snowLayerId, chunkBiomeIds[colIdx]);
+                        }
                     }
                 }
             }
