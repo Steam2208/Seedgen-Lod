@@ -418,7 +418,7 @@ public final class LodGreedyMesher {
                         if (isFaceVisible(color, neighbor, shapeId, targetTag, face)) {
                             int mIdx = v * SIZE + u;
                             int caveAtten = computeFaceSkyAttenuation(
-                                    secColors, neighborPlanes, sectionSkyLight, neighborSkyLightPlanes,
+                                    lodLevel, secColors, neighborPlanes, sectionSkyLight, neighborSkyLightPlanes,
                                     face, x, y, z, rawColor, shapeId,
                                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask);
                             int resolvedColor = (rawColor == LodSection.SOLID_INTERIOR_SENTINEL && caveAtten >= 14)
@@ -1047,9 +1047,31 @@ public final class LodGreedyMesher {
             @Nullable long[] caveCoveredMask,
             long neighborBorderCaveMask
     ) {
+        return computeFaceSkyAttenuation(
+                0, secColors, neighborPlanes, sectionSkyLight, neighborSkyLightPlanes,
+                face, x, y, z, rawSelfColor, shapeId,
+                sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask);
+    }
+
+    private static int computeFaceSkyAttenuation(
+            int lodLevel,
+            int[] secColors,
+            @Nullable int[][] neighborPlanes,
+            @Nullable byte[] sectionSkyLight,
+            @Nullable byte[][] neighborSkyLightPlanes,
+            int face,
+            int x,
+            int y,
+            int z,
+            int rawSelfColor,
+            int shapeId,
+            boolean sectionHasCaveOpaque,
+            @Nullable long[] caveCoveredMask,
+            long neighborBorderCaveMask
+    ) {
         if (sectionSkyLight == null) {
             return computeCaveAttenuation(
-                    secColors, neighborPlanes, face, x, y, z, rawSelfColor,
+                    lodLevel, secColors, neighborPlanes, face, x, y, z, rawSelfColor,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask);
         }
         if (face < 0) {
@@ -1123,11 +1145,12 @@ public final class LodGreedyMesher {
             }
         }
         return computeCaveAttenuation(
-                secColors, neighborPlanes, face, x, y, z, rawSelfColor,
+                lodLevel, secColors, neighborPlanes, face, x, y, z, rawSelfColor,
                 sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask);
     }
 
     private static int computeCaveAttenuation(
+            int lodLevel,
             int[] secColors,
             @Nullable int[][] neighborPlanes,
             int face,
@@ -1165,7 +1188,7 @@ public final class LodGreedyMesher {
         }
 
         if ((face == FACE_POS_X || face == FACE_NEG_X || face == FACE_POS_Z || face == FACE_NEG_Z)
-                && isSideFacingOpenSky(face, x, y, z, selfTag, colCovered,
+                && isSideFacingOpenSky(lodLevel, face, x, y, z, selfTag, colCovered,
                         secColors, neighborPlanes, caveCoveredMask, neighborBorderCaveMask)) {
             return 0;
         }
@@ -1307,6 +1330,7 @@ public final class LodGreedyMesher {
     }
 
     private static boolean isSideFacingOpenSky(
+            int lodLevel,
             int face,
             int x,
             int y,
@@ -1352,7 +1376,9 @@ public final class LodGreedyMesher {
         }
         int[] adjPlane = neighborPlanes != null ? neighborPlanes[face] : null;
         if (adjPlane == null) {
-            return selfTag != LodSection.TAG_CAVE_OPAQUE && !colCovered;
+            // Coarse LOD2..7 walls with missing neighbor columns are ungenerated horizon edges,
+            // never enclosed underground cave walls — keep them lit instead of solid black bands.
+            return lodLevel >= 2 || (selfTag != LodSection.TAG_CAVE_OPAQUE && !colCovered);
         }
         for (int ny = y + 1; ny < SIZE; ny++) {
             int c = adjPlane[ny * SIZE + u];

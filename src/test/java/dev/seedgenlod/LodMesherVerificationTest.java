@@ -684,4 +684,39 @@ final class LodMesherVerificationTest {
         }
     }
 
+    @Test
+    void coarseOuterSideWallWithMissingNeighborIsNotPitchBlack() {
+        int caveStone = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x007A7A7A;
+        try (LodSection lod7 = new LodSection(7, 0, 0, 0);
+             LodSection lod0 = new LodSection(0, 0, 0, 0)) {
+            lod7.set(0, 2, 0, caveStone, 0L);
+            lod0.set(0, 2, 0, caveStone, 0L);
+
+            LodGreedyMesher.SectionMeshData coarseMesh = LodGreedyMesher.mesh(lod7, null);
+            boolean sawLitCoarseSide = false;
+            int[] cq = coarseMesh.packedQuads();
+            for (int i = 0; i < coarseMesh.quadCount(); i++) {
+                int w0 = cq[i * 4];
+                int face = (w0 >>> 20) & 0x7;
+                int atten = (w0 >>> 28) & 0xF;
+                if (face == LodGreedyMesher.FACE_NEG_X) {
+                    assertEquals(0, atten, "Coarse LOD7 outer side face with missing neighbor must not be darkened to cave black");
+                    sawLitCoarseSide = true;
+                }
+            }
+            assertEquals(true, sawLitCoarseSide);
+
+            LodGreedyMesher.SectionMeshData fineMesh = LodGreedyMesher.mesh(lod0, null);
+            int[] fq = fineMesh.packedQuads();
+            for (int i = 0; i < fineMesh.quadCount(); i++) {
+                int w0 = fq[i * 4];
+                int face = (w0 >>> 20) & 0x7;
+                int atten = (w0 >>> 28) & 0xF;
+                if (face == LodGreedyMesher.FACE_NEG_X) {
+                    assertEquals(14, atten, "LOD0 cave voxel with missing neighbor preserves cave attenuation");
+                }
+            }
+        }
+    }
+
 }
