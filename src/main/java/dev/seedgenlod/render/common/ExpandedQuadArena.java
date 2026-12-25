@@ -29,6 +29,7 @@ public final class ExpandedQuadArena {
     public static final int DRAW_BUFFER_BYTES = 64; // 4 uint counters/pad + 2 DrawElementsIndirectCommand (20B each)
     public static final long OPAQUE_CMD_OFFSET = 16L;
     public static final long WATER_CMD_OFFSET = 36L;
+    public static final int OVERFLOW_STREAK_THRESHOLD = 2;
 
     private boolean initialized = false;
     private boolean supported = true;
@@ -37,6 +38,10 @@ public final class ExpandedQuadArena {
     private int opaqueQuadCapacity = INITIAL_OPAQUE_QUADS;
     private int waterQuadCapacity = INITIAL_WATER_QUADS;
     private int eboQuadCapacity = INITIAL_OPAQUE_QUADS;
+
+    private int opaqueOverflowStreak = 0;
+    private int waterOverflowStreak = 0;
+    private boolean vramCapWarned = false;
 
     private int opaqueVbo = 0;
     private int waterVbo = 0;
@@ -140,6 +145,7 @@ public final class ExpandedQuadArena {
     public void pollAsyncCapacityFeedback() {
         long maxOpaqueNeeded = 0L;
         long maxWaterNeeded = 0L;
+        boolean anySignaled = false;
         for (int i = 0; i < 2; i++) {
             long fence = counterReadbackFences[i];
             if (fence == 0L) {
@@ -156,17 +162,53 @@ public final class ExpandedQuadArena {
                     GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);
                     maxOpaqueNeeded = Math.max(maxOpaqueNeeded, Integer.toUnsignedLong(readbackScratch.getInt(0)));
                     maxWaterNeeded = Math.max(maxWaterNeeded, Integer.toUnsignedLong(readbackScratch.getInt(4)));
+                    anySignaled = true;
                 }
             }
         }
 
-        int newOpaqueCap = DepthRangeMath.computeNextBufferCapacity(opaqueQuadCapacity, maxOpaqueNeeded, MAX_OPAQUE_QUADS_LIMIT);
-        int newWaterCap = DepthRangeMath.computeNextBufferCapacity(waterQuadCapacity, maxWaterNeeded, MAX_WATER_QUADS_LIMIT);
+        if (!anySignaled) {
+            return;
+        }
+
+        if (maxOpaqueNeeded > opaqueQuadCapacity && opaqueQuadCapacity < MAX_OPAQUE_QUADS_LIMIT) {
+            opaqueOverflowStreak++;
+        } else {
+            opaqueOverflowStreak = 0;
+        }
+        if (maxWaterNeeded > waterQuadCapacity && waterQuadCapacity < MAX_WATER_QUADS_LIMIT) {
+            waterOverflowStreak++;
+        } else {
+            waterOverflowStreak = 0;
+        }
+
+        int newOpaqueCap = (opaqueOverflowStreak >= OVERFLOW_STREAK_THRESHOLD)
+                ? DepthRangeMath.computeNextBufferCapacity(opaqueQuadCapacity, maxOpaqueNeeded, MAX_OPAQUE_QUADS_LIMIT)
+                : opaqueQuadCapacity;
+        int newWaterCap = (waterOverflowStreak >= OVERFLOW_STREAK_THRESHOLD)
+                ? DepthRangeMath.computeNextBufferCapacity(waterQuadCapacity, maxWaterNeeded, MAX_WATER_QUADS_LIMIT)
+                : waterQuadCapacity;
         if (newOpaqueCap == opaqueQuadCapacity && newWaterCap == waterQuadCapacity) {
             return;
         }
 
         int neededEboCap = Math.max(newOpaqueCap, newWaterCap);
+        long currentBytes = computeAllocatedBytes(opaqueQuadCapacity, waterQuadCapacity, eboQuadCapacity, vertexStrideBytes);
+        long candidateBytes = computeAllocatedBytes(newOpaqueCap, newWaterCap, Math.max(eboQuadCapacity, neededEboCap), vertexStrideBytes);
+        long availVram = LodGpuArena.queryAvailableVramBytes();
+        if (!canAffordExpansion(currentBytes, candidateBytes, availVram)) {
+            if (!vramCapWarned) {
+                vramCapWarned = true;
+                SeedgenLodMod.LOGGER.warn(
+                        "Skipping LOD quad buffer expansion to {} opaque / {} water quads (+{} MB) to preserve driver VRAM headroom ({} MB free)",
+                        newOpaqueCap, newWaterCap,
+                        Math.max(0L, candidateBytes - currentBytes) / (1024L * 1024L),
+                        availVram / (1024L * 1024L));
+            }
+            return;
+        }
+        vramCapWarned = false;
+
         boolean eboChanged = neededEboCap > eboQuadCapacity;
         if (eboChanged) {
             if (sharedEbo != 0) {
@@ -183,6 +225,7 @@ public final class ExpandedQuadArena {
             }
             opaqueVbo = allocateDeviceLocalVbo((long) newOpaqueCap * 4L * vertexStrideBytes);
             opaqueQuadCapacity = newOpaqueCap;
+            opaqueOverflowStreak = 0;
             SeedgenLodMod.LOGGER.info("Expanded opaque LOD quad buffer to {} quads (stride={}B, scene needed {})",
                     newOpaqueCap, vertexStrideBytes, maxOpaqueNeeded);
         }
@@ -194,6 +237,7 @@ public final class ExpandedQuadArena {
             }
             waterVbo = allocateDeviceLocalVbo((long) newWaterCap * 4L * vertexStrideBytes);
             waterQuadCapacity = newWaterCap;
+            waterOverflowStreak = 0;
             SeedgenLodMod.LOGGER.info("Expanded water LOD quad buffer to {} quads (stride={}B, scene needed {})",
                     newWaterCap, vertexStrideBytes, maxWaterNeeded);
         }
@@ -251,8 +295,49 @@ public final class ExpandedQuadArena {
     public int getDrawSsbo() { return drawSsbo; }
     public int getOpaqueQuadCapacity() { return opaqueQuadCapacity; }
     public int getWaterQuadCapacity() { return waterQuadCapacity; }
+    public int getEboQuadCapacity() { return eboQuadCapacity; }
+    public int getVertexStrideBytes() { return vertexStrideBytes; }
     public int getOpaqueLayoutVersion() { return opaqueLayoutVersion; }
     public int getWaterLayoutVersion() { return waterLayoutVersion; }
+
+    /**
+     * Returns actual GPU bytes currently allocated for opaque/water VBOs, shared quad EBO,
+     * and indirect draw SSBO. Returns {@code 0L} when uninitialized or unsupported.
+     */
+    public long getAllocatedMemoryBytes() {
+        if (!initialized || !supported) {
+            return 0L;
+        }
+        return computeAllocatedBytes(opaqueQuadCapacity, waterQuadCapacity, eboQuadCapacity, vertexStrideBytes);
+    }
+
+    /**
+     * Pure byte-size calculation for expanded quad arena GPU buffers.
+     */
+    public static long computeAllocatedBytes(int opaqueQuads, int waterQuads, int eboQuads, int vertexStrideBytes) {
+        long stride = Math.max(0L, vertexStrideBytes);
+        long opaqueBytes = Math.max(0L, opaqueQuads) * 4L * stride;
+        long waterBytes = Math.max(0L, waterQuads) * 4L * stride;
+        long eboBytes = Math.max(0L, eboQuads) * 6L * 4L;
+        return opaqueBytes + waterBytes + eboBytes + DRAW_BUFFER_BYTES;
+    }
+
+    /**
+     * Checks whether growing the expanded arena from {@code currentAllocatedBytes} to
+     * {@code candidateAllocatedBytes} preserves at least 50% of currently reported free VRAM.
+     * Returns {@code true} when {@code availableVramBytes <= 0} (driver does not report VRAM).
+     */
+    public static boolean canAffordExpansion(
+            long currentAllocatedBytes,
+            long candidateAllocatedBytes,
+            long availableVramBytes
+    ) {
+        long additionalBytes = candidateAllocatedBytes - currentAllocatedBytes;
+        if (additionalBytes <= 0L || availableVramBytes <= 0L) {
+            return true;
+        }
+        return additionalBytes <= (availableVramBytes / 2L);
+    }
 
     private static int createSharedQuadIndexBuffer(int maxQuads) {
         int ebo = GL15C.glGenBuffers();
@@ -302,6 +387,9 @@ public final class ExpandedQuadArena {
         }
         if (zeroDrawBuffer != null) { MemoryUtil.memFree(zeroDrawBuffer); zeroDrawBuffer = null; }
         if (readbackScratch != null) { MemoryUtil.memFree(readbackScratch); readbackScratch = null; }
+        opaqueOverflowStreak = 0;
+        waterOverflowStreak = 0;
+        vramCapWarned = false;
         initialized = false;
     }
 }

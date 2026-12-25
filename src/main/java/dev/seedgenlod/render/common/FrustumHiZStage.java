@@ -11,6 +11,7 @@ import org.lwjgl.opengl.GL13C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
+import org.lwjgl.opengl.GL33C;
 import org.lwjgl.opengl.GL42C;
 import org.lwjgl.opengl.GL43C;
 import org.lwjgl.system.MemoryUtil;
@@ -275,12 +276,47 @@ public final class FrustumHiZStage {
     }
 
     public void buildHiZPyramid(LodGpuProfiler gpuProfiler, int depthTex, int srcW, int srcH, Matrix4f vp, Vec3 camPos) {
+        buildHiZPyramid(gpuProfiler, depthTex, srcW, srcH, vp, camPos, 0, 1.0f, 4096.0f, 0.05f, 384.0f);
+    }
+
+    /**
+     * Builds the conservative MAX Hi-Z depth pyramid from {@code depthTex}. When
+     * {@code vanillaDepthTex > 0} (DH-compat mode where {@code DhDepthMaskPass} mode 1 resets
+     * vanilla-covered pixels to {@code 1.0}), pass 0 reprojects solid vanilla terrain depth into
+     * DH's {@code [dhNear, dhFar]} space so closer vanilla hills and walls keep occluding distant
+     * LODs instead of punching {@code 1.0} sky holes into the pyramid.
+     */
+    public void buildHiZPyramid(
+            LodGpuProfiler gpuProfiler,
+            int depthTex,
+            int srcW,
+            int srcH,
+            Matrix4f vp,
+            Vec3 camPos,
+            int vanillaDepthTex,
+            float dhNear,
+            float dhFar,
+            float vanNear,
+            float vanFar
+    ) {
         if (hiZShader == null || depthTex <= 0 || srcW < 4 || srcH < 4) {
             return;
         }
         int prevActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
         int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        int prevSampler0 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+        boolean useVanillaDepth = vanillaDepthTex > 0
+                && Float.isFinite(dhNear) && Float.isFinite(dhFar) && dhNear > 0.0f && dhFar > dhNear
+                && Float.isFinite(vanNear) && Float.isFinite(vanFar) && vanNear > 0.0f && vanFar > vanNear;
+        int prevTex1 = 0;
+        int prevSampler1 = 0;
+        if (useVanillaDepth) {
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+            prevTex1 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+            prevSampler1 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+        }
         boolean passBegun = false;
         try {
             if (!ensureHiZTarget(srcW, srcH)) {
@@ -292,8 +328,24 @@ public final class FrustumHiZStage {
 
             hiZShader.bind();
             GL20C.glUniform1i(hiZShader.getUniformLocation("u_DepthSrc"), 0);
+            int hasVanLoc = hiZShader.getUniformLocation("u_HasVanillaDepth");
+            if (hasVanLoc >= 0) {
+                GL20C.glUniform1i(hasVanLoc, useVanillaDepth ? 1 : 0);
+            }
+            if (useVanillaDepth) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+                GL33C.glBindSampler(1, 0);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, vanillaDepthTex);
+                GL20C.glUniform1i(hiZShader.getUniformLocation("u_VanillaDepthSrc"), 1);
+                GL20C.glUniform1f(hiZShader.getUniformLocation("u_DhNear"), dhNear);
+                GL20C.glUniform1f(hiZShader.getUniformLocation("u_DhFar"), dhFar);
+                GL20C.glUniform1f(hiZShader.getUniformLocation("u_VanNear"), vanNear);
+                GL20C.glUniform1f(hiZShader.getUniformLocation("u_VanFar"), vanFar);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            }
 
             // Mip 0: copy & downsample full-res opaque depth to half-res R32F Hi-Z base
+            GL33C.glBindSampler(0, 0);
             GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, depthTex);
             GL42C.glBindImageTexture(0, hiZTex, 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R32F);
             GL20C.glUniform1i(hiZShader.getUniformLocation("u_Pass"), 0);
@@ -326,8 +378,14 @@ public final class FrustumHiZStage {
             hiZValid = true;
         } finally {
             LodShaderProgram.unbind();
+            if (useVanillaDepth) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex1);
+                GL33C.glBindSampler(1, prevSampler1);
+            }
             GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
             GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex0);
+            GL33C.glBindSampler(0, prevSampler0);
             GL13C.glActiveTexture(prevActive);
             if (passBegun) {
                 gpuProfiler.endPass();

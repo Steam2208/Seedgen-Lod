@@ -191,30 +191,61 @@ public final class LodMemoryBudget {
             double sectionsPerLeaf,
             boolean expandedPipeline
     ) {
+        return fromMeasuredRuntime(
+                availableVramBytes,
+                allocatedArenaBytes,
+                0L,
+                bytesPerSection,
+                sectionsPerLeaf,
+                expandedPipeline
+        );
+    }
+
+    /**
+     * Builds a runtime-calibrated budget {@link Snapshot} from driver-reported available VRAM,
+     * current {@code LodGpuArena} allocation, current {@code ExpandedQuadArena} allocation,
+     * and EMA-measured geometry density.
+     *
+     * <p>Adding both {@code allocatedArenaBytes} and {@code allocatedExpandedBytes} to
+     * {@code availableVramBytes} yields an invariant total VRAM pool for SeedgenLOD so growth of
+     * the expansion arena never triggers a runaway feedback loop. Subtracting
+     * {@code allocatedExpandedBytes} from the safety-scaled pool ensures the section budget only
+     * consumes the VRAM actually remaining for resident arena storage, while keeping
+     * {@link #DEFAULT_EXPANDED_MULTIPLIER} as a modest margin for untracked shader scratch buffers.</p>
+     *
+     * <p>Returns {@link Snapshot#UNBOUNDED} when {@code availableVramBytes <= 0} so unknown GPUs
+     * are never artificially capped.</p>
+     */
+    public static Snapshot fromMeasuredRuntime(
+            long availableVramBytes,
+            long allocatedArenaBytes,
+            long allocatedExpandedBytes,
+            long bytesPerSection,
+            double sectionsPerLeaf,
+            boolean expandedPipeline
+    ) {
         if (availableVramBytes <= 0L) {
             return Snapshot.UNBOUNDED;
         }
-        long totalBudgetBytes = availableVramBytes + Math.max(0L, allocatedArenaBytes);
+        long safeArenaBytes = Math.max(0L, allocatedArenaBytes);
+        long safeExpandedBytes = Math.max(0L, allocatedExpandedBytes);
+        long totalBudgetBytes = availableVramBytes + safeArenaBytes + safeExpandedBytes;
+        long totalUsableBytes = (long) Math.floor((double) totalBudgetBytes * DEFAULT_SAFETY_FACTOR);
+        long arenaUsableBytes = Math.max(0L, totalUsableBytes - safeExpandedBytes);
         long safeBytesPerSection = bytesPerSection > 0L ? bytesPerSection : DEFAULT_BYTES_PER_SECTION;
         int effectiveLayers = (int) Math.max(1L, Math.round(
                 (Double.isFinite(sectionsPerLeaf) && sectionsPerLeaf >= 1.0) ? sectionsPerLeaf : 4.0));
         double expansionMultiplier = expandedPipeline ? DEFAULT_EXPANDED_MULTIPLIER : 1.0;
-        int maxSections = computeMaxSections(
-                totalBudgetBytes,
+        int maxSections = Math.max(1, computeMaxSections(
+                arenaUsableBytes > 0L ? arenaUsableBytes : 1L,
                 safeBytesPerSection,
                 expansionMultiplier,
-                DEFAULT_SAFETY_FACTOR
-        );
-        int maxActiveLeaves = computeMaxActiveLeaves(
-                totalBudgetBytes,
-                safeBytesPerSection,
-                expansionMultiplier,
-                DEFAULT_SAFETY_FACTOR,
-                effectiveLayers
-        );
+                1.0
+        ));
+        int maxActiveLeaves = Math.max(1, maxSections / effectiveLayers);
         return new Snapshot(
                 maxSections,
-                Math.max(1, maxActiveLeaves),
+                maxActiveLeaves,
                 totalBudgetBytes,
                 effectiveLayers,
                 expansionMultiplier

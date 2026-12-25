@@ -102,12 +102,13 @@ bool isOccludedByPrevHiZ(vec3 minWorld, vec3 maxWorld) {
     }
 
     // Any corner near or outside previous frame viewport must stay visible (conservative against fast camera turns and high FOV)
-    if (minNdc.x < -0.95 || maxNdc.x > 0.95 || minNdc.y < -0.95 || maxNdc.y > 0.95 || minNdc.z <= -1.0) {
+    if (minNdc.x < -0.95 || maxNdc.x > 0.95 || minNdc.y < -0.95 || maxNdc.y > 0.95 || minNdc.z <= -1.0 || minNdc.z >= 1.0) {
         return false;
     }
 
     float hiZScale = clamp(u_HiZRenderScale, 0.25, 1.0);
-    vec2 padUv = vec2(2.0) / vec2(u_HiZSize);
+    // 1 Hi-Z texel (~4 full-res px) padding absorbs TAA jitter and 0.5-block snapping without jumping 1-2 extra mip levels.
+    vec2 padUv = vec2(1.0) / vec2(u_HiZSize);
     vec2 minUv = clamp((minNdc.xy * 0.5 + 0.5) * hiZScale - padUv, vec2(0.0), vec2(hiZScale));
     vec2 maxUv = clamp((maxNdc.xy * 0.5 + 0.5) * hiZScale + padUv, vec2(0.0), vec2(hiZScale));
     float minZ = minNdc.z * 0.5 + 0.5;
@@ -124,7 +125,9 @@ bool isOccludedByPrevHiZ(vec3 minWorld, vec3 maxWorld) {
     float d11 = texelFetch(u_HiZTex, p11, mip).r;
     float occDepth = max(max(d00, d10), max(d01, d11));
 
-    float depthBias = mix(0.0004, 0.00003, smoothstep(0.95, 0.998, occDepth));
+    // Distance-invariant relative depth bias (~1.5% of occluder distance) works identically across near=1.0 and near=12.0.
+    // Floor 2e-6 stays >16x above float32 ULP near 1.0 so sky (1.0) and precision noise never false-occlude.
+    float depthBias = clamp((1.0 - occDepth) * 0.015, 0.000002, 0.0004);
     return minZ > occDepth + depthBias;
 }
 

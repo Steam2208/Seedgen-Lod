@@ -120,6 +120,7 @@ public final class LodRenderer {
     private int framesSinceLastCut = 999;
     private int framesSinceBudgetSample = 999;
     private long lastBudgetCapacityBytes = -1L;
+    private long lastBudgetExpandedBytes = -1L;
     private long emaBytesPerSection = 0L;
     private double emaSectionsPerLeaf = 0.0;
     private long lastAvailableVramBytes = -1L;
@@ -513,8 +514,20 @@ public final class LodRenderer {
                 sectionCount,
                 gpuProfiler,
                 shadowPipeline.getClipmap(),
-                (depthTex, w, h, customViewProj) -> frustumHiZStage.buildHiZPyramid(
-                        gpuProfiler, depthTex, w, h, customViewProj != null ? customViewProj : viewProj, camPos),
+                (depthTex, w, h, customViewProj) -> {
+                    Matrix4f vp = customViewProj != null ? customViewProj : viewProj;
+                    if (selection.mode() == PipelineSelector.Mode.DH_COMPAT) {
+                        frustumHiZStage.buildHiZPyramid(
+                                gpuProfiler, depthTex, w, h, vp, camPos,
+                                dhCompatPipeline.getLastVanillaDepthTex(),
+                                dhCompatPipeline.getLastDhNearPlane(),
+                                dhCompatPipeline.getLastDhFarPlane(),
+                                0.05f,
+                                dhCompatPipeline.getLastVanillaFarPlane());
+                    } else {
+                        frustumHiZStage.buildHiZPyramid(gpuProfiler, depthTex, w, h, vp, camPos);
+                    }
+                },
                 vanillaCoverage
         );
 
@@ -570,10 +583,12 @@ public final class LodRenderer {
     private void updateQuadTreeMemoryBudget(PipelineSelector.Mode mode, int worldMinY, int worldMaxY) {
         boolean expandedPipeline = (mode == PipelineSelector.Mode.IRIS_GBUFFER
                 || mode == PipelineSelector.Mode.DH_COMPAT);
+        long expandedBytes = expandedPipeline ? expandedQuadArena.getAllocatedMemoryBytes() : 0L;
         framesSinceBudgetSample++;
         boolean pipelineOrBoundsChanged = (worldMinY != lastBudgetMinY
                 || worldMaxY != lastBudgetMaxY
-                || expandedPipeline != lastBudgetExpanded);
+                || expandedPipeline != lastBudgetExpanded
+                || expandedBytes != lastBudgetExpandedBytes);
         if (!pipelineOrBoundsChanged && framesSinceBudgetSample < 60) {
             return;
         }
@@ -593,13 +608,15 @@ public final class LodRenderer {
             }
         }
 
-        long allocatedBytes = arena.getAllocatedMemoryBytes();
+        long allocatedArenaBytes = arena.getAllocatedMemoryBytes();
         dev.seedgenlod.lod.LodMemoryBudget.Snapshot budget = (availVram <= 0L)
                 ? dev.seedgenlod.lod.LodMemoryBudget.Snapshot.UNBOUNDED
                 : dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(
-                        availVram, allocatedBytes, emaBytesPerSection, emaSectionsPerLeaf, expandedPipeline);
+                        availVram, allocatedArenaBytes, expandedBytes,
+                        emaBytesPerSection, emaSectionsPerLeaf, expandedPipeline);
         quadTree.setMemoryBudget(budget);
         lastBudgetCapacityBytes = budget.geometryCapacityBytes();
+        lastBudgetExpandedBytes = expandedBytes;
         lastBudgetMinY = worldMinY;
         lastBudgetMaxY = worldMaxY;
         lastBudgetExpanded = expandedPipeline;
@@ -680,6 +697,7 @@ public final class LodRenderer {
         quadTree.setMemoryBudget(dev.seedgenlod.lod.LodMemoryBudget.Snapshot.UNBOUNDED);
         framesSinceBudgetSample = 999;
         lastBudgetCapacityBytes = -1L;
+        lastBudgetExpandedBytes = -1L;
         emaBytesPerSection = 0L;
         emaSectionsPerLeaf = 0.0;
         lastAvailableVramBytes = -1L;

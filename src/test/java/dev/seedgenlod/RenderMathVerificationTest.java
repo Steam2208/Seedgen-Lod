@@ -1386,4 +1386,91 @@ final class RenderMathVerificationTest {
         assertEquals(1.0f, dev.seedgenlod.lod.CoarseBands.computeFarFogFactor(Double.POSITIVE_INFINITY, fogStart, fogEnd), 1e-6f);
     }
 
+    @Test
+    void expandedQuadArenaMemoryAccountingAndVramGuardWorkAccurately() {
+        // 8M opaque @ 28B stride + 262k water @ 28B + 8M EBO (24B/quad) + 64B draw SSBO
+        long expected8mDh = 8_388_608L * 4L * 28L
+                + 262_144L * 4L * 28L
+                + 8_388_608L * 6L * 4L
+                + dev.seedgenlod.render.common.ExpandedQuadArena.DRAW_BUFFER_BYTES;
+        assertEquals(expected8mDh,
+                dev.seedgenlod.render.common.ExpandedQuadArena.computeAllocatedBytes(8_388_608, 262_144, 8_388_608, 28));
+
+        // 1M opaque + 262k water @ 52B Iris terrain stride
+        long expected1mIris = 1_048_576L * 4L * 52L
+                + 262_144L * 4L * 52L
+                + 1_048_576L * 6L * 4L
+                + dev.seedgenlod.render.common.ExpandedQuadArena.DRAW_BUFFER_BYTES;
+        assertEquals(expected1mIris,
+                dev.seedgenlod.render.common.ExpandedQuadArena.computeAllocatedBytes(1_048_576, 262_144, 1_048_576, 52));
+
+        // Unknown driver VRAM (<= 0) always permits growth up to static cap
+        long mb = 1024L * 1024L;
+        assertEquals(true, dev.seedgenlod.render.common.ExpandedQuadArena.canAffordExpansion(256L * mb, 512L * mb, -1L));
+        assertEquals(true, dev.seedgenlod.render.common.ExpandedQuadArena.canAffordExpansion(256L * mb, 512L * mb, 0L));
+
+        // Must preserve at least 50% of currently free VRAM
+        assertEquals(true, dev.seedgenlod.render.common.ExpandedQuadArena.canAffordExpansion(256L * mb, 512L * mb, 512L * mb));
+        assertFalse(dev.seedgenlod.render.common.ExpandedQuadArena.canAffordExpansion(256L * mb, 768L * mb, 800L * mb));
+        // Non-growing checks are always allowed
+        assertEquals(true, dev.seedgenlod.render.common.ExpandedQuadArena.canAffordExpansion(512L * mb, 512L * mb, 1L * mb));
+    }
+
+    @Test
+    void lodMemoryBudgetAccountsForExpandedArenaWithoutFeedbackLoop() {
+        long mb = 1024L * 1024L;
+        assertEquals(1.25, dev.seedgenlod.lod.LodMemoryBudget.DEFAULT_EXPANDED_MULTIPLIER, 1e-6);
+
+        // Unknown VRAM remains unbounded
+        assertEquals(true, dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(
+                -1L, 256L * mb, 512L * mb, 16_384L, 4.0, true).isUnbounded());
+
+        // Total VRAM pool stays strictly invariant when ExpandedQuadArena grows and free VRAM drops equally
+        var beforeExpand = dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(
+                2560L * mb, 300L * mb, 560L * mb, 16_384L, 4.0, true);
+        var afterExpand = dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(
+                2000L * mb, 300L * mb, 1120L * mb, 16_384L, 4.0, true);
+        assertEquals(beforeExpand.geometryCapacityBytes(), afterExpand.geometryCapacityBytes());
+        assertEquals(true, afterExpand.maxSections() < beforeExpand.maxSections(),
+                "Growing ExpandedQuadArena must reduce remaining resident section budget honestly");
+        assertEquals(true, afterExpand.maxSections() >= 1 && afterExpand.maxActiveLeaves() >= 1);
+
+        // Extreme expanded usage never deadlocks budget to 0 sections or 0 leaves
+        var extreme = dev.seedgenlod.lod.LodMemoryBudget.fromMeasuredRuntime(
+                64L * mb, 64L * mb, 2048L * mb, 16_384L, 4.0, true);
+        assertFalse(extreme.isUnbounded());
+        assertEquals(true, extreme.maxSections() >= 1);
+        assertEquals(true, extreme.maxActiveLeaves() >= 1);
+    }
+
+    @Test
+    void relativeHiZBiasAndVanillaToDhDepthReprojectionPreservePrecision() {
+        // Mirror cull.comp relative bias: clamp((1.0 - occDepth) * 0.015, 2e-6, 4e-4)
+        float dhNear = 1.0f, dhFar = 11878.4f;
+        float[] occDists = {200.0f, 500.0f, 1000.0f, 1500.0f, 2000.0f, 4000.0f};
+        for (float d : occDists) {
+            float occ = (dhFar * (d - dhNear)) / (d * (dhFar - dhNear));
+            float behind = (dhFar * ((d + 64.0f) - dhNear)) / ((d + 64.0f) * (dhFar - dhNear));
+            float relBias = Math.max(0.000002f, Math.min(0.0004f, (1.0f - occ) * 0.015f));
+            assertEquals(true, behind > occ + relBias,
+                    "At near=1.0, +64m behind occluder at " + d + "m must pass relative Hi-Z bias");
+        }
+        // Sky (1.0) must never occlude anything <= 1.0
+        float skyBias = Math.max(0.000002f, Math.min(0.0004f, (1.0f - 1.0f) * 0.015f));
+        assertFalse(1.0f > 1.0f + skyBias);
+
+        // Mirror hiz_downsample.comp reprojectVanillaDepthToDh
+        float vanNear = 0.05f, vanFar = 384.0f;
+        float prevDh = 0.0f;
+        for (float dist : new float[]{16.0f, 32.0f, 64.0f, 96.0f, 160.0f}) {
+            float vanD = (vanFar * (dist - vanNear)) / (dist * (vanFar - vanNear));
+            float linZ = (vanNear * vanFar) / Math.max(1e-6f, vanFar - vanD * (vanFar - vanNear));
+            float safeZ = Math.min(dhFar, linZ * 1.01f);
+            float dhD = (dhFar * (safeZ - dhNear)) / (safeZ * (dhFar - dhNear));
+            assertEquals(true, dhD > prevDh && dhD < 1.0f,
+                    "Reprojected vanilla depth must be monotonic and below sky at " + dist + "m");
+            prevDh = dhD;
+        }
+    }
+
 }

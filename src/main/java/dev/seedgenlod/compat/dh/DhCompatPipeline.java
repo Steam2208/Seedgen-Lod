@@ -62,7 +62,27 @@ public final class DhCompatPipeline implements LodRenderPipeline {
     private int cachedDepthW = 0;
     private int cachedDepthH = 0;
     private Vec3 frameCamPos = Vec3.ZERO;
+    private int lastVanillaDepthTex = 0;
+    private float lastVanillaFarPlane = 384.0f;
+    private float lastDhNearPlane = 1.0f;
+    private float lastDhFarPlane = 4096.0f;
     private final Matrix4f dhViewProjScratch = new Matrix4f();
+
+    public int getLastVanillaDepthTex() {
+        return lastVanillaDepthTex;
+    }
+
+    public float getLastVanillaFarPlane() {
+        return lastVanillaFarPlane;
+    }
+
+    public float getLastDhNearPlane() {
+        return lastDhNearPlane;
+    }
+
+    public float getLastDhFarPlane() {
+        return lastDhFarPlane;
+    }
 
     /**
      * Computes a section-aligned DH integer render origin Y safely below {@code minBuildHeight}
@@ -206,6 +226,10 @@ public final class DhCompatPipeline implements LodRenderPipeline {
 
         float vanillaFar = mc.gameRenderer != null ? mc.gameRenderer.getDepthFar() : 384.0f;
         SeedgenDhCompatBridge.updateFrameMatrices(vanillaProj, vanillaFar, lodHorizon, undergroundCam, vanillaCutoffBlocks);
+        lastVanillaDepthTex = irisDepthTex;
+        lastVanillaFarPlane = vanillaFar;
+        lastDhNearPlane = SeedgenDhCompatBridge.getNearPlane();
+        lastDhFarPlane = SeedgenDhCompatBridge.getFarPlane();
         int halfSpan = Math.max(4096, ((int) Math.ceil(lodHorizon / 1024.0) + 2) * 1024);
         int minBuildY = mc.level != null ? mc.level.getMinBuildHeight() : -64;
         dhOriginX = Mth.floor(camPos.x) - halfSpan;
@@ -578,6 +602,7 @@ public final class DhCompatPipeline implements LodRenderPipeline {
         cachedTaaScale = -1.0f;
         cachedDepthW = 0;
         cachedDepthH = 0;
+        lastVanillaDepthTex = 0;
         initialized = false;
     }
 }

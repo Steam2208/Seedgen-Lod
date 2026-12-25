@@ -4,6 +4,12 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(r32f, binding = 0) writeonly uniform image2D u_DstImage;
 uniform sampler2D u_DepthSrc;
+uniform sampler2D u_VanillaDepthSrc;
+uniform int u_HasVanillaDepth;
+uniform float u_DhNear;
+uniform float u_DhFar;
+uniform float u_VanNear;
+uniform float u_VanFar;
 uniform int u_Pass;     // 0 = mip0 from full-res opaque depth, 1 = downsample mip from prevMip
 uniform int u_SrcMip;
 uniform ivec2 u_SrcSize;
@@ -12,6 +18,25 @@ uniform ivec2 u_DstSize;
 float sanitizeOpaqueDepth(float d) {
     // Vanilla mask regions in iris_depth_mask (0.0) may include foliage/grass edges, so treat <= 1e-6 as non-occluding.
     return (d <= 0.000001) ? 1.0 : d;
+}
+
+float reprojectVanillaDepthToDh(float vanD) {
+    if (vanD <= 0.000001 || vanD >= 0.999999) {
+        return 1.0;
+    }
+    if (u_VanFar <= u_VanNear || u_DhFar <= u_DhNear) {
+        return 1.0;
+    }
+    float denom = max(1e-6, u_VanFar - vanD * (u_VanFar - u_VanNear));
+    float linZ = (u_VanNear * u_VanFar) / denom;
+    float minValidZ = max(u_DhNear * 1.05, 8.0);
+    if (linZ <= minValidZ || linZ >= u_DhFar) {
+        return 1.0;
+    }
+    // Slight conservative push (1%) protects thin vanilla border silhouettes against false culling.
+    float safeZ = min(u_DhFar, linZ * 1.01);
+    float dhD = (u_DhFar * (safeZ - u_DhNear)) / (safeZ * (u_DhFar - u_DhNear));
+    return clamp(dhD, 0.000002, 1.0);
 }
 
 void main() {
@@ -30,6 +55,9 @@ void main() {
         for (int y = sy0; y <= sy1; y++) {
             for (int x = sx0; x <= sx1; x++) {
                 float d = sanitizeOpaqueDepth(texelFetch(u_DepthSrc, ivec2(x, y), 0).r);
+                if (d >= 0.999999 && u_HasVanillaDepth != 0) {
+                    d = reprojectVanillaDepthToDh(texelFetch(u_VanillaDepthSrc, ivec2(x, y), 0).r);
+                }
                 maxD = max(maxD, d);
             }
         }
