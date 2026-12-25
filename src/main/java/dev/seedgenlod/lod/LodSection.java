@@ -309,34 +309,46 @@ public final class LodSection implements AutoCloseable {
         if (!hasBlockIds) {
             return new int[0];
         }
+        IntOpenHashSet set = new IntOpenHashSet();
+        collectDistinctBlockIds(set);
+        return set.isEmpty() ? new int[0] : set.toIntArray();
+    }
+
+    /**
+     * Collects all non-zero block IDs in this section into {@code out} (cleared first)
+     * without allocating a temporary set or array. Callers must invoke external callbacks
+     * only after releasing the section monitor.
+     */
+    public synchronized void collectDistinctBlockIds(IntOpenHashSet out) {
+        out.clear();
+        if (!hasBlockIds) {
+            return;
+        }
         if (denseStaging != null) {
             int[] bids = denseStaging.blockIds;
             if (bids == null) {
-                return new int[0];
+                return;
             }
-            IntOpenHashSet set = new IntOpenHashSet();
             for (int id : bids) {
                 if (id != 0) {
-                    set.add(id);
+                    out.add(id);
                 }
             }
-            return set.isEmpty() ? new int[0] : set.toIntArray();
+            return;
         }
         if (rootHandle == OffHeapSlabArena.NULL_HANDLE) {
-            return new int[0];
+            return;
         }
         long rootAddr = pool.getArena().addressOf(rootHandle);
         if (rootAddr == 0L) {
-            return new int[0];
+            return;
         }
-        IntOpenHashSet set = new IntOpenHashSet();
         for (int b = 0; b < BRICK_COUNT; b++) {
             long ref = MemoryUtil.memGetLong(rootAddr + ((long) b << 3));
             if (OffHeapSlabArena.isValidHandle(ref)) {
-                pool.collectDistinctBlockIds(ref, set);
+                pool.collectDistinctBlockIds(ref, out);
             }
         }
-        return set.isEmpty() ? new int[0] : set.toIntArray();
     }
 
     /**
@@ -1612,6 +1624,15 @@ public final class LodSection implements AutoCloseable {
 
     public synchronized void clearDirtyMesh() {
         this.dirtyMesh = false;
+    }
+
+    /**
+     * Atomically captures the current {@link #getMeshRevision()} and clears {@code dirtyMesh}.
+     */
+    public synchronized long captureRevisionAndClearDirtyMesh() {
+        long rev = this.meshRevision.get();
+        this.dirtyMesh = false;
+        return rev;
     }
 
     /**

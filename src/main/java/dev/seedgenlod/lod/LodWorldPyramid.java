@@ -109,9 +109,18 @@ public final class LodWorldPyramid implements AutoCloseable {
     private final ConcurrentHashMap<Long, LodSection> sections = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Long> colSyBounds = new ConcurrentHashMap<>();
     private final Set<Long> dirtyMeshKeys = ConcurrentHashMap.newKeySet();
+    @SuppressWarnings("unchecked")
+    private final ConcurrentLinkedQueue<Long>[] dirtyShellQueues = new ConcurrentLinkedQueue[] {
+            new ConcurrentLinkedQueue<>(),
+            new ConcurrentLinkedQueue<>(),
+            new ConcurrentLinkedQueue<>(),
+            new ConcurrentLinkedQueue<>(),
+            new ConcurrentLinkedQueue<>()
+    };
     private final ConcurrentHashMap<Long, Set<Long>> colPendingMeshKeys = new ConcurrentHashMap<>();
     private final Set<Long> dirtyDiskColumns = ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<Long> dirtyDiskQueue = new ConcurrentLinkedQueue<>();
+    private volatile long lastFallbackDirtyScanMs = 0L;
     private final Set<Long> explicitlyDeletedDiskColumns = ConcurrentHashMap.newKeySet();
     private final Set<Long> authoredChunks = ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<Long> pendingGpuEvictions = new ConcurrentLinkedQueue<>();
@@ -122,7 +131,13 @@ public final class LodWorldPyramid implements AutoCloseable {
 
     private volatile int priorityCenterChunkX = 0;
     private volatile int priorityCenterChunkZ = 0;
+    private volatile int dirtyBucketCenterX = 0;
+    private volatile int dirtyBucketCenterZ = 0;
+    private volatile boolean dirtyBucketsNeedRebucket = false;
     private volatile int seaLevel = 63;
+    private static final int DIRTY_FAST_SCAN_THRESHOLD = 1024;
+    private static final int DIRTY_REBUCKET_MOVE_CHUNKS = 4;
+    private static final ThreadLocal<int[]> BORDER_SLICE_SCRATCH = ThreadLocal.withInitial(() -> new int[256]);
     private final AtomicInteger minWorldY = new AtomicInteger(-64);
     private final AtomicInteger maxWorldY = new AtomicInteger(320);
 
@@ -172,6 +187,10 @@ public final class LodWorldPyramid implements AutoCloseable {
     public void setPriorityCenterChunk(int chunkX, int chunkZ) {
         this.priorityCenterChunkX = chunkX;
         this.priorityCenterChunkZ = chunkZ;
+        if (Math.max(Math.abs(chunkX - this.dirtyBucketCenterX), Math.abs(chunkZ - this.dirtyBucketCenterZ))
+                >= DIRTY_REBUCKET_MOVE_CHUNKS) {
+            this.dirtyBucketsNeedRebucket = true;
+        }
     }
 
     public int getSeaLevel() {
@@ -195,9 +214,20 @@ public final class LodWorldPyramid implements AutoCloseable {
     }
 
     void markSectionMeshDirty(long secKey) {
-        dirtyMeshKeys.add(secKey);
+        addDirtyMeshKeyInternal(secKey);
         long colKey = packKey(unpackLevel(secKey), unpackSx(secKey), 0, unpackSz(secKey));
         colPendingMeshKeys.computeIfAbsent(colKey, k -> ConcurrentHashMap.newKeySet()).add(secKey);
+    }
+
+    private void addDirtyMeshKeyInternal(long secKey) {
+        if (dirtyMeshKeys.add(secKey)) {
+            int dist = columnAabbDistChunks(secKey, this.priorityCenterChunkX, this.priorityCenterChunkZ);
+            dirtyShellQueues[dirtyShellIndex(dist)].offer(secKey);
+        }
+    }
+
+    private static int dirtyShellIndex(int distChunks) {
+        return (distChunks <= 4) ? 0 : ((distChunks <= 12) ? 1 : ((distChunks <= 28) ? 2 : ((distChunks <= 64) ? 3 : 4)));
     }
 
     @Nullable
@@ -257,7 +287,7 @@ public final class LodWorldPyramid implements AutoCloseable {
     }
 
     void addDirtyMeshKeyOnly(long secKey) {
-        dirtyMeshKeys.add(secKey);
+        addDirtyMeshKeyInternal(secKey);
     }
 
     void addDirtyDiskColumnRaw(long colKey) {
@@ -512,6 +542,17 @@ public final class LodWorldPyramid implements AutoCloseable {
         }
     }
 
+    private static boolean isClientLightReady(net.minecraft.world.level.chunk.LevelChunk levelChunk) {
+        if (levelChunk.isLightCorrect()) {
+            return true;
+        }
+        var level = levelChunk.getLevel();
+        if (level == null || level.getLightEngine() == null) {
+            return false;
+        }
+        return level.getLightEngine().lightOnInSection(SectionPos.of(levelChunk.getPos(), 0));
+    }
+
     /**
      * Captures a fast, thread-safe snapshot of a client chunk on the main thread (~30-50 us)
      * so full voxelization and LOD0..7 pyramid propagation can execute off-thread with zero FPS spikes.
@@ -538,7 +579,7 @@ public final class LodWorldPyramid implements AutoCloseable {
         if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
             curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
             neighborBorderOpaque = captureNeighborBorderOpaque(levelChunk, copied);
-            if (levelChunk.isLightCorrect()) {
+            if (isClientLightReady(levelChunk)) {
                 skyLightSections = captureLightSections(levelChunk, src.length, LightLayer.SKY);
                 neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, copied);
                 blockLightSections = captureLightSections(levelChunk, src.length, LightLayer.BLOCK);
@@ -758,7 +799,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                 }
                 curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
                 neighborBorderOpaque = captureNeighborBorderOpaque(levelChunk, chunk.getSections());
-                if (levelChunk.isLightCorrect()) {
+                if (isClientLightReady(levelChunk)) {
                     skyLightSections = captureLightSections(levelChunk, chunk.getSections().length, LightLayer.SKY);
                     neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, chunk.getSections());
                     blockLightSections = captureLightSections(levelChunk, chunk.getSections().length, LightLayer.BLOCK);
@@ -888,6 +929,9 @@ public final class LodWorldPyramid implements AutoCloseable {
 
     public Set<Long> drainDirtyMeshKeys(int maxCount) {
         if (dirtyMeshKeys.isEmpty() || maxCount <= 0) {
+            if (dirtyMeshKeys.isEmpty()) {
+                clearDirtyShellQueues();
+            }
             return Set.of();
         }
         int centerX = this.priorityCenterChunkX;
@@ -897,49 +941,129 @@ public final class LodWorldPyramid implements AutoCloseable {
         for (int i = 0; i < buckets.length; i++) {
             buckets[i].clear();
         }
-        // Unboxed O(N) 5-shell radial bucketing by column AABB distance: covering LOD4..7 columns around player stay responsive
-        for (Long boxed : dirtyMeshKeys) {
-            long k = boxed;
-            int dist = columnAabbDistChunks(k, centerX, centerZ);
-            int b = (dist <= 4) ? 0 : ((dist <= 12) ? 1 : ((dist <= 28) ? 2 : ((dist <= 64) ? 3 : 4)));
-            buckets[b].add(k);
+
+        // Small dirty sets or center moves rebuild shell queues once; steady-state large backlogs drain in O(batch)
+        if (dirtyBucketsNeedRebucket || dirtyMeshKeys.size() <= DIRTY_FAST_SCAN_THRESHOLD) {
+            return drainDirtyMeshKeysExact(maxCount, centerX, centerZ, buckets, dirtyBucketsNeedRebucket);
         }
 
         Set<Long> drained = new java.util.LinkedHashSet<>(Math.min(maxCount, 64));
-        for (int b = 0; b < buckets.length && drained.size() < maxCount; b++) {
+        int candidateCap = Math.max(maxCount * 4, DIRTY_FAST_SCAN_THRESHOLD);
+        for (int b = 0; b < dirtyShellQueues.length && drained.size() < maxCount; b++) {
+            ConcurrentLinkedQueue<Long> q = dirtyShellQueues[b];
             LongArrayList list = buckets[b];
+            int need = maxCount - drained.size();
+            Long boxed;
+            while (list.size() < candidateCap && (boxed = q.poll()) != null) {
+                long k = boxed;
+                if (dirtyMeshKeys.contains(k)) {
+                    list.add(k);
+                }
+            }
             if (list.isEmpty()) {
                 continue;
             }
-            if (list.size() > 1 && (list.size() <= 1024 || drained.size() + list.size() > maxCount)) {
-                list.sort((a, c) -> {
-                    int la = unpackLevel(a);
-                    int lc = unpackLevel(c);
-                    int da = columnAabbDistChunks(a, centerX, centerZ);
-                    int dc = columnAabbDistChunks(c, centerX, centerZ);
-                    int cmp = Integer.compare(da >> 2, dc >> 2);
-                    if (cmp != 0) return cmp;
-                    // Within the same shell, prioritize covering coarse parents (LOD7->4) before fine LOD0 flood
-                    cmp = Integer.compare((la >= 3 && da <= 16) ? -la : la, (lc >= 3 && dc <= 16) ? -lc : lc);
-                    if (cmp != 0) return cmp;
-                    cmp = Integer.compare(da, dc);
-                    if (cmp != 0) return cmp;
-                    cmp = Integer.compare(la, lc);
-                    if (cmp != 0) return cmp;
-                    cmp = Integer.compare(unpackSx(a), unpackSx(c));
-                    if (cmp != 0) return cmp;
-                    cmp = Integer.compare(unpackSz(a), unpackSz(c));
-                    return cmp != 0 ? cmp : Integer.compare(unpackSy(a), unpackSy(c));
-                });
+            if (list.size() > 1 && list.size() > need) {
+                sortDirtyBucket(list, centerX, centerZ);
             }
-            for (int i = 0; i < list.size() && drained.size() < maxCount; i++) {
+            int i = 0;
+            for (; i < list.size() && drained.size() < maxCount; i++) {
                 long k = list.getLong(i);
                 if (dirtyMeshKeys.remove(k)) {
                     drained.add(k);
                 }
             }
+            for (; i < list.size(); i++) {
+                long k = list.getLong(i);
+                if (dirtyMeshKeys.contains(k)) {
+                    q.offer(k);
+                }
+            }
+        }
+        if (drained.isEmpty() && !dirtyMeshKeys.isEmpty()) {
+            return drainDirtyMeshKeysExact(maxCount, centerX, centerZ, buckets, true);
         }
         return drained;
+    }
+
+    private Set<Long> drainDirtyMeshKeysExact(
+            int maxCount,
+            int centerX,
+            int centerZ,
+            LongArrayList[] buckets,
+            boolean rebuildShellQueues
+    ) {
+        if (rebuildShellQueues) {
+            clearDirtyShellQueues();
+            this.dirtyBucketCenterX = centerX;
+            this.dirtyBucketCenterZ = centerZ;
+            this.dirtyBucketsNeedRebucket = false;
+        }
+        for (Long boxed : dirtyMeshKeys) {
+            long k = boxed;
+            int dist = columnAabbDistChunks(k, centerX, centerZ);
+            buckets[dirtyShellIndex(dist)].add(k);
+        }
+
+        Set<Long> drained = new java.util.LinkedHashSet<>(Math.min(maxCount, 64));
+        for (int b = 0; b < buckets.length; b++) {
+            LongArrayList list = buckets[b];
+            if (list.isEmpty()) {
+                continue;
+            }
+            int need = maxCount - drained.size();
+            if (need > 0 && list.size() > 1 && (list.size() <= DIRTY_FAST_SCAN_THRESHOLD || list.size() > need)) {
+                sortDirtyBucket(list, centerX, centerZ);
+            }
+            int i = 0;
+            for (; i < list.size() && drained.size() < maxCount; i++) {
+                long k = list.getLong(i);
+                if (dirtyMeshKeys.remove(k)) {
+                    drained.add(k);
+                }
+            }
+            if (rebuildShellQueues) {
+                ConcurrentLinkedQueue<Long> q = dirtyShellQueues[b];
+                for (; i < list.size(); i++) {
+                    long k = list.getLong(i);
+                    if (dirtyMeshKeys.contains(k)) {
+                        q.offer(k);
+                    }
+                }
+            }
+            if (!rebuildShellQueues && drained.size() >= maxCount) {
+                break;
+            }
+        }
+        return drained;
+    }
+
+    private void clearDirtyShellQueues() {
+        for (int i = 0; i < dirtyShellQueues.length; i++) {
+            dirtyShellQueues[i].clear();
+        }
+    }
+
+    private static void sortDirtyBucket(LongArrayList list, int centerX, int centerZ) {
+        list.sort((a, c) -> {
+            int la = unpackLevel(a);
+            int lc = unpackLevel(c);
+            int da = columnAabbDistChunks(a, centerX, centerZ);
+            int dc = columnAabbDistChunks(c, centerX, centerZ);
+            int cmp = Integer.compare(da >> 2, dc >> 2);
+            if (cmp != 0) return cmp;
+            // Within the same shell, prioritize covering coarse parents (LOD7->4) before fine LOD0 flood
+            cmp = Integer.compare((la >= 3 && da <= 16) ? -la : la, (lc >= 3 && dc <= 16) ? -lc : lc);
+            if (cmp != 0) return cmp;
+            cmp = Integer.compare(da, dc);
+            if (cmp != 0) return cmp;
+            cmp = Integer.compare(la, lc);
+            if (cmp != 0) return cmp;
+            cmp = Integer.compare(unpackSx(a), unpackSx(c));
+            if (cmp != 0) return cmp;
+            cmp = Integer.compare(unpackSz(a), unpackSz(c));
+            return cmp != 0 ? cmp : Integer.compare(unpackSy(a), unpackSy(c));
+        });
     }
 
     private static int columnAabbDistChunks(long packedKey, int refChunkX, int refChunkZ) {
@@ -1711,7 +1835,10 @@ public final class LodWorldPyramid implements AutoCloseable {
                     }
                 }
             }
-            if (colKeys.size() < maxColumns) {
+            long nowMs = System.currentTimeMillis();
+            if (maxColumns == Integer.MAX_VALUE
+                    || (colKeys.isEmpty() && (nowMs - lastFallbackDirtyScanMs) >= 30_000L)) {
+                lastFallbackDirtyScanMs = nowMs;
                 for (LodSection section : sections.values()) {
                     if (section.isDirtyDisk()) {
                         long colKey = packKey(section.lodLevel, section.sx, 0, section.sz);
@@ -2005,8 +2132,7 @@ public final class LodWorldPyramid implements AutoCloseable {
             int minRoofVoxels = computeMinRoofVoxels(lodLevel);
             long borderMask = 0L;
             LodPyramidScratch ws = LodPyramidScratch.get();
-            int[] scanColors = ws.childColors;
-            long[] scanUvs = ws.childUvs;
+            int[] borderSlice = BORDER_SLICE_SCRATCH.get();
             int[] solidCounts = ws.borderSolidCounts;
             boolean[] sawAirBelow = ws.borderSawAir;
             for (int dir = 0; dir < 4; dir++) {
@@ -2022,20 +2148,17 @@ public final class LodWorldPyramid implements AutoCloseable {
                 }
                 int dirMask = 0;
                 Arrays.fill(solidCounts, 0);
-                int nFixed = (dir == 0 || dir == 2) ? 0 : 15;
+                // Face index matching LodSection.extractBoundarySlice: 0:+X(x=0), 1:-X(x=15), 4:+Z(z=0), 5:-Z(z=15)
+                int sliceFace = (dir < 2) ? dir : (dir + 2);
                 LodSection curNeighbor = sections.get(packKey(lodLevel, nSx, sy, nSz));
                 if (curNeighbor == null || curNeighbor.isEmpty()) {
                     Arrays.fill(sawAirBelow, true);
                 } else {
-                    synchronized (curNeighbor) {
-                        curNeighbor.extractToScratch(scanColors, scanUvs, null, null);
-                    }
+                    curNeighbor.extractBoundarySlice(sliceFace, borderSlice);
                     Arrays.fill(sawAirBelow, false);
-                    int topYOff = 15 << 8;
+                    int topRow = 15 * 16;
                     for (int u = 0; u < 16; u++) {
-                        int lx = (dir < 2) ? nFixed : u;
-                        int lz = (dir < 2) ? u : nFixed;
-                        if (scanColors[topYOff | (lz << 4) | lx] == 0) {
+                        if (borderSlice[topRow + u] == 0) {
                             sawAirBelow[u] = true;
                         }
                     }
@@ -2046,19 +2169,15 @@ public final class LodWorldPyramid implements AutoCloseable {
                         Arrays.fill(sawAirBelow, true);
                         continue;
                     }
-                    synchronized (above) {
-                        above.extractToScratch(scanColors, scanUvs, null, null);
-                    }
+                    above.extractBoundarySlice(sliceFace, borderSlice);
                     for (int y = 0; y < 16; y++) {
-                        int yOff = y << 8;
+                        int yRow = y * 16;
                         for (int u = 0; u < 16; u++) {
                             int bit = 1 << u;
                             if ((dirMask & bit) != 0) {
                                 continue;
                             }
-                            int lx = (dir < 2) ? nFixed : u;
-                            int lz = (dir < 2) ? u : nFixed;
-                            int c = scanColors[yOff | (lz << 4) | lx];
+                            int c = borderSlice[yRow + u];
                             if (c == 0) {
                                 sawAirBelow[u] = true;
                                 continue;
@@ -2139,6 +2258,10 @@ public final class LodWorldPyramid implements AutoCloseable {
             minWorldY.set(-64);
             maxWorldY.set(320);
             dirtyMeshKeys.clear();
+            clearDirtyShellQueues();
+            dirtyBucketCenterX = priorityCenterChunkX;
+            dirtyBucketCenterZ = priorityCenterChunkZ;
+            dirtyBucketsNeedRebucket = false;
             colPendingMeshKeys.clear();
             dirtyDiskColumns.clear();
             dirtyDiskQueue.clear();

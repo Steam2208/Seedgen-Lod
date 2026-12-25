@@ -3099,4 +3099,116 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void drainDirtyMeshKeysLargeBacklogRebucketsOnCenterMoveAndStaysBounded() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            pyramid.setPriorityCenterChunk(0, 0);
+            for (int x = 0; x < 40; x++) {
+                for (int z = 0; z < 30; z++) {
+                    pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, x, 4, z));
+                }
+            }
+            for (int x = 96; x < 110; x++) {
+                for (int z = 96; z < 110; z++) {
+                    pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, x, 4, z));
+                }
+            }
+            int initialDirty = pyramid.getDirtyMeshCount();
+            assertEquals(1200 + 196, initialDirty);
+
+            var nearZero = pyramid.drainDirtyMeshKeys(32);
+            assertEquals(32, nearZero.size());
+            for (long key : nearZero) {
+                int dist = Math.max(Math.abs(LodWorldPyramid.unpackSx(key)), Math.abs(LodWorldPyramid.unpackSz(key)));
+                assertEquals(true, dist <= 12, "Large backlog drain near (0,0) must pick inner shell keys first, got dist=" + dist);
+            }
+
+            pyramid.setPriorityCenterChunk(100, 100);
+            var nearHundred = pyramid.drainDirtyMeshKeys(16);
+            assertEquals(16, nearHundred.size());
+            for (long key : nearHundred) {
+                int dist = Math.max(Math.abs(LodWorldPyramid.unpackSx(key) - 100), Math.abs(LodWorldPyramid.unpackSz(key) - 100));
+                assertEquals(true, dist <= 4, "After moving priority center to (100,100), drain must rebucket to shell 0 around (100,100), got dist=" + dist);
+            }
+
+            pyramid.clear();
+            assertEquals(0, pyramid.getDirtyMeshCount());
+            assertEquals(0, pyramid.drainDirtyMeshKeys(16).size());
+        }
+    }
+
+    @Test
+    void collectDistinctBlockIdsAndAtomicCaptureClearDirty() {
+        try (LodSection sec = new LodSection(0, 0, 4, 0)) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            int[] blockIds = new int[LodSection.VOLUME];
+            colors[LodSection.index(1, 1, 1)] = (LodSection.TAG_PARTIAL << 24) | 0x00FFFFFF;
+            blockIds[LodSection.index(1, 1, 1)] = 101;
+            colors[LodSection.index(8, 8, 8)] = (LodSection.TAG_PARTIAL << 24) | 0x00FFFFFF;
+            blockIds[LodSection.index(8, 8, 8)] = 202;
+
+            sec.fillFromArrayDeferred(colors, uvs, null, blockIds, false);
+            it.unimi.dsi.fastutil.ints.IntOpenHashSet scratch = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+            scratch.add(999);
+            sec.collectDistinctBlockIds(scratch);
+            assertEquals(2, scratch.size());
+            assertEquals(true, scratch.contains(101) && scratch.contains(202) && !scratch.contains(999));
+
+            long revBeforeCommit = sec.getMeshRevision();
+            assertEquals(true, sec.isDirtyMesh());
+            assertEquals(revBeforeCommit, sec.captureRevisionAndClearDirtyMesh());
+            assertFalse(sec.isDirtyMesh());
+
+            assertEquals(true, sec.commitDenseToSvdag());
+            scratch.add(888);
+            sec.collectDistinctBlockIds(scratch);
+            assertEquals(2, scratch.size());
+            assertEquals(true, scratch.contains(101) && scratch.contains(202) && !scratch.contains(888));
+        }
+    }
+
+    @Test
+    void meshWorkerRespectsThreadBudgetAndInFlightCap() {
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            var worker = new dev.seedgenlod.render.common.LodMeshWorker(pyramid);
+            try {
+                assertEquals(true, worker.getThreadCount() >= 1 && worker.getThreadCount() <= 3,
+                        "Mesher thread count must stay capped <= 3 to avoid starving Sodium/Seedgen");
+
+                var gate = new java.util.concurrent.CountDownLatch(1);
+                worker.setModelQuadSupport(blockId -> {
+                    try {
+                        gate.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return null;
+                }, null);
+
+                int[] colors = new int[LodSection.VOLUME];
+                long[] uvs = new long[LodSection.VOLUME];
+                int[] subBoxes = new int[LodSection.VOLUME];
+                int[] blockIds = new int[LodSection.VOLUME];
+                colors[0] = (LodSection.TAG_PARTIAL << 24) | 0x448833;
+                subBoxes[0] = BlockVisualResolver.packSubBox(0, 0, 0, 16, 8, 16);
+                blockIds[0] = 1;
+
+                for (int x = 0; x < 120; x++) {
+                    LodSection sec = pyramid.getOrCreateSection(0, x, 4, 0);
+                    sec.fillFromArray(colors, uvs, subBoxes, blockIds);
+                    pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, x, 4, 0));
+                }
+                worker.scheduleDirtySections();
+                assertEquals(true, worker.getInFlightCount() <= 64,
+                        "scheduleDirtySections must enforce MAX_IN_FLIGHT=64 instead of overshooting with a 256-key batch");
+                assertEquals(true, pyramid.getDirtyMeshCount() >= 56,
+                        "Unscheduled dirty keys beyond MAX_IN_FLIGHT must remain queued in pyramid");
+                gate.countDown();
+            } finally {
+                worker.shutdown();
+            }
+        }
+    }
+
 }

@@ -3,6 +3,7 @@ package dev.seedgenlod.render.common;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.lod.LodSection;
 import dev.seedgenlod.lod.LodWorldPyramid;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -23,7 +24,10 @@ import java.util.function.IntConsumer;
  */
 public final class LodMeshWorker {
     private static final int MAX_DIRTY_BATCH = 256;
+    private static final int MAX_IN_FLIGHT = 64;
     private static final int MAX_PENDING_UPLOADS = 1024;
+    private static final ThreadLocal<long[]> NEIGHBOR_REVS_SCRATCH = ThreadLocal.withInitial(() -> new long[6]);
+    private static final ThreadLocal<IntOpenHashSet> DISTINCT_IDS_SCRATCH = ThreadLocal.withInitial(() -> new IntOpenHashSet(32));
 
     private record ReadyMesh(
             LodGreedyMesher.SectionMeshData mesh,
@@ -53,17 +57,19 @@ public final class LodMeshWorker {
     private final LodWorldPyramid pyramid;
     private final ConcurrentLinkedQueue<ReadyMesh> readyMeshes = new ConcurrentLinkedQueue<>();
     private final ConcurrentHashMap<Long, Long> inFlightKeyEpochs = new ConcurrentHashMap<>();
+    private final Set<Long> pendingAfterInFlight = ConcurrentHashMap.newKeySet();
     private final AtomicInteger inFlight = new AtomicInteger(0);
     private final AtomicLong worldEpoch = new AtomicLong(0L);
     private final AtomicLong droppedStaleMeshes = new AtomicLong(0L);
     private final AtomicInteger activeWorkers = new AtomicInteger(0);
     private final Object quiesceLock = new Object();
+    private final Object rateLock = new Object();
     private final AtomicInteger loggedMeshErrors = new AtomicInteger(0);
     private final AtomicInteger windowMeshed = new AtomicInteger(0);
     private final ThreadPoolExecutor executor;
     private final int threadCount;
     private volatile double avgMeshMs = 0.0;
-    private volatile long lastRateSampleMs = System.currentTimeMillis();
+    private long lastRateSampleMs = System.currentTimeMillis();
     private volatile double meshesPerSecond = 0.0;
     @Nullable
     private volatile LodGreedyMesher.ModelQuadProvider modelQuadProvider;
@@ -72,7 +78,8 @@ public final class LodMeshWorker {
 
     public LodMeshWorker(LodWorldPyramid pyramid) {
         this.pyramid = pyramid;
-        int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
+        int cores = Runtime.getRuntime().availableProcessors();
+        int threads = Math.max(1, Math.min(3, Math.max(1, cores / 6)));
         this.threadCount = threads;
         AtomicInteger id = new AtomicInteger(1);
         this.executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(threads, r -> {
@@ -108,23 +115,33 @@ public final class LodMeshWorker {
             readyMeshes.removeIf(m -> m.epoch() != curEpoch || pyramid.getSection(
                     LodWorldPyramid.packKey(m.mesh().lodLevel(), m.mesh().sx(), m.mesh().sy(), m.mesh().sz())) == null);
         }
-        if (readyMeshes.size() >= MAX_PENDING_UPLOADS || inFlight.get() >= 64) {
+        int inFlightNow = inFlight.get();
+        if (readyMeshes.size() >= MAX_PENDING_UPLOADS || inFlightNow >= MAX_IN_FLIGHT) {
             return;
         }
-        Set<Long> dirtyKeys = pyramid.drainDirtyMeshKeys(MAX_DIRTY_BATCH);
+        int drainBudget = Math.min(MAX_DIRTY_BATCH, MAX_IN_FLIGHT - inFlightNow);
+        Set<Long> dirtyKeys = pyramid.drainDirtyMeshKeys(drainBudget);
         if (dirtyKeys.isEmpty()) {
             return;
         }
         for (long key : dirtyKeys) {
+            if (inFlight.get() >= MAX_IN_FLIGHT) {
+                pyramid.requeueDirtyMesh(key);
+                continue;
+            }
             long taskEpoch = worldEpoch.get();
             if (inFlightKeyEpochs.putIfAbsent(key, taskEpoch) != null) {
-                // Keep dirty until current in-flight job finishes so updates never drop or race out of order
-                pyramid.requeueDirtyMesh(key);
+                // Defer requeue until current in-flight job finishes so dirty keys never ping-pong
+                pendingAfterInFlight.add(key);
+                if (!inFlightKeyEpochs.containsKey(key) && pendingAfterInFlight.remove(key)) {
+                    pyramid.requeueDirtyMesh(key);
+                }
                 continue;
             }
             LodSection section = pyramid.getSection(key);
             if (section == null) {
                 inFlightKeyEpochs.remove(key, taskEpoch);
+                pendingAfterInFlight.remove(key);
                 pyramid.markSectionMeshCompleted(key);
                 if (onColumnTouched != null) {
                     onColumnTouched.accept(LodWorldPyramid.packKey(
@@ -137,12 +154,12 @@ public final class LodMeshWorker {
             }
             IntConsumer preparer = this.renderThreadModelPreparer;
             if (preparer != null && section.lodLevel == 0 && section.hasBlockIds()) {
-                int[] distinctIds;
+                IntOpenHashSet distinctScratch = DISTINCT_IDS_SCRATCH.get();
                 synchronized (section) {
-                    distinctIds = section.getDistinctBlockIds();
+                    section.collectDistinctBlockIds(distinctScratch);
                 }
-                for (int bid : distinctIds) {
-                    preparer.accept(bid);
+                if (!distinctScratch.isEmpty()) {
+                    distinctScratch.forEach(preparer);
                 }
             }
             LodGreedyMesher.ModelQuadProvider quadProvider = this.modelQuadProvider;
@@ -167,20 +184,17 @@ public final class LodMeshWorker {
                     if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                         return;
                     }
-                    long capturedRev = section.getMeshRevision();
-                    long[] capturedNeighborRevs = captureNeighborRevisions(neighbors);
-                    if (!section.clearDirtyMeshIfUnchanged(capturedRev)) {
-                        droppedStaleMeshes.incrementAndGet();
-                        pyramid.requeueDirtyMesh(key);
-                        return;
-                    }
+                    long capturedRev = section.captureRevisionAndClearDirtyMesh();
+                    long[] capturedNeighborRevs = captureNeighborRevisions(neighbors, NEIGHBOR_REVS_SCRATCH.get());
                     long t0 = System.nanoTime();
-                    long[] caveCoveredMask = pyramid.computeCaveCoveredColumnMask(
+                    boolean sectionEmpty = section.isEmpty();
+                    long[] caveCoveredMask = sectionEmpty ? null : pyramid.computeCaveCoveredColumnMask(
                             section.lodLevel, section.sx, section.sy, section.sz);
-                    long neighborBorderCaveMask = pyramid.computeNeighborBorderCaveMask(
+                    long neighborBorderCaveMask = sectionEmpty ? 0L : pyramid.computeNeighborBorderCaveMask(
                             section.lodLevel, section.sx, section.sy, section.sz);
-                    byte[] topSkyLightBorder = (neighbors[LodGreedyMesher.FACE_POS_Y] == null
-                            || neighbors[LodGreedyMesher.FACE_POS_Y].isEmpty())
+                    byte[] topSkyLightBorder = (!sectionEmpty
+                            && (neighbors[LodGreedyMesher.FACE_POS_Y] == null
+                                    || neighbors[LodGreedyMesher.FACE_POS_Y].isEmpty()))
                             ? pyramid.computeTopSkyLightBorder(section.lodLevel, section.sx, section.sy, section.sz)
                             : null;
                     LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(
@@ -227,13 +241,18 @@ public final class LodMeshWorker {
                         pyramid.requeueDirtyMesh(key);
                     }
                 } finally {
+                    inFlightKeyEpochs.remove(key, taskEpoch);
+                    if (pendingAfterInFlight.remove(key)
+                            && taskEpoch == worldEpoch.get()
+                            && !section.isClosed()) {
+                        pyramid.requeueDirtyMesh(key);
+                    }
                     for (LodSection neighbor : neighbors) {
                         if (neighbor != null) {
                             neighbor.endMesh();
                         }
                     }
                     section.endMesh();
-                    inFlightKeyEpochs.remove(key, taskEpoch);
                     inFlight.updateAndGet(cur -> Math.max(0, cur - 1));
                     if (activeWorkers.decrementAndGet() == 0) {
                         synchronized (quiesceLock) {
@@ -344,8 +363,7 @@ public final class LodMeshWorker {
         return droppedStaleMeshes.get();
     }
 
-    private static long[] captureNeighborRevisions(LodSection[] neighbors) {
-        long[] revs = new long[neighbors.length];
+    private static long[] captureNeighborRevisions(LodSection[] neighbors, long[] revs) {
         for (int i = 0; i < neighbors.length; i++) {
             LodSection n = neighbors[i];
             revs[i] = n != null ? n.getMeshRevision() : Long.MIN_VALUE;
@@ -377,19 +395,22 @@ public final class LodMeshWorker {
 
     public double getMeshesPerSecond() {
         long now = System.currentTimeMillis();
-        long dt = now - lastRateSampleMs;
-        if (dt >= 1000L) {
-            int count = windowMeshed.getAndSet(0);
-            meshesPerSecond = (count * 1000.0) / dt;
-            lastRateSampleMs = now;
+        synchronized (rateLock) {
+            long dt = now - lastRateSampleMs;
+            if (dt >= 1000L) {
+                int count = windowMeshed.getAndSet(0);
+                meshesPerSecond = (count * 1000.0) / dt;
+                lastRateSampleMs = now;
+            }
+            return meshesPerSecond;
         }
-        return meshesPerSecond;
     }
 
     public void clearQueue() {
         synchronized (quiesceLock) {
             worldEpoch.incrementAndGet();
             readyMeshes.clear();
+            pendingAfterInFlight.clear();
         }
         List<Runnable> dropped = new ArrayList<>();
         executor.getQueue().drainTo(dropped);

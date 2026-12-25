@@ -2,6 +2,7 @@ package dev.seedgenlod.client.ui;
 
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.lod.LodWorldPyramid;
+import dev.seedgenlod.memory.OffHeapTracker;
 import dev.seedgenlod.render.common.LodGpuProfiler;
 import dev.seedgenlod.render.common.LodMeshWorker;
 import dev.seedgenlod.render.vanilla.LodRenderer;
@@ -104,7 +105,7 @@ public final class SeedlodPerfLogger {
                 "FPS=%d Frame=%.1fms (SeedCPU=%.2fms [Up=%.2f Cut=%.2f Cull=%.2f Sh=%.2f DhSh=%.2f Draw=%.2f H2O=%.2f] OtherCPU=%.1fms) | "
                         + "GPU=%.2fms [Cull=%.2f HiZ=%.2f Exp=%.2f Opaq=%.2f Cross=%.2f H2O=%.2f DhSh=%.2f Clip=%.2f] Pipe=%s Vis=%dk HiZ=-%.0f%% | "
                         + "Gen=%.1fch/s inFlight=%d/%dth q=%d upgQ=%d (L0=%.1fms Up2=%.1fms Coarse=%.1fms) | "
-                        + "Mesh=%.1f/s inFlight=%d/%dth ready=%d %.2fms | %s Heap=%d/%dMB GC=+%d(+%dms) Sec=%d",
+                        + "Mesh=%.1f/s inFlight=%d/%dth ready=%d dirty=%d stale=%d %.2fms | %s Heap=%d/%dMB offHeap=%.0fMB GC=+%d(+%dms) Sec=%d",
                 mc.getFps(),
                 frameMs,
                 seedCpuMs,
@@ -140,10 +141,13 @@ public final class SeedlodPerfLogger {
                 mesher.getInFlightCount(),
                 mesher.getThreadCount(),
                 mesher.getReadyMeshCount(),
+                pyramid.getDirtyMeshCount(),
+                mesher.getDroppedStaleMeshes(),
                 mesher.getAvgMeshMs(),
                 cpuLoadStr,
                 heapUsedMb,
                 heapMaxMb,
+                OffHeapTracker.getAllocatedMb(),
                 gcDelta[0],
                 gcDelta[1],
                 pyramid.getSectionCount()

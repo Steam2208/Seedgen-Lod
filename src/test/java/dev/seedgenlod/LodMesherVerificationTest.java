@@ -669,4 +669,19 @@ final class LodMesherVerificationTest {
                 "Coarse LOD1+ SOLID_INTERIOR_SENTINEL must never materialize internal walls next to culled quadrants");
     }
 
+    @Test
+    void plainOpaqueMeshOmitsSubBoxArrayAndPreservesQuads() {
+        try (LodSection sec = new LodSection(0, 0, 4, 0)) {
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+            for (int z = 0; z < 4; z++) {
+                for (int x = 0; x < 4; x++) {
+                    sec.set(x, 0, z, stone, 10L);
+                }
+            }
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec, null);
+            assertEquals(6, mesh.quadCount());
+            assertNull(mesh.packedSubBoxes(), "Plain opaque full-cube sections should omit all-zero packedSubBoxes array");
+        }
+    }
+
 }

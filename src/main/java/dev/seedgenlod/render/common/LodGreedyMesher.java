@@ -1392,9 +1392,11 @@ public final class LodGreedyMesher {
         int[] data = new int[2048];
         int[] subBoxes = new int[512];
         int len = 0;
+        boolean anySubBox = false;
 
         void reset() {
             len = 0;
+            anySubBox = false;
         }
 
         void emit(int word0, int color, long uv, int subBox) {
@@ -1406,6 +1408,9 @@ public final class LodGreedyMesher {
                 subBoxes = Arrays.copyOf(subBoxes, subBoxes.length * 2);
             }
             subBoxes[quadIdx] = subBox;
+            if (subBox != 0) {
+                anySubBox = true;
+            }
             data[len++] = word0;
             data[len++] = color;
             data[len++] = (int) (uv & 0xFFFFFFFFL);
@@ -1416,8 +1421,9 @@ public final class LodGreedyMesher {
             return Arrays.copyOf(data, len);
         }
 
+        @Nullable
         int[] toTrimmedSubBoxes() {
-            return Arrays.copyOf(subBoxes, len >>> 2);
+            return anySubBox ? Arrays.copyOf(subBoxes, len >>> 2) : null;
         }
     }
 
