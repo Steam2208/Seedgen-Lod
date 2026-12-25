@@ -542,20 +542,12 @@ public final class LodWorldPyramid implements AutoCloseable {
         }
     }
 
-    private static boolean isClientLightReady(net.minecraft.world.level.chunk.LevelChunk levelChunk) {
-        if (levelChunk.isLightCorrect()) {
-            return true;
-        }
-        var level = levelChunk.getLevel();
-        if (level == null || level.getLightEngine() == null) {
-            return false;
-        }
-        return level.getLightEngine().lightOnInSection(SectionPos.of(levelChunk.getPos(), 0));
-    }
-
     /**
      * Captures a fast, thread-safe snapshot of a client chunk on the main thread (~30-50 us)
      * so full voxelization and LOD0..7 pyramid propagation can execute off-thread with zero FPS spikes.
+     * Note: client chunks in MC 1.21.1 keep {@code isLightCorrect() == false}; gating light capture
+     * on {@code isLightCorrect()} avoids ingesting uninitialized/all-zero upper {@link DataLayer}s
+     * (which turn sunlit terrain black on unload) and lets {@code LodColumnIngestor} solve open-sky light cleanly.
      */
     @Nullable
     public static ChunkSnapshot snapshotChunk(ChunkAccess chunk, boolean fromRealClientChunk) {
@@ -579,7 +571,7 @@ public final class LodWorldPyramid implements AutoCloseable {
         if (fromRealClientChunk && chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
             curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
             neighborBorderOpaque = captureNeighborBorderOpaque(levelChunk, copied);
-            if (isClientLightReady(levelChunk)) {
+            if (levelChunk.isLightCorrect()) {
                 skyLightSections = captureLightSections(levelChunk, src.length, LightLayer.SKY);
                 neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, copied);
                 blockLightSections = captureLightSections(levelChunk, src.length, LightLayer.BLOCK);
@@ -799,7 +791,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                 }
                 curveData = CreateTrackCompat.extractCurvedTrackData(levelChunk);
                 neighborBorderOpaque = captureNeighborBorderOpaque(levelChunk, chunk.getSections());
-                if (isClientLightReady(levelChunk)) {
+                if (levelChunk.isLightCorrect()) {
                     skyLightSections = captureLightSections(levelChunk, chunk.getSections().length, LightLayer.SKY);
                     neighborBorderOpenSky = captureNeighborBorderOpenSky(levelChunk, chunk.getSections());
                     blockLightSections = captureLightSections(levelChunk, chunk.getSections().length, LightLayer.BLOCK);

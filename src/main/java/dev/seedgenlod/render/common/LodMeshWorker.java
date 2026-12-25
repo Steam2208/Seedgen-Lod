@@ -26,7 +26,6 @@ public final class LodMeshWorker {
     private static final int MAX_DIRTY_BATCH = 256;
     private static final int MAX_IN_FLIGHT = 64;
     private static final int MAX_PENDING_UPLOADS = 1024;
-    private static final ThreadLocal<long[]> NEIGHBOR_REVS_SCRATCH = ThreadLocal.withInitial(() -> new long[6]);
     private static final ThreadLocal<IntOpenHashSet> DISTINCT_IDS_SCRATCH = ThreadLocal.withInitial(() -> new IntOpenHashSet(32));
 
     private record ReadyMesh(
@@ -79,7 +78,7 @@ public final class LodMeshWorker {
     public LodMeshWorker(LodWorldPyramid pyramid) {
         this.pyramid = pyramid;
         int cores = Runtime.getRuntime().availableProcessors();
-        int threads = Math.max(1, Math.min(3, Math.max(1, cores / 6)));
+        int threads = Math.max(1, Math.min(3, Math.max(1, cores / 4)));
         this.threadCount = threads;
         AtomicInteger id = new AtomicInteger(1);
         this.executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(threads, r -> {
@@ -185,7 +184,6 @@ public final class LodMeshWorker {
                         return;
                     }
                     long capturedRev = section.captureRevisionAndClearDirtyMesh();
-                    long[] capturedNeighborRevs = captureNeighborRevisions(neighbors, NEIGHBOR_REVS_SCRATCH.get());
                     long t0 = System.nanoTime();
                     boolean sectionEmpty = section.isEmpty();
                     long[] caveCoveredMask = sectionEmpty ? null : pyramid.computeCaveCoveredColumnMask(
@@ -202,8 +200,9 @@ public final class LodMeshWorker {
                     if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                         return;
                     }
-                    if (section.getMeshRevision() != capturedRev
-                            || haveNeighborsChanged(neighbors, capturedNeighborRevs)) {
+                    // Only discard when THIS section changed; neighbor edits already enqueue a seam re-mesh
+                    // via markNeighborMeshesDirty, so dropping on neighbor revision churn stalls quadtree splits.
+                    if (section.getMeshRevision() != capturedRev) {
                         droppedStaleMeshes.incrementAndGet();
                         section.restoreDirtyMesh();
                         pyramid.requeueDirtyMesh(key);
@@ -215,8 +214,7 @@ public final class LodMeshWorker {
                         if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                             return;
                         }
-                        if (section.getMeshRevision() != capturedRev
-                                || haveNeighborsChanged(neighbors, capturedNeighborRevs)) {
+                        if (section.getMeshRevision() != capturedRev) {
                             staleAtPublish = true;
                         } else {
                             readyMeshes.add(new ReadyMesh(mesh, taskEpoch, section, capturedRev));
