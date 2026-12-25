@@ -374,6 +374,9 @@ public final class SeedgenDhShaderProgram {
     private static final Pattern BLISS_DH_SHADOW_OVERDRAW_PATTERN = Pattern.compile(
             "overdrawCull\\s*=\\s*1\\.0\\s*-\\s*clamp\\s*\\(\\s*1\\.0\\s*-\\s*length\\s*\\([^)]+\\)\\s*/\\s*far\\s*,\\s*0\\.0\\s*,\\s*1\\.0\\s*\\)\\s*;"
     );
+    private static final Pattern PHOTON_DH_VERTEX_SNAP_PATTERN = Pattern.compile(
+            "pos\\s*=\\s*floor\\s*\\(\\s*pos\\s*\\+\\s*camera_offset\\s*\\+\\s*0\\.5\\s*\\)\\s*-\\s*camera_offset\\s*;"
+    );
     private static final Pattern PHOTON_DH_OVERDRAW_FADE_PATTERN = Pattern.compile(
             "smoothstep\\s*\\(\\s*dh_fade_start_distance\\s*,\\s*dh_fade_end_distance\\s*,\\s*view_distance\\s*\\)"
     );
@@ -548,6 +551,14 @@ public final class SeedgenDhShaderProgram {
             Matcher m = BLISS_DH_SHADOW_OVERDRAW_PATTERN.matcher(src);
             if (m.find()) {
                 return m.replaceAll("overdrawCull = 1.0;");
+            }
+        } else if (!isShadowPass && !isTranslucent && !isFragment) {
+            // Photon dh_terrain.vsh snaps vertices with floor(pos + fract(cam) + 0.5) - fract(cam),
+            // shifting integer world-minus-origin LOD quads up to ±0.5m relative to shadow.vsh and causing
+            // near-ring SHADOW_VPS self-shadow acne flicker. Neutralize it to align 1:1 with the shadow pass.
+            Matcher snap = PHOTON_DH_VERTEX_SNAP_PATTERN.matcher(src);
+            if (snap.find()) {
+                return snap.replaceAll("/* seedgen: aligned with shadow pass origin */");
             }
         }
         return src;

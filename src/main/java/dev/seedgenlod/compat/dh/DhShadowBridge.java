@@ -240,9 +240,10 @@ final class DhShadowBridge {
             GL11C.glEnable(GL32C.GL_DEPTH_CLAMP);
             GL11C.glEnable(GL11C.GL_CULL_FACE);
             GL11C.glCullFace(GL11C.GL_BACK);
-            // Slight positive bias suppresses border self-shadow acne where coarse LODs meet vanilla blocks
+            // Slope-scaled positive bias suppresses self-shadow acne on coarse near LODs under non-linear
+            // shadow distortion (and where photon dh_terrain.vsh snaps vertices by up to 0.5 blocks).
             GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
-            GL11C.glPolygonOffset(1.0f, 1.0f);
+            GL11C.glPolygonOffset(2.5f, 4.0f);
 
             Minecraft mc = Minecraft.getInstance();
             int minY = mc.level != null ? mc.level.getMinBuildHeight() : -64;

@@ -1041,6 +1041,90 @@ final class GlslPatchVerificationTest {
     }
 
     @Test
+    void photonDhPixelsBypassFlickeringSsrtAndBiasBlockerSearch() {
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        String photonDeferred4 = """
+                #version 400 compatibility
+                uniform sampler2D depthtex1;
+                uniform sampler2D dhDepthTex;
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                uniform mat4 dhProjectionInverse;
+                uniform mat4 gbufferProjectionInverse;
+                uniform mat4 gbufferModelViewInverse;
+                uniform float shadowDistance;
+                uniform float far;
+                float get_lightmap_light_leak_prevention(float skylight) {
+                    return smoothstep(0.0, 2.0 / 15.0, skylight);
+                }
+                vec2 blocker_search(vec3 scene_pos, float dither, bool has_sss) {
+                    return vec2(texelFetch(shadowtex0, ivec2(0), 0).x, 0.0);
+                }
+                vec3 get_filtered_shadows(vec3 scene_pos, vec3 flat_normal, float NoL, float skylight, float dither, bool has_sss) {
+                    vec3 bias = get_shadow_bias(scene_pos, flat_normal, NoL, skylight);
+                    // blocker_search(scene_pos, dither, has_sss);
+                    vec2 bs = blocker_search(scene_pos, dither, has_sss);
+                    return vec3(texture(shadowtex1, vec3(0.5)) * bs.x);
+                }
+                float get_screen_space_shadows(vec2 uv, float depth) {
+                    return 1.0;
+                }
+                void main() {
+                    vec2 light_levels = vec2(0.0, 1.0);
+                    vec3 near = get_filtered_shadows(vec3(0.0), vec3(0.0, 1.0, 0.0), 1.0, 1.0, 0.5, false);
+                    float dist = get_screen_space_shadows(vec2(0.5), texelFetch(dhDepthTex, ivec2(0), 0).x);
+                    gl_FragColor = vec4(near * dist, 1.0);
+                }
+                """;
+        String patched = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", photonDeferred4);
+        assertEquals(true, patched.contains("int seedgen_cachedIsDh = -1;"));
+        assertEquals(true, patched.contains("bool seedgen_isDhPixel();"));
+        assertEquals(true, patched.contains("bool seedgen_shouldBypassDhSsrt();"));
+        assertEquals(true, patched.contains("bool seedgen_isDhPixel() {"));
+        assertEquals(true, patched.contains("bool seedgen_shouldBypassDhSsrt() {"));
+        assertEquals(true, patched.contains("return u_SeedgenShadowEnabled != 0 && seedgen_isDhPixel();"));
+        assertEquals(true, patched.contains(
+                "(seedgen_shouldBypassDhSsrt() ? (seedgen_sampleCompositeSunVisibility() * get_lightmap_light_leak_prevention(light_levels.y)) : (get_screen_space_shadows(vec2(0.5), texelFetch(dhDepthTex, ivec2(0), 0).x) * seedgen_sampleCompositeSunVisibility()))"),
+                "DH/LOD pixels must bypass SSRT and keep cave light-leak prevention while preserving vanilla SSRT");
+        assertEquals(true, patched.contains(
+                "vec2 bs = blocker_search(scene_pos + (seedgen_isDhPixel() ? bias : vec3(0.0)), dither, has_sss);"),
+                "Photon VPS blocker_search must apply normal bias on DH/LOD pixels only");
+        assertEquals(true, patched.contains("// blocker_search(scene_pos, dither, has_sss);"),
+                "Commented blocker_search call must remain untouched");
+        assertEquals(patched.indexOf("bool seedgen_isDhPixel();") < patched.indexOf("vec2 bs = blocker_search("), true,
+                "seedgen_isDhPixel() must be forward-declared before get_filtered_shadows uses it");
+        assertEquals(patched.indexOf("uniform int u_SeedgenShadowEnabled;"),
+                patched.lastIndexOf("uniform int u_SeedgenShadowEnabled;"),
+                "u_SeedgenShadowEnabled must not be declared twice");
+        assertEquals(patched, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", patched), "Patch must be idempotent");
+
+        // Non-DH deferred pass must NOT inject DH helpers or bypass vanilla SSRT
+        dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.resetPipelineHooks();
+        String nonDhDeferred4 = """
+                #version 400 compatibility
+                uniform sampler2D depthtex1;
+                uniform sampler2D shadowtex0;
+                uniform sampler2DShadow shadowtex1;
+                uniform mat4 gbufferProjectionInverse;
+                uniform mat4 gbufferModelViewInverse;
+                float get_screen_space_shadows(vec2 uv, float depth) { return 1.0; }
+                void main() {
+                    float a = texture(shadowtex0, vec2(0.5)).x;
+                    float dist = get_screen_space_shadows(vec2(0.5), 0.5);
+                    gl_FragColor = vec4(a * dist);
+                }
+                """;
+        String patchedNonDh = dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.patchCompositeFragmentShader(
+                "deferred4", nonDhDeferred4);
+        assertFalse(patchedNonDh.contains("seedgen_isDhPixel"), "Non-DH pass must not inject seedgen_isDhPixel");
+        assertFalse(patchedNonDh.contains("seedgen_shouldBypassDhSsrt"), "Non-DH pass must not bypass SSRT");
+        assertEquals(true, patchedNonDh.contains(
+                "(get_screen_space_shadows(vec2(0.5), 0.5) * seedgen_sampleCompositeSunVisibility())"));
+    }
+
+    @Test
     void resetPipelineHooksClearsSodiumHookActiveFlag() {
         dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.markSodiumHookInstalled();
         assertEquals(true, dev.seedgenlod.compat.iris.IrisSodiumShadowPatcher.isSodiumHookActive());

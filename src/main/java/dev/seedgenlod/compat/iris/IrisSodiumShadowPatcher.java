@@ -32,6 +32,9 @@ public final class IrisSodiumShadowPatcher {
     private static final Pattern DISTANT_SHADOW_CALL_PATTERN = Pattern.compile(
             "\\b(get_screen_space_shadows|get_lightmap_shadows|SubsurfaceScattering_sun)\\s*\\("
     );
+    private static final Pattern PHOTON_BLOCKER_SEARCH_CALL_PATTERN = Pattern.compile(
+            "\\bblocker_search\\s*\\(\\s*scene_pos\\s*,\\s*dither\\s*,"
+    );
     private static final Pattern BLISS_FALLBACK_DECL_PATTERN = Pattern.compile(
             "\\bfloat\\s+LM_shadowMapFallback\\s*=\\s*([^;]+);"
     );
@@ -269,6 +272,12 @@ public final class IrisSodiumShadowPatcher {
             vec4 seedgen_applyShadowFetch(vec4 s, float gate) {
                 return mix(vec4(0.01), s, gate);
             }
+            """;
+
+    private static final String COMPOSITE_DH_TOP_HELPERS = """
+            int seedgen_cachedIsDh = -1;
+            bool seedgen_isDhPixel();
+            bool seedgen_shouldBypassDhSsrt();
             """;
 
     private static final String VOLUMETRIC_TOP_HELPERS = """
@@ -616,7 +625,7 @@ public final class IrisSodiumShadowPatcher {
                 }
                 mainPos = mainAfterRewrite.start();
             }
-            rewritten = rewriteDistantShadowCalls(rewritten, mainPos, gateFn);
+            rewritten = rewriteDistantShadowCalls(rewritten, mainPos, gateFn, hasDhDepthFallback);
             Matcher mainAfterDistant = MAIN_PATTERN.matcher(rewritten);
             if (!mainAfterDistant.find()) {
                 return fragSrc;
@@ -627,7 +636,9 @@ public final class IrisSodiumShadowPatcher {
         if (topInsert < 0) {
             return fragSrc;
         }
-        String topHelpers = surfacePass ? COMPOSITE_TOP_HELPERS : VOLUMETRIC_TOP_HELPERS;
+        String topHelpers = surfacePass
+                ? (hasDhDepthFallback ? COMPOSITE_TOP_HELPERS + COMPOSITE_DH_TOP_HELPERS : COMPOSITE_TOP_HELPERS)
+                : VOLUMETRIC_TOP_HELPERS;
         String compositeImpl = surfacePass
                 ? buildCompositeMainHelper(rewritten, depthSampler)
                 : "";
@@ -890,11 +901,33 @@ public final class IrisSodiumShadowPatcher {
                         if (seedgenUseDh) {
                             seedgenDepth = texelFetch(dhDepthTex, seedgenTexel, 0).x;
                         }
+                        seedgen_cachedIsDh = (seedgenUseDh && seedgenDepth < 0.99999) ? 1 : 0;
                         if (seedgenDepth >= 0.99999 || (!seedgenUseDh && seedgenDepth < 0.50)) {
                 """
                 : """
                         if (seedgenDepth >= 0.99999 || seedgenDepth < 0.50) {
                 """;
+        String dhHelperFns = hasDhFallback
+                ? """
+
+                bool seedgen_isDhPixel() {
+                    if (seedgen_cachedIsDh >= 0) {
+                        return seedgen_cachedIsDh != 0;
+                    }
+                    ivec2 seedgenTexSize = textureSize(%DEPTH%, 0);
+                    ivec2 seedgenTexel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), max(ivec2(0), seedgenTexSize - ivec2(1)));
+                    float seedgenVanillaDepth = texelFetch(%DEPTH%, seedgenTexel, 0).x;
+                    bool seedgenIsDh = (seedgenVanillaDepth >= 0.99999)
+                            && (texelFetch(dhDepthTex, seedgenTexel, 0).x < 0.99999);
+                    seedgen_cachedIsDh = seedgenIsDh ? 1 : 0;
+                    return seedgenIsDh;
+                }
+
+                bool seedgen_shouldBypassDhSsrt() {
+                    return u_SeedgenShadowEnabled != 0 && seedgen_isDhPixel();
+                }
+                """.replace("%DEPTH%", depthSampler)
+                : "";
         String projInvExpr = hasDhFallback
                 ? "(seedgenUseDh ? dhProjectionInverse : gbufferProjectionInverse)"
                 : "gbufferProjectionInverse";
@@ -928,10 +961,11 @@ public final class IrisSodiumShadowPatcher {
                     seedgen_cachedSunVis = seedgen_sampleSunVisibility(seedgenWorldPos);
                     return seedgen_cachedSunVis;
                 }
-                """
+                %DH_HELPERS%"""
                 .replace("%DEPTH%", depthSampler)
                 .replace("%DH_CHECK%", dhDepthFetch.stripTrailing())
-                .replace("%PROJ_INV%", projInvExpr));
+                .replace("%PROJ_INV%", projInvExpr)
+                .replace("%DH_HELPERS%", dhHelperFns));
         return sb.toString();
     }
 
@@ -1006,10 +1040,19 @@ public final class IrisSodiumShadowPatcher {
         return replaced + src.substring(mainPos);
     }
 
-    private static String rewriteDistantShadowCalls(String src, int mainPos, String gateExpr) {
+    private static String rewriteDistantShadowCalls(String src, int mainPos, String gateExpr, boolean hasDhDepthFallback) {
         boolean[] commentMask = buildCommentMask(src);
         Matcher matcher = DISTANT_SHADOW_CALL_PATTERN.matcher(src);
         matcher.region(mainPos, src.length());
+        // Photon's ssrt.glsl raymarches with per-frame r1() dither and a 10-block z_tolerance, causing
+        // severe flickering salt-and-pepper shadow static on vertical distant LOD cliff faces. Bypass
+        // SSRT on DH/LOD pixels and use the stable mountain clipmap directly (preserving vanilla SSRT).
+        boolean hasLightLeakHelper = hasDhDepthFallback
+                && src.contains("get_lightmap_light_leak_prevention(")
+                && src.substring(mainPos).contains("vec2 light_levels");
+        String dhSsrtBypassExpr = hasLightLeakHelper
+                ? "(" + gateExpr + " * get_lightmap_light_leak_prevention(light_levels.y))"
+                : gateExpr;
         StringBuilder out = null;
         int lastCopyEnd = 0;
 
@@ -1024,16 +1067,45 @@ public final class IrisSodiumShadowPatcher {
                 continue;
             }
             if (out == null) {
-                out = new StringBuilder(src.length() + 128);
+                out = new StringBuilder(src.length() + 192);
             }
             out.append(src, lastCopyEnd, callStart);
-            out.append('(');
-            out.append(src, callStart, closeParen + 1);
-            out.append(" * ").append(gateExpr).append(')');
+            if (hasDhDepthFallback && "get_screen_space_shadows".equals(matcher.group(1))) {
+                out.append("(seedgen_shouldBypassDhSsrt() ? ").append(dhSsrtBypassExpr).append(" : (");
+                out.append(src, callStart, closeParen + 1);
+                out.append(" * ").append(gateExpr).append("))");
+            } else {
+                out.append('(');
+                out.append(src, callStart, closeParen + 1);
+                out.append(" * ").append(gateExpr).append(')');
+            }
             lastCopyEnd = closeParen + 1;
         }
 
         String result = out != null ? out.append(src, lastCopyEnd, src.length()).toString() : src;
+        if (hasDhDepthFallback && result.contains("vec3 bias = get_shadow_bias(")) {
+            // Photon's SHADOW_VPS blocker_search compares an unbiased ref_z against shadowtex0 while rotating
+            // a 3-sample Vogel disc every frame. On coarse near LODs this causes self-shadow acne flicker;
+            // apply the same normal bias that shadow_pcf already uses for DH pixels only.
+            boolean[] bsComments = buildCommentMask(result);
+            Matcher bsMatcher = PHOTON_BLOCKER_SEARCH_CALL_PATTERN.matcher(result);
+            StringBuilder bsOut = null;
+            int bsLastEnd = 0;
+            while (bsMatcher.find()) {
+                if (bsComments[bsMatcher.start()]) {
+                    continue;
+                }
+                if (bsOut == null) {
+                    bsOut = new StringBuilder(result.length() + 96);
+                }
+                bsOut.append(result, bsLastEnd, bsMatcher.start());
+                bsOut.append("blocker_search(scene_pos + (seedgen_isDhPixel() ? bias : vec3(0.0)), dither,");
+                bsLastEnd = bsMatcher.end();
+            }
+            if (bsOut != null) {
+                result = bsOut.append(result, bsLastEnd, result.length()).toString();
+            }
+        }
         Matcher fbMatcher = BLISS_FALLBACK_DECL_PATTERN.matcher(result);
         fbMatcher.region(mainPos, result.length());
         if (fbMatcher.find()) {
