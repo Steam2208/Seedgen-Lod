@@ -1536,4 +1536,42 @@ final class RenderMathVerificationTest {
                 "Near LOD5(0,0) (idx=" + nearLod5Idx + ") must be demanded before far LOD7 roots (idx=" + firstFarLod7Idx + ")");
     }
 
+    @Test
+    void partialQuadrantSplitImmediatelyUncoversNearFineLodsWithoutWaitingForDistantSiblings() {
+        var qt = new dev.seedgenlod.lod.LodQuadTree();
+        float focal = dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS;
+        // Only quadrant 0 chain (LOD7(0,0) -> LOD6(0,0) -> LOD5(0,0) -> LOD4(0,0)) is GPU-ready;
+        // distant siblings (1,0), (0,1), (1,1) at every coarse level are NOT ready yet!
+        qt.setColumnGpuReady(7, 0, 0, true);
+        qt.setColumnGpuReady(6, 0, 0, true);
+        qt.setColumnGpuReady(5, 0, 0, true);
+        qt.setColumnGpuReady(4, 0, 0, true);
+
+        java.util.Map<Long, Integer> pushedMasks = new java.util.HashMap<>();
+        qt.evaluateCut(
+                112.0, 433.0, 16.0,
+                512.0f * 16.0f, 0.0f, focal,
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.splitSseThreshold(),
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.mergeSseThreshold(),
+                null, null, Float.POSITIVE_INFINITY, null, -64, 512,
+                (dev.seedgenlod.lod.LodQuadTree.MaskedCutDrawConsumer)
+                        (colKey, cutDraw, suppressedQuadMask) -> pushedMasks.put(colKey, cutDraw ? suppressedQuadMask : -1)
+        );
+
+        var lod7 = qt.getNode(7, 0, 0);
+        var lod6 = qt.getNode(6, 0, 0);
+        var lod5 = qt.getNode(5, 0, 0);
+        var lod4 = qt.getNode(4, 0, 0);
+        assertEquals(true, lod7.isCutDrawSelf() && lod7.getSuppressedQuadMask() == 0b0001,
+                "LOD7(0,0) must suppress quadrant 0 while keeping uncovered quadrants 1..3 drawn");
+        assertEquals(true, lod6.isCutDrawSelf() && lod6.getSuppressedQuadMask() == 0b0001,
+                "LOD6(0,0) must suppress quadrant 0 while keeping quadrants 1..3 drawn");
+        assertEquals(true, lod5.isCutDrawSelf() && lod5.getSuppressedQuadMask() == 0b0001,
+                "LOD5(0,0) must suppress quadrant 0 while keeping quadrants 1..3 drawn");
+        assertEquals(true, lod4.isCutDrawSelf() && lod4.getSuppressedQuadMask() == 0,
+                "LOD4(0,0) over spawn must render immediately instead of being hidden behind LOD7/LOD6/LOD5");
+        assertEquals(0b0001, pushedMasks.get(LodWorldPyramid.packKey(7, 0, 0, 0)));
+        assertEquals(0, pushedMasks.get(LodWorldPyramid.packKey(4, 0, 0, 0)));
+    }
+
 }

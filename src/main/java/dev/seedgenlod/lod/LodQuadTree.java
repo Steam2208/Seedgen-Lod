@@ -62,6 +62,21 @@ public final class LodQuadTree {
     @FunctionalInterface
     public interface CutDrawConsumer {
         void accept(long colKey, boolean cutDraw);
+
+        default void accept(long colKey, boolean cutDraw, int suppressedQuadMask) {
+            accept(colKey, cutDraw);
+        }
+    }
+
+    @FunctionalInterface
+    public interface MaskedCutDrawConsumer extends CutDrawConsumer {
+        @Override
+        default void accept(long colKey, boolean cutDraw) {
+            accept(colKey, cutDraw, 0);
+        }
+
+        @Override
+        void accept(long colKey, boolean cutDraw, int suppressedQuadMask);
     }
 
     public static final class ColumnNode {
@@ -79,6 +94,8 @@ public final class LodQuadTree {
         boolean wasSplit;
         boolean cutDrawSelf;
         boolean lastPushedCutDraw;
+        int suppressedQuadMask;
+        int lastPushedSuppressedMask;
         boolean hasMeasuredYBounds;
         int minSurfaceY;
         int maxSurfaceY;
@@ -98,6 +115,10 @@ public final class LodQuadTree {
 
         public boolean isCutDrawSelf() {
             return cutDrawSelf;
+        }
+
+        public int getSuppressedQuadMask() {
+            return suppressedQuadMask;
         }
 
         public int getMinSurfaceY() {
@@ -547,6 +568,8 @@ public final class LodQuadTree {
                 node.gpuReady = false;
                 node.cutDrawSelf = false;
                 node.lastPushedCutDraw = false;
+                node.suppressedQuadMask = 0;
+                node.lastPushedSuppressedMask = 0;
             }
         }
     }
@@ -955,6 +978,7 @@ public final class LodQuadTree {
             int readyNonVanillaCount = 0;
             int childReadyMask = 0;
             int childGpuLeafMask = 0;
+            int vanillaChildMask = 0;
             for (int dz = 0; dz < 2; dz++) {
                 for (int dx = 0; dx < 2; dx++) {
                     int childIdx = (dz << 1) | dx;
@@ -974,6 +998,9 @@ public final class LodQuadTree {
                             suppressedByCutoff = true;
                         }
                     }
+                    if (coveredByVanilla || suppressedByCutoff) {
+                        vanillaChildMask |= childBit;
+                    }
                     if (ready) {
                         childReadyMask |= childBit;
                     }
@@ -991,6 +1018,20 @@ public final class LodQuadTree {
                 }
             }
 
+            int coveredQuadMask = childReadyMask;
+            if (!allChildrenReady && node.level >= 3 && node.children != null) {
+                for (int i = 0; i < 4; i++) {
+                    if ((coveredQuadMask & (1 << i)) != 0) {
+                        continue;
+                    }
+                    ColumnNode child = node.children[i];
+                    if (child != null && isSubtreeCovered(
+                            child, vanillaCoverage, camX, camZ, vanillaCutoffBlocks, 2)) {
+                        coveredQuadMask |= (1 << i);
+                    }
+                }
+            }
+
             LodMemoryBudget.Snapshot budget = this.memoryBudget;
             boolean deferForBudget = budget != null
                     && !budget.isUnbounded()
@@ -1000,7 +1041,7 @@ public final class LodQuadTree {
 
             if (deferForBudget) {
                 budgetDeferredSplits++;
-            } else if (!allChildrenReady) {
+            } else if (!allChildrenReady && coveredQuadMask != 0xF) {
                 DetailRequestQueue detailQueue = this.detailRequestQueue;
                 boolean forwardDetailRequest = detailQueue != null
                         && (inFrustum || isFocusHotspot || inCenterCone || inViewCone);
@@ -1048,13 +1089,36 @@ public final class LodQuadTree {
                         }
                     }
                 }
+                if (node.level >= 3 && coveredQuadMask != 0) {
+                    // Partial Quadrant Split for coarse LOD3..LOD7: mask out covered quadrants on GPU
+                    // so near fine LODs render immediately instead of waiting behind a 2km sibling corner.
+                    node.wasSplit = false;
+                    node.cutDrawSelf = true;
+                    node.suppressedQuadMask = coveredQuadMask;
+                    activeLeafCount++;
+                    pushCutDraw(node, true, coveredQuadMask, syncConsumer);
+                    for (int i = 0; i < 4; i++) {
+                        ColumnNode child = node.children != null ? node.children[i] : null;
+                        if (child == null) {
+                            continue;
+                        }
+                        if ((coveredQuadMask & (1 << i)) != 0 && (vanillaChildMask & (1 << i)) == 0) {
+                            evaluateSubtree(
+                                    child, camX, camY, camZ, maxLodDistBlocks, vanillaCutoffBlocks,
+                                    effectiveFocal, splitSseThreshold, mergeSseThreshold, frustumPlanes,
+                                    focusTarget, maxLod0SplitDistBlocks, vanillaCoverage, syncConsumer
+                            );
+                        } else {
+                            suppressSubtree(child, syncConsumer);
+                        }
+                    }
+                    return;
+                }
             } else {
                 node.wasSplit = true;
                 node.cutDrawSelf = false;
-                if (syncConsumer != null && node.lastPushedCutDraw) {
-                    node.lastPushedCutDraw = false;
-                    syncConsumer.accept(node.colKey, false);
-                }
+                node.suppressedQuadMask = 0;
+                pushCutDraw(node, false, 0, syncConsumer);
                 pendingSiblingLeaves += readyNonVanillaCount;
                 for (int i = 0; i < 4; i++) {
                     ColumnNode child = node.children != null ? node.children[i] : null;
@@ -1076,11 +1140,9 @@ public final class LodQuadTree {
         // Strict Atomic Tree Cut: render this parent node and suppress every descendant
         node.wasSplit = false;
         node.cutDrawSelf = true;
+        node.suppressedQuadMask = 0;
         activeLeafCount++;
-        if (syncConsumer != null && !node.lastPushedCutDraw) {
-            node.lastPushedCutDraw = true;
-            syncConsumer.accept(node.colKey, true);
-        }
+        pushCutDraw(node, true, 0, syncConsumer);
         if (node.children != null) {
             for (ColumnNode child : node.children) {
                 if (child != null) {
@@ -1088,6 +1150,60 @@ public final class LodQuadTree {
                 }
             }
         }
+    }
+
+    private static void pushCutDraw(
+            ColumnNode node,
+            boolean draw,
+            int suppressedQuadMask,
+            @Nullable CutDrawConsumer syncConsumer
+    ) {
+        int masked = draw ? (suppressedQuadMask & 0xF) : 0;
+        if (syncConsumer != null && (node.lastPushedCutDraw != draw || (draw && node.lastPushedSuppressedMask != masked))) {
+            node.lastPushedCutDraw = draw;
+            node.lastPushedSuppressedMask = masked;
+            syncConsumer.accept(node.colKey, draw, masked);
+        }
+    }
+
+    private static boolean isSubtreeCovered(
+            ColumnNode node,
+            @Nullable VanillaChunkCoverage vanillaCoverage,
+            double camX,
+            double camZ,
+            float vanillaCutoffBlocks,
+            int maxDepth
+    ) {
+        if (node.gpuReady) {
+            return true;
+        }
+        if (maxDepth <= 0 || node.level <= 0 || node.children == null) {
+            return false;
+        }
+        int childLevel = node.level - 1;
+        int cx0 = node.sx * 2;
+        int cz0 = node.sz * 2;
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                int csx = cx0 + dx;
+                int csz = cz0 + dz;
+                boolean coveredByVanilla = vanillaCoverage != null
+                        && vanillaCoverage.classify(childLevel, csx, csz) == VanillaChunkCoverage.State.FULL;
+                if (coveredByVanilla) {
+                    continue;
+                }
+                if (childLevel == 0 && vanillaCutoffBlocks > 32.0f
+                        && computeNodeCenterDistXZ(camX, camZ, 0, csx, csz) + 16.0f < vanillaCutoffBlocks) {
+                    continue;
+                }
+                ColumnNode child = node.children[(dz << 1) | dx];
+                if (child == null || !isSubtreeCovered(
+                        child, vanillaCoverage, camX, camZ, vanillaCutoffBlocks, maxDepth - 1)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -1142,14 +1258,16 @@ public final class LodQuadTree {
     }
 
     private static void suppressSubtree(ColumnNode node, @Nullable CutDrawConsumer syncConsumer) {
-        if (!node.cutDrawSelf && !node.wasSplit && !node.lastPushedCutDraw) {
+        if (!node.cutDrawSelf && !node.wasSplit && !node.lastPushedCutDraw && node.suppressedQuadMask == 0) {
             return;
         }
         node.cutDrawSelf = false;
         node.wasSplit = false;
+        node.suppressedQuadMask = 0;
         if (syncConsumer != null && node.lastPushedCutDraw) {
             node.lastPushedCutDraw = false;
-            syncConsumer.accept(node.colKey, false);
+            node.lastPushedSuppressedMask = 0;
+            syncConsumer.accept(node.colKey, false, 0);
         }
         if (node.children != null) {
             for (ColumnNode child : node.children) {
