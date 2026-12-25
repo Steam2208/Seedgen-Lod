@@ -416,6 +416,7 @@ public final class IrisLodRenderer implements LodRenderPipeline {
         GL30C.glUniform1ui(expandModelShader.getUniformLocation("u_MaxOpaqueQuads"),
                 expandedArena.getOpaqueQuadCapacity());
         GL20C.glUniform1i(expandModelShader.getUniformLocation("u_EmissiveEntityId"), emissiveEntityId);
+        FrustumHiZStage.uploadVanillaChunkMask(expandModelShader, vanillaCoverage);
 
         GL15C.glBindBuffer(GL43C.GL_DISPATCH_INDIRECT_BUFFER, arena.getModelDrawCounterSsbo());
         GL43C.glDispatchComputeIndirect(4L);

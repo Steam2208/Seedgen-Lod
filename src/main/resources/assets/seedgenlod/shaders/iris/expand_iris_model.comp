@@ -57,6 +57,20 @@ layout(std430, binding = 5) buffer IrisDrawBuffer {
 uniform vec3 u_CameraPos;
 uniform uint u_MaxOpaqueQuads;
 uniform int u_EmissiveEntityId;
+uniform int u_VanillaMaskEnabled;
+uniform ivec2 u_VanillaMaskOrigin;
+uniform uint u_VanillaChunkMask[128];
+uniform float u_VanillaVertCutoff;
+
+bool isVanillaChunkCovered(int cx, int cz) {
+    int dx = cx - u_VanillaMaskOrigin.x;
+    int dz = cz - u_VanillaMaskOrigin.y;
+    if (dx < 0 || dx >= 64 || dz < 0 || dz >= 64) {
+        return false;
+    }
+    uint bitIdx = uint((dz << 6) | dx);
+    return (u_VanillaChunkMask[bitIdx >> 5u] & (1u << (bitIdx & 31u))) != 0u;
+}
 
 uint packSigned4(vec4 v) {
     ivec4 q = ivec4(round(clamp(v, -1.0, 1.0) * 127.0));
@@ -71,6 +85,15 @@ void main() {
     }
 
     DrawArraysIndirectCommand cmd = modelCommands[cmdIdx];
+    SectionMeta cmdSec = sections[cmd.baseInstance];
+    if (u_VanillaMaskEnabled != 0 && (cmdSec.originAndScale.w & 0xFF) == 1) {
+        vec3 cmdOrigin = vec3(cmdSec.originAndScale.xyz);
+        float cmdVertGap = max(0.0, max(cmdOrigin.y - u_CameraPos.y, u_CameraPos.y - (cmdOrigin.y + 16.0)));
+        bool outsideVanillaVert = (u_VanillaVertCutoff > 0.0 && cmdVertGap >= u_VanillaVertCutoff);
+        if (!outsideVanillaVert && isVanillaChunkCovered(cmdSec.originAndScale.x >> 4, cmdSec.originAndScale.z >> 4)) {
+            return;
+        }
+    }
     uint quadCount = cmd.count / 6u;
     uint firstQuad = cmd.first / 6u;
 
