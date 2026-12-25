@@ -719,4 +719,37 @@ final class LodMesherVerificationTest {
         }
     }
 
+    @Test
+    void coarseSectionWithZeroSkyLightNextToAirOrWaterRemainsLitWithoutCaveRoof() {
+        int caveStone = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00808080;
+        int water = (LodSection.TAG_WATER << 24) | 0x003F76E4;
+        try (LodSection lod7 = new LodSection(7, 0, 0, 0)) {
+            lod7.set(8, 2, 8, caveStone, 0L);
+            lod7.set(9, 2, 8, water, 0L);
+            // Force a skyLight grid containing 0 in surrounding air & water (from propagation/cleared cells)
+            lod7.setSkyLightGrid(new byte[LodSection.VOLUME]);
+
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(lod7, null);
+            int[] q = mesh.packedQuads();
+            boolean sawLitSideToAir = false;
+            boolean sawLitSideToWater = false;
+            for (int i = 0; i < mesh.quadCount(); i++) {
+                int w0 = q[i * 4];
+                int qx = w0 & 0xF;
+                int face = (w0 >>> 20) & 0x7;
+                int atten = (w0 >>> 28) & 0xF;
+                if (qx == 8 && face == LodGreedyMesher.FACE_NEG_X) {
+                    assertEquals(0, atten, "Coarse LOD2..7 side facing air with stale skyLight=0 must stay lit when open above");
+                    sawLitSideToAir = true;
+                }
+                if (qx == 8 && face == LodGreedyMesher.FACE_POS_X) {
+                    assertEquals(0, atten, "Coarse LOD2..7 side facing water with stale skyLight=0 must stay lit when open above");
+                    sawLitSideToWater = true;
+                }
+            }
+            assertEquals(true, sawLitSideToAir);
+            assertEquals(true, sawLitSideToWater);
+        }
+    }
+
 }

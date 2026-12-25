@@ -1095,6 +1095,11 @@ public final class LodGreedyMesher {
                 int adjSl = sampleBestAdjacentOpenSkyLight(secColors, sectionSkyLight, x, y, z);
                 return skyLightToAtten(Math.max(selfSl, adjSl));
             }
+            if (lodLevel >= 2 && neiSl == 0) {
+                return computeCaveAttenuation(
+                        lodLevel, secColors, neighborPlanes, face, x, y, z, rawSelfColor,
+                        sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask);
+            }
             return skyLightToAtten(neiSl);
         }
         int u = (face == FACE_POS_X || face == FACE_NEG_X) ? z : x;
@@ -1104,7 +1109,9 @@ public final class LodGreedyMesher {
         boolean neighborBlocked = adjColor != 0 && isLightBlockingCube(adjColor);
         if (!neighborBlocked && neighborSkyLightPlanes != null && neighborSkyLightPlanes[face] != null) {
             int neiSl = neighborSkyLightPlanes[face][v * SIZE + u] & 0xFF;
-            return skyLightToAtten(shapeId != 0 ? Math.max(selfSl, neiSl) : neiSl);
+            if (lodLevel < 2 || neiSl > 0) {
+                return skyLightToAtten(shapeId != 0 ? Math.max(selfSl, neiSl) : neiSl);
+            }
         }
         if (face == FACE_POS_Y && !neighborBlocked) {
             int col = (z << 4) | x;
@@ -1379,6 +1386,10 @@ public final class LodGreedyMesher {
             // Coarse LOD2..7 walls with missing neighbor columns are ungenerated horizon edges,
             // never enclosed underground cave walls — keep them lit instead of solid black bands.
             return lodLevel >= 2 || (selfTag != LodSection.TAG_CAVE_OPAQUE && !colCovered);
+        }
+        if (lodLevel >= 2) {
+            // Coarse cliffs next to taller sunlit hills must not darken unless neighbor actually has a cave ceiling.
+            return !colCovered;
         }
         for (int ny = y + 1; ny < SIZE; ny++) {
             int c = adjPlane[ny * SIZE + u];
