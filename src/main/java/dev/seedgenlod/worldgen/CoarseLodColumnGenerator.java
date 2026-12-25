@@ -583,7 +583,17 @@ final class CoarseLodColumnGenerator {
                 int topVY = quantizeSurfaceVoxelY(h, scaleY, colWaterTopBlockY[idx], colWaterTopVY[idx], uplandRiver[idx]);
                 colTopVys[idx] = topVY;
                 int neighborVY = scaleY == 1 ? minNeighborH : Math.floorDiv(minNeighborH, scaleY);
-                int bottomVY = Math.max(minFloorVY, Math.min(topVY - Math.max(1, 4 / scaleY), neighborVY - 1));
+                int bottomVY;
+                if (lodLevel >= 4) {
+                    // Seal coarse LOD4..7 columns down to world floor; interior hidden voxels are culled by exposedFaceMask
+                    // while exposed cliffs never hover over empty sky across lower vanilla/LOD borders.
+                    bottomVY = minFloorVY;
+                } else {
+                    bottomVY = Math.max(minFloorVY, Math.min(topVY - Math.max(1, 4 / scaleY), neighborVY - 1));
+                    if (lodLevel == 3) {
+                        bottomVY = Math.max(minFloorVY, Math.min(bottomVY, topVY - Math.max(4, 64 / scaleY)));
+                    }
+                }
                 colBottomVY[idx] = bottomVY;
                 if (bottomVY < minColBottomVY) {
                     minColBottomVY = bottomVY;
