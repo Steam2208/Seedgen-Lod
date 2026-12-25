@@ -1019,7 +1019,7 @@ public final class LodQuadTree {
             }
 
             int coveredQuadMask = childReadyMask;
-            if (!allChildrenReady && node.level >= 3 && node.children != null) {
+            if (!allChildrenReady && (node.level >= 3 || vanillaCov == VanillaChunkCoverage.State.PARTIAL) && node.children != null) {
                 for (int i = 0; i < 4; i++) {
                     if ((coveredQuadMask & (1 << i)) != 0) {
                         continue;
@@ -1089,9 +1089,9 @@ public final class LodQuadTree {
                         }
                     }
                 }
-                if (node.level >= 3 && coveredQuadMask != 0) {
-                    // Partial Quadrant Split for coarse LOD3..LOD7: mask out covered quadrants on GPU
-                    // so near fine LODs render immediately instead of waiting behind a 2km sibling corner.
+                if ((node.level >= 3 || vanillaCov == VanillaChunkCoverage.State.PARTIAL) && coveredQuadMask != 0) {
+                    // Partial Quadrant Split for coarse LOD3..LOD7 (and LOD1..LOD2 straddling the vanilla border):
+                    // mask out covered quadrants on GPU so vanilla chunks never overlap and near fine LODs render immediately.
                     node.wasSplit = false;
                     node.cutDrawSelf = true;
                     node.suppressedQuadMask = coveredQuadMask;
