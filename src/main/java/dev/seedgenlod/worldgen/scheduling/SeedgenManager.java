@@ -98,6 +98,8 @@ public final class SeedgenManager {
     private volatile double lastChunksPerSecond = 0.0;
     private volatile boolean waitingForExternalWorldgen = false;
     private volatile boolean diskPreloadScheduled = false;
+    private final java.util.concurrent.atomic.AtomicBoolean healScanInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean maintenanceInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
     private int maintenanceTickCounter = 0;
     private int healTickCounter = 0;
     private int sessionTickCounter = 0;
@@ -369,33 +371,37 @@ public final class SeedgenManager {
                     queue.forceEnqueuePriority(missingKey);
                 }
 
-                if (missingHealingQueue.isEmpty()) {
+                if (missingHealingQueue.isEmpty() && healScanInFlight.compareAndSet(false, true)) {
                     int px = playerChunk.x;
                     int pz = playerChunk.z;
                     int healRadius = Math.min(SpiralChunkQueue.getRingMaxChunks(0, detailScale), radius);
                     final long healEpoch = sessionEpoch.get();
                     executor.execute(() -> {
-                        if (healEpoch != sessionEpoch.get() || this.activeGenerator != generator) {
-                            return;
-                        }
-                        for (Long mk : pyramid.findMissingNearColumns(0, px, pz, healRadius, 48)) {
-                            if (!inFlightTasks.contains(mk) && taskFailures.getOrDefault(mk, 0) <= 2) {
-                                missingHealingQueue.offer(mk);
+                        try {
+                            if (healEpoch != sessionEpoch.get() || this.activeGenerator != generator) {
+                                return;
                             }
-                        }
-                        if (Config.FAST_SURFACE_MODE.get() || Config.USE_AUTONOMOUS_ENGINE.get()) {
-                            for (int healLevel = 1; healLevel <= 6; healLevel++) {
-                                int scale = 1 << healLevel;
-                                int maxR = Math.min(SpiralChunkQueue.getRingMaxChunks(healLevel, detailScale) / scale,
-                                        Math.max(8, radius / scale));
-                                int limit = (healLevel <= 2) ? 24 : 16;
-                                for (Long mk : pyramid.findMissingNearColumns(
-                                        healLevel, Math.floorDiv(px, scale), Math.floorDiv(pz, scale), maxR, limit)) {
-                                    if (!inFlightTasks.contains(mk) && taskFailures.getOrDefault(mk, 0) <= 2) {
-                                        missingHealingQueue.offer(mk);
+                            for (Long mk : pyramid.findMissingNearColumns(0, px, pz, healRadius, 48)) {
+                                if (!inFlightTasks.contains(mk) && taskFailures.getOrDefault(mk, 0) <= 2) {
+                                    missingHealingQueue.offer(mk);
+                                }
+                            }
+                            if (Config.FAST_SURFACE_MODE.get() || Config.USE_AUTONOMOUS_ENGINE.get()) {
+                                for (int healLevel = 1; healLevel <= 6; healLevel++) {
+                                    int scale = 1 << healLevel;
+                                    int maxR = Math.min(SpiralChunkQueue.getRingMaxChunks(healLevel, detailScale) / scale,
+                                            Math.max(8, radius / scale));
+                                    int limit = (healLevel <= 2) ? 24 : 16;
+                                    for (Long mk : pyramid.findMissingNearColumns(
+                                            healLevel, Math.floorDiv(px, scale), Math.floorDiv(pz, scale), maxR, limit)) {
+                                        if (!inFlightTasks.contains(mk) && taskFailures.getOrDefault(mk, 0) <= 2) {
+                                            missingHealingQueue.offer(mk);
+                                        }
                                     }
                                 }
                             }
+                        } finally {
+                            healScanInFlight.set(false);
                         }
                     });
                 }
@@ -405,14 +411,19 @@ public final class SeedgenManager {
         maintenanceTickCounter++;
         if (maintenanceTickCounter % 25 == 0) {
             LodWorldPyramid flushPyramid = this.lodPyramid;
-            if (flushPyramid != null) {
-                executor.execute(() -> flushPyramid.flushDirtyBatch(256));
+            if (flushPyramid != null && flushPyramid.getStorage() != null) {
+                final long flushEpoch = sessionEpoch.get();
+                executor.execute(() -> {
+                    if (flushEpoch == sessionEpoch.get() && this.lodPyramid == flushPyramid) {
+                        flushPyramid.flushDirtyBatch(256);
+                    }
+                });
             }
         }
         if (maintenanceTickCounter >= 100) {
             maintenanceTickCounter = 0;
             LodWorldPyramid pyramid = this.lodPyramid;
-            if (pyramid != null) {
+            if (pyramid != null && maintenanceInFlight.compareAndSet(false, true)) {
                 int px = playerChunk.x;
                 int pz = playerChunk.z;
                 int lod0Keep = Math.max(
@@ -423,20 +434,28 @@ public final class SeedgenManager {
                 int fcx = evictQt != null ? evictQt.getPinnedFocusChunkX() : 0;
                 int fcz = evictQt != null ? evictQt.getPinnedFocusChunkZ() : 0;
                 int fRad = evictQt != null ? evictQt.getPinnedFocusRadiusChunks() : 0;
+                final long maintEpoch = sessionEpoch.get();
                 pruneDetailUpgradeQueue(px, pz, lod0Keep, fcx, fcz, fRad);
                 executor.execute(() -> {
-                    var evicted = pyramid.evictDistantFineLods(
-                            px, pz, lod0Keep, true,
-                            evictQt != null ? evictQt::isColumnGpuReady : null,
-                            evictAlt, altThreshold, fcx, fcz, fRad, detailScale
-                    );
-                    queue.forgetAll(evicted);
-                    var horizonEvicted = pyramid.evictBeyondRenderDistance(px, pz, radius);
-                    if (!horizonEvicted.isEmpty()) {
-                        queue.forgetAll(horizonEvicted);
-                    }
-                    if (evictQt != null) {
-                        evictQt.pruneBeyondDistance((px + 0.5) * 16.0, (pz + 0.5) * 16.0, radius * 16.0f);
+                    try {
+                        if (maintEpoch != sessionEpoch.get() || this.lodPyramid != pyramid) {
+                            return;
+                        }
+                        var evicted = pyramid.evictDistantFineLods(
+                                px, pz, lod0Keep, true,
+                                evictQt != null ? evictQt::isColumnGpuReady : null,
+                                evictAlt, altThreshold, fcx, fcz, fRad, detailScale
+                        );
+                        queue.forgetAll(evicted);
+                        var horizonEvicted = pyramid.evictBeyondRenderDistance(px, pz, radius);
+                        if (!horizonEvicted.isEmpty()) {
+                            queue.forgetAll(horizonEvicted);
+                        }
+                        if (evictQt != null) {
+                            evictQt.pruneBeyondDistance((px + 0.5) * 16.0, (pz + 0.5) * 16.0, radius * 16.0f);
+                        }
+                    } finally {
+                        maintenanceInFlight.set(false);
                     }
                 });
             }
@@ -596,6 +615,8 @@ public final class SeedgenManager {
         riverRefreshQueuedSet.clear();
         riverRefreshCompleted.clear();
         riverRefreshOrder.clear();
+        healScanInFlight.set(false);
+        maintenanceInFlight.set(false);
         undergroundMode = false;
         sessionTickCounter = 0;
         healTickCounter = 0;
@@ -1097,7 +1118,7 @@ public final class SeedgenManager {
             return configured;
         }
         int cores = Runtime.getRuntime().availableProcessors();
-        return Math.max(2, Math.max(cores - 2, (cores * 2) / 3));
+        return Math.max(2, Math.min(8, cores / 2));
     }
 
     static void resizeExecutorPool(ThreadPoolExecutor pool, int desiredThreads) {

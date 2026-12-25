@@ -235,7 +235,10 @@ public final class ClientLifecycleHandler {
             return;
         }
         seedgenManager.markChunkKnown(chunk.getPos().x, chunk.getPos().z);
-        if (chunk instanceof LevelChunk lc && !lc.isLightCorrect()) {
+        if (chunk instanceof LevelChunk lc && !LodRenderer.isClientChunkLightReady(
+                lc.isLightCorrect(),
+                lc.getLevel() != null ? lc.getLevel().getLightEngine() : null,
+                lc.getPos())) {
             // Re-ingest once client skylight arrives so surface plants/models near border never turn cave-dark
             if (CompatFlags.hasAnyRailwayMod()) {
                 DirtyChunkRefreshQueue.markBlockChanged(
