@@ -330,12 +330,17 @@ public final class LodRenderer {
         dev.seedgenlod.lod.GazeFocusTracker.HeightSampler activeSampler = this.gazeHeightSampler;
         int curCamChunkX = Mth.floor(camPos.x) >> 4;
         int curCamChunkZ = Mth.floor(camPos.z) >> 4;
+        int blockX = Mth.floor(camPos.x);
+        int blockZ = Mth.floor(camPos.z);
         if (curCamChunkX != cachedGroundChunkX || curCamChunkZ != cachedGroundChunkZ) {
-            cachedGroundChunkX = curCamChunkX;
-            cachedGroundChunkZ = curCamChunkZ;
-            cachedGroundY = (activeSampler != null)
-                    ? activeSampler.sampleHeight(Mth.floor(camPos.x), Mth.floor(camPos.z))
-                    : mc.level.getSeaLevel();
+            int sampledGround = sampleGroundYBelowCam(mc.level, blockX, blockZ, activeSampler);
+            if (sampledGround != Integer.MIN_VALUE) {
+                cachedGroundChunkX = curCamChunkX;
+                cachedGroundChunkZ = curCamChunkZ;
+                cachedGroundY = sampledGround;
+            } else {
+                cachedGroundY = mc.level.getSeaLevel();
+            }
         }
         int groundYBelowCam = cachedGroundY;
         int camSkyLight = ShadowPipeline.sampleEffectiveSkyLight(mc.level, camera.getBlockPosition());
@@ -945,19 +950,50 @@ public final class LodRenderer {
         }
 
         boolean localReady = readyGrid[padR * gridSpan + padR];
-        int completeSquare = 0;
-        for (int r = 1; r <= maxR; r++) {
+        int maxCircleR = Math.min(maxR, Mth.floor(safeRad));
+        int completeRadius = 0;
+        for (int r = 1; r <= maxCircleR; r++) {
             for (int d = -r; d <= r; d++) {
-                if (!readyGrid[(d + padR) * gridSpan + (-r + padR)]
-                        || !readyGrid[(d + padR) * gridSpan + (r + padR)]
-                        || !readyGrid[(-r + padR) * gridSpan + (d + padR)]
-                        || !readyGrid[(r + padR) * gridSpan + (d + padR)]) {
-                    return new CoverageSampleResult(completeSquare, localReady);
+                if ((d * d + r * r) <= safeRadSq) {
+                    if (!readyGrid[(d + padR) * gridSpan + (-r + padR)]
+                            || !readyGrid[(d + padR) * gridSpan + (r + padR)]
+                            || !readyGrid[(-r + padR) * gridSpan + (d + padR)]
+                            || !readyGrid[(r + padR) * gridSpan + (d + padR)]) {
+                        return new CoverageSampleResult(completeRadius, localReady);
+                    }
                 }
             }
-            completeSquare = r;
+            completeRadius = r;
         }
-        return new CoverageSampleResult(completeSquare, localReady);
+        return new CoverageSampleResult(completeRadius, localReady);
+    }
+
+    private static int sampleGroundYBelowCam(
+            ClientLevel level,
+            int blockX,
+            int blockZ,
+            @Nullable dev.seedgenlod.lod.GazeFocusTracker.HeightSampler fallbackSampler
+    ) {
+        int cx = blockX >> 4;
+        int cz = blockZ >> 4;
+        LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+        if (chunk != null && !(chunk instanceof EmptyLevelChunk)) {
+            int surfY = chunk.getHeight(
+                    net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE,
+                    blockX & 15,
+                    blockZ & 15) - 1;
+            if (surfY >= level.getMinBuildHeight()) {
+                return surfY;
+            }
+        }
+        if (fallbackSampler != null) {
+            int sea = level.getSeaLevel();
+            int sampled = fallbackSampler.sampleHeight(blockX, blockZ);
+            if (sampled != sea) {
+                return sampled;
+            }
+        }
+        return Integer.MIN_VALUE;
     }
 
     private static boolean isVanillaChunkRenderedAndReady(
@@ -991,10 +1027,10 @@ public final class LodRenderer {
                     safeDistBlocks, safeDistBlocks, safeDepthFarBlocks);
         }
 
-        // Check Sodium/vanilla's horizontal cylinder first, then require every filled section
-        // within vertical render range of the camera to be compiled. Sections outside vertical
-        // range are handled in 3D via u_VanillaVertCutoff so a distant peak or floating island
-        // overhead never un-masks the ground chunk right in front of the player.
+        // Check Sodium/vanilla's horizontal cylinder first, then require visible surface sections
+        // (and any camera-level section or ground below a floating-island air gap) within vertical
+        // render range to be compiled. Do not require buried underground solid sections below botSec
+        // to be built, because Sodium's occlusion culler leaves deep buried rock unbuilt on startup.
         double minX = chunkX * 16.0;
         double maxX = minX + 16.0;
         double minZ = chunkZ * 16.0;
@@ -1005,39 +1041,106 @@ public final class LodRenderer {
             return false;
         }
         int minSec = level.getMinSection();
+        int maxSec = minSec + highestSecIdx;
         var sections = chunk.getSections();
+        if (maxSurfY < minBuild) {
+            minSurfY = minBuild;
+            maxSurfY = (maxSec << 4) + 15;
+        }
+        int botSec = Mth.clamp(Mth.clamp(minSurfY, minBuild, maxBuild) >> 4, minSec, maxSec);
+        int topSec = Mth.clamp(Mth.clamp(maxSurfY, minBuild, maxBuild) >> 4, minSec, maxSec);
+        int camSec = Mth.clamp(Mth.floor(camPos.y) >> 4, minSec, maxSec);
+
         int checkedInVertRange = 0;
-        for (int si = 0; si <= highestSecIdx && si < sections.length; si++) {
+        for (int sy = botSec; sy <= topSec; sy++) {
+            int si = sy - minSec;
+            if (si < 0 || si >= sections.length) {
+                continue;
+            }
             var sec = sections[si];
             if (sec == null || sec.hasOnlyAir()) {
                 continue;
             }
-            int sy = minSec + si;
-            if (!isSectionWithinVerticalRange(camPos.y, sy, safeDistBlocks)) {
+            if (!isSectionInVanilla3dRange(camPos.y, sy, dx, dz, safeDistBlocks, safeDepthFarBlocks)) {
                 continue;
             }
-            if (safeDepthFarBlocks > 0.0) {
-                double secMinY = sy << 4;
-                double secMaxY = secMinY + 15.0;
-                double dy = camPos.y < secMinY ? (secMinY - camPos.y) : (camPos.y > secMaxY ? (camPos.y - secMaxY) : 0.0);
-                if (dx * dx + dz * dz + dy * dy > safeDepthFarBlocks * safeDepthFarBlocks) {
-                    continue;
-                }
-            }
             checkedInVertRange++;
-            if (useSodium) {
-                if (!dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, sy, chunkZ)) {
-                    return false;
-                }
-            } else if (mc.levelRenderer != null) {
-                net.minecraft.core.BlockPos probe = new net.minecraft.core.BlockPos(
-                        (chunkX << 4) + 8, (sy << 4) + 8, (chunkZ << 4) + 8);
-                if (!mc.levelRenderer.isSectionCompiled(probe)) {
+            if (!isClientSectionCompiled(mc, useSodium, chunkX, sy, chunkZ)) {
+                return false;
+            }
+        }
+
+        if (camSec < botSec) {
+            int camSi = camSec - minSec;
+            if (camSi >= 0 && camSi < sections.length && sections[camSi] != null && !sections[camSi].hasOnlyAir()
+                    && isSectionInVanilla3dRange(camPos.y, camSec, dx, dz, safeDistBlocks, safeDepthFarBlocks)) {
+                checkedInVertRange++;
+                if (!isClientSectionCompiled(mc, useSodium, chunkX, camSec, chunkZ)) {
                     return false;
                 }
             }
         }
+
+        // If heightmap probes hit an upper overhang / floating island, verify the ground section
+        // below any air gap is also within vertical range and compiled before hiding LODs.
+        boolean sawAirGap = false;
+        for (int si = botSec - minSec - 1; si >= 0 && si < sections.length; si--) {
+            var sec = sections[si];
+            boolean empty = (sec == null || sec.hasOnlyAir());
+            if (!sawAirGap) {
+                if (empty) {
+                    sawAirGap = true;
+                }
+            } else if (!empty) {
+                int lowerGroundSec = minSec + si;
+                if (!isSectionInVanilla3dRange(camPos.y, lowerGroundSec, dx, dz, safeDistBlocks, safeDepthFarBlocks)
+                        || !isClientSectionCompiled(mc, useSodium, chunkX, lowerGroundSec, chunkZ)) {
+                    return false;
+                }
+                break;
+            }
+        }
         return checkedInVertRange > 0;
+    }
+
+    private static boolean isSectionInVanilla3dRange(
+            double camY,
+            int sy,
+            double dx,
+            double dz,
+            double safeDistBlocks,
+            double safeDepthFarBlocks
+    ) {
+        if (!isSectionWithinVerticalRange(camY, sy, safeDistBlocks)) {
+            return false;
+        }
+        if (safeDepthFarBlocks > 0.0) {
+            double secMinY = sy << 4;
+            double secMaxY = secMinY + 15.0;
+            double dy = camY < secMinY ? (secMinY - camY) : (camY > secMaxY ? (camY - secMaxY) : 0.0);
+            if (dx * dx + dz * dz + dy * dy > safeDepthFarBlocks * safeDepthFarBlocks) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isClientSectionCompiled(
+            Minecraft mc,
+            boolean useSodium,
+            int chunkX,
+            int sy,
+            int chunkZ
+    ) {
+        if (useSodium) {
+            return dev.seedgenlod.compat.sodium.SodiumCompat.isSectionBuiltOrFallback(chunkX, sy, chunkZ);
+        }
+        if (mc.levelRenderer != null) {
+            net.minecraft.core.BlockPos probe = new net.minecraft.core.BlockPos(
+                    (chunkX << 4) + 8, (sy << 4) + 8, (chunkZ << 4) + 8);
+            return mc.levelRenderer.isSectionCompiled(probe);
+        }
+        return true;
     }
 
     public static boolean computeCaveVerticalFallback(
