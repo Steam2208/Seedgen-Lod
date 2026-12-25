@@ -443,7 +443,7 @@ public final class LodRenderer {
                     caveVerticalFallback ? null : vanillaCoverage,
                     worldMinY,
                     worldMaxY,
-                    arena::setColumnCutDraw
+                    (dev.seedgenlod.lod.LodQuadTree.MaskedCutDrawConsumer) arena::setColumnCutDraw
             );
             lastCutCamX = camPos.x;
             lastCutCamY = camPos.y;

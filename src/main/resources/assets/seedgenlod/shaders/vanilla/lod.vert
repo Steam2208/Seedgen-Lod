@@ -87,6 +87,23 @@ void main() {
     }
 
     SectionMeta sec = sections[gl_BaseInstance];
+    uint suppressedQuadMask = (sec.modelDrawInfo.z >> 5u) & 0xFu;
+    uint quadOriginBit = ((word0 & 0xFu) >= 8u ? 1u : 0u) | (((word0 >> 8u) & 0xFu) >= 8u ? 2u : 0u);
+    if ((sec.originAndScale.w & 0xFF) > 1 && (suppressedQuadMask & (1u << quadOriginBit)) != 0u) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        v_Color = vec4(0.0);
+        v_Dist = 0.0;
+        v_LocalUV = vec2(0.0);
+        v_AtlasMin = vec2(0.0);
+        v_AtlasSize = vec2(0.0);
+        v_CrispTex = 0u;
+        v_ScaleXZ = 1.0;
+        v_SkyLightCoord = 15.5 / 16.0;
+        v_BlockLightCoord = 0.5 / 16.0;
+        v_WorldPos = vec3(0.0);
+        v_LodLevel = 0.0;
+        return;
+    }
     float scaleXZ = float(sec.originAndScale.w & 0xFF);
     float scaleY = float((sec.originAndScale.w >> 8) & 0xFF);
     vec3 secOrigin = vec3(sec.originAndScale.xyz);

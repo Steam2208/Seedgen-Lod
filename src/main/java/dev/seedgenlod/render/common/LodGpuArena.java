@@ -55,6 +55,7 @@ public final class LodGpuArena {
     private final Long2IntOpenHashMap columnRepSlot = new Long2IntOpenHashMap();
     private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap columnCutDrawState =
             new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+    private final Long2IntOpenHashMap columnSuppressedQuadMask = new Long2IntOpenHashMap();
     private final Long2ObjectOpenHashMap<IntArrayList> colToSlotIndices = new Long2ObjectOpenHashMap<>();
     private final List<SectionSlot> slots = new ArrayList<>();
     private static final int FREE_BUCKET_COUNT = 26; // capacities 2^0 .. 2^25 quads
@@ -224,6 +225,7 @@ public final class LodGpuArena {
         slot.parentMetaSlot = computeParentRepSlot(slot.lodLevel, slot.sx, slot.sz);
         long colKey = LodWorldPyramid.packKey(slot.lodLevel, slot.sx, 0, slot.sz);
         slot.cutDraw = columnCutDrawState.get(colKey);
+        slot.suppressedQuadMask = columnSuppressedQuadMask.get(colKey) & 0xF;
         slot.active = true;
         writeSectionMeta(idx, slot);
         if (!wasActive) {
@@ -571,7 +573,9 @@ public final class LodGpuArena {
         int originZ = slot.sz * 16 * scaleXZ;
         int packedScale = (scaleXZ & 0xFF) | ((scaleY & 0xFF) << 8);
 
-        int packedMetaFlags = (slot.childMask & 0xF) | (slot.cutDraw ? 0x10 : 0);
+        int packedMetaFlags = (slot.childMask & 0xF)
+                | (slot.cutDraw ? 0x10 : 0)
+                | ((slot.suppressedQuadMask & 0xF) << 5);
         ByteBuffer buf = acquireStagingBuffer(BYTES_PER_SECTION_META);
         IntBuffer intBuf = buf.asIntBuffer();
         intBuf.put(originX).put(originY).put(originZ).put(packedScale);
@@ -670,7 +674,13 @@ public final class LodGpuArena {
     }
 
     public void setColumnCutDraw(long colKey, boolean draw) {
+        setColumnCutDraw(colKey, draw, 0);
+    }
+
+    public void setColumnCutDraw(long colKey, boolean draw, int suppressedQuadMask) {
+        int clampedMask = draw ? (suppressedQuadMask & 0xF) : 0;
         columnCutDrawState.put(colKey, draw);
+        columnSuppressedQuadMask.put(colKey, clampedMask);
         IntArrayList colSlots = colToSlotIndices.get(colKey);
         if (colSlots == null) {
             return;
@@ -678,8 +688,9 @@ public final class LodGpuArena {
         for (int i = 0; i < colSlots.size(); i++) {
             int idx = colSlots.getInt(i);
             SectionSlot slot = slots.get(idx);
-            if (slot.cutDraw != draw) {
+            if (slot.cutDraw != draw || slot.suppressedQuadMask != clampedMask) {
                 slot.cutDraw = draw;
+                slot.suppressedQuadMask = clampedMask;
                 if (slot.active) {
                     writeSectionMeta(idx, slot);
                 }
@@ -819,6 +830,7 @@ public final class LodGpuArena {
         int modelQuadCount;
         int modelQuadCapacity;
         int childMask;
+        int suppressedQuadMask;
         int parentMetaSlot = -1;
         boolean cutDraw;
         boolean active;
@@ -835,6 +847,7 @@ public final class LodGpuArena {
             modelQuadCount = 0;
             modelQuadCapacity = 0;
             childMask = 0;
+            suppressedQuadMask = 0;
             parentMetaSlot = -1;
             cutDraw = false;
             active = false;

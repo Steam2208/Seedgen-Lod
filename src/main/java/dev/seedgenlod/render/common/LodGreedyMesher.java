@@ -465,7 +465,8 @@ public final class LodGreedyMesher {
                         int subBox = trackWaterSubBoxes ? maskSubBox[mIdx] : 0;
 
                         int w = 1;
-                        while (u + w < SIZE
+                        int uLimit = (lodLevel >= 1 && u < 8) ? 8 : SIZE;
+                        while (u + w < uLimit
                                 && maskColor[v * SIZE + (u + w)] == color
                                 && maskUv[v * SIZE + (u + w)] == uv
                                 && maskAtten[v * SIZE + (u + w)] == atten
@@ -474,9 +475,10 @@ public final class LodGreedyMesher {
                         }
 
                         int h = 1;
+                        int vLimit = (lodLevel >= 1 && (face == FACE_POS_Y || face == FACE_NEG_Y) && v < 8) ? 8 : SIZE;
                         if (!capVerticalMerge) {
                             outer:
-                            while (v + h < SIZE) {
+                            while (v + h < vLimit) {
                                 for (int k = 0; k < w; k++) {
                                     int checkIdx = (v + h) * SIZE + (u + k);
                                     if (maskColor[checkIdx] != color

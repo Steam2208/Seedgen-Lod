@@ -752,4 +752,34 @@ final class LodMesherVerificationTest {
         }
     }
 
+    @Test
+    void coarseGreedyMesherRespectsQuadrantMidpointForPerQuadrantSuppression() {
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+        try (LodSection lod7 = new LodSection(7, 0, 0, 0)) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    lod7.set(x, 3, z, stone, 1L);
+                }
+            }
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(lod7, null);
+            int[] q = mesh.packedQuads();
+            for (int i = 0; i < mesh.quadCount(); i++) {
+                int w0 = q[i * 4];
+                int qx = w0 & 0xF;
+                int qz = (w0 >>> 8) & 0xF;
+                int w = ((w0 >>> 12) & 0xF) + 1;
+                int h = ((w0 >>> 16) & 0xF) + 1;
+                int face = (w0 >>> 20) & 0x7;
+                if (face == LodGreedyMesher.FACE_POS_Y || face == LodGreedyMesher.FACE_NEG_Y) {
+                    if (qx < 8) assertEquals(true, qx + w <= 8, "Top/bottom coarse quad must not cross x=8");
+                    if (qz < 8) assertEquals(true, qz + h <= 8, "Top/bottom coarse quad must not cross z=8");
+                } else if (face == LodGreedyMesher.FACE_POS_X || face == LodGreedyMesher.FACE_NEG_X) {
+                    if (qz < 8) assertEquals(true, qz + w <= 8, "X-side coarse quad must not cross z=8");
+                } else if (face == LodGreedyMesher.FACE_POS_Z || face == LodGreedyMesher.FACE_NEG_Z) {
+                    if (qx < 8) assertEquals(true, qx + w <= 8, "Z-side coarse quad must not cross x=8");
+                }
+            }
+        }
+    }
+
 }

@@ -384,6 +384,13 @@ void main() {
         float quadVertGap = max(0.0, max(quadMinY - u_CameraPos.y, u_CameraPos.y - quadMaxY));
         bool outsideVanillaVert = (u_ShadowPass == 0 && u_VanillaVertCutoff > 0.0
                 && quadVertGap >= u_VanillaVertCutoff);
+        uint suppressedQuadMask = (sec.modelDrawInfo.z >> 5u) & 0xFu;
+        if (isActive && !isLod0 && suppressedQuadMask != 0u) {
+            uint quadOriginBit = ((word0 & 0xFu) >= 8u ? 1u : 0u) | (((word0 >> 8u) & 0xFu) >= 8u ? 2u : 0u);
+            if ((suppressedQuadMask & (1u << quadOriginBit)) != 0u) {
+                isActive = false;
+            }
+        }
         if (isActive && !isLod0 && face < 6u && !outsideVanillaVert && isCoarseQuadCoveredByVanilla(
                 sec.originAndScale.xyz, int(scaleXZ), face, int(word0 & 0xFu), int((word0 >> 8u) & 0xFu), iw, ih, u_ShadowPass == 0)) {
             isActive = false;
