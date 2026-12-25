@@ -76,6 +76,8 @@ public final class SpiralChunkQueue {
     private final int[] cursorZ = new int[RINGS];
     private final int[] dx = new int[RINGS];
     private final int[] dz = new int[RINGS];
+    private final int[] spiralSignX = new int[RINGS];
+    private final int[] spiralSignZ = new int[RINGS];
     private final int[] segmentLength = new int[RINGS];
     private final int[] segmentPassed = new int[RINGS];
     private final boolean[] ringDone = new boolean[RINGS];
@@ -566,6 +568,8 @@ public final class SpiralChunkQueue {
         this.cursorZ[ring] = 0;
         this.dx[ring] = 1;
         this.dz[ring] = 0;
+        this.spiralSignX[ring] = (scale > 1 && Math.floorMod(originX, scale) < (scale >> 1)) ? -1 : 1;
+        this.spiralSignZ[ring] = (scale > 1 && Math.floorMod(originZ, scale) < (scale >> 1)) ? -1 : 1;
         this.segmentLength[ring] = 1;
         this.segmentPassed[ring] = 0;
         this.ringDone[ring] = false;
@@ -599,8 +603,8 @@ public final class SpiralChunkQueue {
             }
 
             int scale = 1 << ringToStep;
-            int sx = ringCenterSx[ringToStep] + cursorX[ringToStep];
-            int sz = ringCenterSz[ringToStep] + cursorZ[ringToStep];
+            int sx = ringCenterSx[ringToStep] + cursorX[ringToStep] * spiralSignX[ringToStep];
+            int sz = ringCenterSz[ringToStep] + cursorZ[ringToStep] * spiralSignZ[ringToStep];
             if (!nSizedMode) {
                 long taskKey = LodWorldPyramid.packKey(0, sx, 0, sz);
                 if (knownTasks.add(taskKey)) {
@@ -642,8 +646,8 @@ public final class SpiralChunkQueue {
                     continue;
                 }
                 int scale = 1 << ringToStep;
-                int sx = ringCenterSx[ringToStep] + cursorX[ringToStep];
-                int sz = ringCenterSz[ringToStep] + cursorZ[ringToStep];
+                int sx = ringCenterSx[ringToStep] + cursorX[ringToStep] * spiralSignX[ringToStep];
+                int sz = ringCenterSz[ringToStep] + cursorZ[ringToStep] * spiralSignZ[ringToStep];
                 int sectionCenterChunkX = sx * scale + (scale >> 1);
                 int sectionCenterChunkZ = sz * scale + (scale >> 1);
                 int chunkDist = Math.max(
