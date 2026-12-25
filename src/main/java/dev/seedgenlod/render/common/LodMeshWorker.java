@@ -200,31 +200,24 @@ public final class LodMeshWorker {
                     if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                         return;
                     }
-                    // Only discard when THIS section changed; neighbor edits already enqueue a seam re-mesh
-                    // via markNeighborMeshesDirty, so dropping on neighbor revision churn stalls quadtree splits.
-                    if (section.getMeshRevision() != capturedRev) {
-                        droppedStaleMeshes.incrementAndGet();
-                        section.restoreDirtyMesh();
-                        pyramid.requeueDirtyMesh(key);
-                        return;
+                    // Upload consistent snapshot even when background propagation advances meshRevision
+                    // mid-mesh so coarse parents never starve; requeue so the newer revision meshes next.
+                    boolean revAdvanced = (section.getMeshRevision() != capturedRev);
+                    if (!revAdvanced) {
+                        section.commitDenseToSvdag();
                     }
-                    section.commitDenseToSvdag();
-                    boolean staleAtPublish = false;
                     synchronized (quiesceLock) {
                         if (taskEpoch != worldEpoch.get() || section.isClosed()) {
                             return;
                         }
                         if (section.getMeshRevision() != capturedRev) {
-                            staleAtPublish = true;
-                        } else {
-                            readyMeshes.add(new ReadyMesh(mesh, taskEpoch, section, capturedRev));
+                            revAdvanced = true;
                         }
+                        readyMeshes.add(new ReadyMesh(mesh, taskEpoch, section, capturedRev));
                     }
-                    if (staleAtPublish) {
-                        droppedStaleMeshes.incrementAndGet();
+                    if (revAdvanced) {
                         section.restoreDirtyMesh();
                         pyramid.requeueDirtyMesh(key);
-                        return;
                     }
                     double meshMs = (System.nanoTime() - t0) / 1_000_000.0;
                     double prev = avgMeshMs;
@@ -303,8 +296,7 @@ public final class LodMeshWorker {
                 pyramid.markSectionMeshCompleted(secKey);
                 continue;
             }
-            if (current != entry.section() || current.isClosed()
-                    || current.getMeshRevision() != entry.meshRevision()) {
+            if (current != entry.section() || current.isClosed()) {
                 droppedStaleMeshes.incrementAndGet();
                 if (!current.isClosed()) {
                     current.restoreDirtyMesh();
@@ -315,7 +307,12 @@ public final class LodMeshWorker {
                 continue;
             }
             arena.uploadSectionMesh(mesh);
-            pyramid.markSectionMeshCompleted(secKey);
+            if (current.getMeshRevision() != entry.meshRevision()) {
+                current.restoreDirtyMesh();
+                pyramid.requeueDirtyMesh(secKey);
+            } else {
+                pyramid.markSectionMeshCompleted(secKey);
+            }
             if (onColumnTouched != null) {
                 onColumnTouched.accept(LodWorldPyramid.packKey(mesh.lodLevel(), mesh.sx(), 0, mesh.sz()));
             }

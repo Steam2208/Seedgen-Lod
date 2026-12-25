@@ -3211,4 +3211,36 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void fillCoarseColumnsSkipsUnchangedWriteWhenUnrefined() {
+        try (LodSection sec = new LodSection(4, 0, 1, 0)) {
+            int[] colors = new int[LodSection.VOLUME];
+            long[] uvs = new long[LodSection.VOLUME];
+            colors[0] = (LodSection.TAG_OPAQUE << 24) | 0x0066AA44;
+            assertEquals(true, sec.fillCoarseColumns(colors, uvs, null));
+            long revAfterFirst = sec.getMeshRevision();
+            assertEquals(false, sec.fillCoarseColumns(colors, uvs, null),
+                    "Identical coarse fill with refinedColCount == 0 must be a no-op");
+            assertEquals(revAfterFirst, sec.getMeshRevision(),
+                    "No-op fillCoarseColumns must not bump meshRevision");
+        }
+    }
+
+    @Test
+    void spiralQueueExpandsCoarseRingsTowardNearestNeighborCorner() throws Exception {
+        var queue = new dev.seedgenlod.worldgen.scheduling.SpiralChunkQueue();
+        // Player at chunk (7, 2) is in the NW corner of LOD7 cell (0, 0), closest to (-1, 0), (-1, -1), (0, -1).
+        queue.reset(7, 2, 512);
+        var signXField = queue.getClass().getDeclaredField("spiralSignX");
+        var signZField = queue.getClass().getDeclaredField("spiralSignZ");
+        signXField.setAccessible(true);
+        signZField.setAccessible(true);
+        int[] sx = (int[]) signXField.get(queue);
+        int[] sz = (int[]) signZField.get(queue);
+        assertEquals(-1, sx[7], "LOD7 spiral must step West first when player is in W half of cell");
+        assertEquals(-1, sz[7], "LOD7 spiral must step North first when player is in N half of cell");
+        assertEquals(1, sx[0], "LOD0 spiral stays canonical");
+        assertEquals(1, sz[0], "LOD0 spiral stays canonical");
+    }
+
 }

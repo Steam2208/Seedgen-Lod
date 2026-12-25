@@ -1037,6 +1037,9 @@ public final class LodSection implements AutoCloseable {
             return false;
         }
         if (refinedColCount == 0) {
+            if (!isEmpty() && matchesVoxels(srcColors, srcUvs, srcSubBoxes, null)) {
+                return false;
+            }
             fillFromArray(srcColors, srcUvs, srcSubBoxes, null);
             return true;
         }
