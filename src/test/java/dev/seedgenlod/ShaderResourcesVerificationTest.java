@@ -538,4 +538,22 @@ final class ShaderResourcesVerificationTest {
                 "DhCompatPipeline must destroy depth mask shader resources on shutdown");
     }
 
+    @Test
+    void irisModelExpandEnforcesVanillaChunkMaskAndRendererChecksVisibleSurfaceSections() throws Exception {
+        try (var modelIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_model.comp")) {
+            assertNotNull(modelIn);
+            String modelSrc = new String(modelIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(true, modelSrc.contains("u_VanillaChunkMask") && modelSrc.contains("isVanillaChunkCovered"));
+            assertEquals(true, modelSrc.contains("u_VanillaVertCutoff") && modelSrc.contains("outsideVanillaVert"));
+        }
+        String irisSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/compat/iris/IrisLodRenderer.java"));
+        assertEquals(true, irisSrc.contains("FrustumHiZStage.uploadVanillaChunkMask(expandModelShader, vanillaCoverage)"),
+                "IrisLodRenderer must upload vanilla chunk mask to expandModelShader");
+
+        String rendererSrc = Files.readString(Path.of("src/main/java/dev/seedgenlod/render/vanilla/LodRenderer.java"));
+        assertEquals(true, rendererSrc.contains("for (int sy = botSec; sy <= topSec; sy++)")
+                        && rendererSrc.contains("loadedGrid[r0 + col - 1]"),
+                "LodRenderer must check visible surface/camera/lower-gap sections rather than buried rock sections");
+    }
+
 }

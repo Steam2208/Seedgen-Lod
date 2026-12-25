@@ -1587,4 +1587,35 @@ final class RenderMathVerificationTest {
         assertEquals(0, pushedMasks.get(LodWorldPyramid.packKey(4, 0, 0, 0)));
     }
 
+    @Test
+    void lod1AndLod2PartialVanillaBorderMasksCoveredQuadrantsWithoutWaitingForUnreadySiblings() {
+        var coverage = new dev.seedgenlod.lod.VanillaChunkCoverage();
+        coverage.reset(-32, -32);
+        // Mark chunks (0, 0) and (1, 0) as covered by vanilla; (0, 1) and (1, 1) are outside vanilla.
+        coverage.setChunkCovered(0, 0);
+        coverage.setChunkCovered(1, 0);
+
+        var qt = new dev.seedgenlod.lod.LodQuadTree();
+        qt.setColumnGpuReady(1, 0, 0, true);
+        // Only child (0, 1) is ready; child (1, 1) is still generating.
+        qt.setColumnGpuReady(0, 0, 1, true);
+
+        qt.evaluateCut(
+                8.0, 64.0, 8.0,
+                2048.0f, 0.0f, dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS,
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.splitSseThreshold(),
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.mergeSseThreshold(),
+                null, null, Float.POSITIVE_INFINITY, coverage, -64, 320, null
+        );
+
+        var lod1 = qt.getNode(1, 0, 0);
+        assertNotNull(lod1);
+        assertEquals(true, lod1.isCutDrawSelf(),
+                "Partial vanilla-border LOD1 must render uncovered quadrant (1,1) until sibling finishes");
+        assertEquals(0b0111, lod1.getSuppressedQuadMask(),
+                "Partial vanilla-border LOD1 must mask out vanilla-covered (0,0)/(1,0) and ready (0,1) quadrants");
+        assertEquals(true, qt.getNode(0, 0, 1).isCutDrawSelf(),
+                "Ready non-vanilla child (0,1) must draw immediately");
+    }
+
 }
