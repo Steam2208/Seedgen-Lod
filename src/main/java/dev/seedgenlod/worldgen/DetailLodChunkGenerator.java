@@ -594,7 +594,13 @@ final class DetailLodChunkGenerator {
                             && highestId != engine.waterId && highestId != engine.iceId && highestId != engine.snowLayerId
                             && highestId != origeonLavaId
                             && terrain.shouldSnowAt(wx, highestSolidY + 1, wz)) {
-                        if (CoarseCaveCarver.getVoxel(blockSections, lx, highestSolidY + 1, lz) == BlockPalette.AIR_ID) {
+                        boolean isFoliageOrWood = palette != null && (
+                                palette.toBlockState(highestId).is(BlockTags.LEAVES)
+                                        || palette.toBlockState(highestId).is(BlockTags.LOGS));
+                        if (!isFoliageOrWood && isOccludingBlock(highestId)) {
+                            // Keep snow visible under DH shaders (which skip TAG_THIN) and across LOD0->LOD1 downsampling.
+                            CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestSolidY, lz, engine.snowBlockId, bId);
+                        } else if (CoarseCaveCarver.getVoxel(blockSections, lx, highestSolidY + 1, lz) == BlockPalette.AIR_ID) {
                             CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestSolidY + 1, lz, engine.snowLayerId, bId);
                         }
                     } else if (!surfaceOnly && !skipSyntheticGroundFlora && sy >= seaLevel

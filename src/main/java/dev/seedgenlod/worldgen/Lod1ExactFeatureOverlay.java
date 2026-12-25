@@ -435,7 +435,14 @@ final class Lod1ExactFeatureOverlay {
                     } else if ((palette == null || !palette.isWaterTinted(highestId))
                             && highestId != engine.iceId
                             && highestId != engine.snowLayerId && highestId != origeonLavaId) {
-                        if (CoarseCaveCarver.getVoxel(blockSections, lx, highestY + 1, lz) == BlockPalette.AIR_ID) {
+                        boolean isFoliageOrWood = palette != null && (
+                                palette.toBlockState(highestId).is(BlockTags.LEAVES)
+                                        || palette.toBlockState(highestId).is(BlockTags.LOGS));
+                        if (!isFoliageOrWood) {
+                            // Paint the solid ground voxel directly so snow survives both 2x2x2 downsampling
+                            // and DH shader expansion (which skips TAG_THIN sub-voxel snow layers).
+                            CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestY, lz, engine.snowBlockId, chunkBiomeIds[colIdx]);
+                        } else if (CoarseCaveCarver.getVoxel(blockSections, lx, highestY + 1, lz) == BlockPalette.AIR_ID) {
                             CoarseCaveCarver.setVoxel(blockSections, biomeSections, lx, highestY + 1, lz, engine.snowLayerId, chunkBiomeIds[colIdx]);
                         }
                     }

@@ -566,13 +566,13 @@ final class CoarseLodColumnGenerator {
                     }
                 }
 
-                if (h >= seaLevel && !(useOrigeon && origeonLavaColumn[idx]) && terrain.shouldSnowAt(wx, h + 1, wz)) {
+                if (h >= seaLevel - 1 && !(useOrigeon && origeonLavaColumn[idx]) && terrain.shouldSnowAt(wx, h + 1, wz)) {
                     int tid = topBlockIds[idx];
                     if (scaleY == 1 || (providerTopIds != null && providerTopIds[idx] > 0)
                             || lowerBiomeKey.contains("snowy_taiga")) {
                         if (tid != engine.waterId && tid != engine.iceId
                                 && tid != engine.snowLayerId && tid != engine.snowBlockId
-                                && tid != terrain.getDefaultBlockId()) {
+                                && (slopePerBlock < 2.2f || tid != terrain.getDefaultBlockId())) {
                             snowColumn[idx] = true;
                         }
                     } else if (slopePerBlock < 2.2f) {
