@@ -757,6 +757,19 @@ final class RenderMathVerificationTest {
                 "Chunk with serverLightCorrect=true must always be treated as ready");
         assertEquals(true, LodRenderer.isClientChunkLightReady(false, null, new net.minecraft.world.level.ChunkPos(99, 99)),
                 "Null lightEngine fallback must treat loaded chunk as ready");
+
+        // Origeon high-altitude surface (e.g. surfY=434, section Y=27) with unlit deep section 0
+        var highPos = new net.minecraft.world.level.ChunkPos(7, 1);
+        lightEngine.setLightEnabled(highPos, true);
+        assertEquals(true, LodRenderer.isClientChunkLightReady(false, lightEngine, highPos, 27),
+                "High-elevation surface section light check must succeed");
+        // High Origeon surface near ground must NOT trip caveVerticalFallback even though 434 - (-64) = 498 > 164
+        assertEquals(false, LodRenderer.computeCaveVerticalFallback(12, 2.0, false, 434.0, 432),
+                "Standing on high surface (altAboveGround=2m) must keep vanilla coverage suppression active");
+        assertEquals(true, LodRenderer.computeCaveVerticalFallback(12, 240.0, false, 674.0, 434),
+                "Flying far above surface (>164m) must allow vertical fallback");
+        assertEquals(true, LodRenderer.computeCaveVerticalFallback(12, 0.0, true, 120.0, 434),
+                "Deep underground far below surface must allow vertical fallback");
     }
 
     @Test

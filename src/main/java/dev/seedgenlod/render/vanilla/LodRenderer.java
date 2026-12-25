@@ -411,10 +411,8 @@ public final class LodRenderer {
         dev.seedgenlod.lod.LodDetailPreset detailPreset = Config.getActiveDetailPreset();
         float detailScale = detailPreset.distanceScale();
         float safeVanillaVertDist = Math.max(24.0f, (vanillaDistChunks - 1.75f) * 16.0f);
-        boolean caveVerticalFallback = vanillaDistChunks >= 2
-                && ((camPos.y - mc.level.getMinBuildHeight()) > safeVanillaVertDist
-                        || (mc.level.getMaxBuildHeight() - camPos.y) > safeVanillaVertDist
-                        || (undergroundCam && (groundYBelowCam - camPos.y) > safeVanillaVertDist));
+        boolean caveVerticalFallback = computeCaveVerticalFallback(
+                vanillaDistChunks, altAboveGround, undergroundCam, camPos.y, groundYBelowCam);
         float vanillaVertCutoff = caveVerticalFallback ? safeVanillaVertDist : 0.0f;
         vanillaCoverage.setVerticalCutoffBlocks(vanillaVertCutoff);
         boolean needsCutReeval = hadTouchedColumns
@@ -910,17 +908,19 @@ public final class LodRenderer {
         int gridSpan = padR * 2 + 1;
         boolean[] readyGrid = new boolean[gridSpan * gridSpan];
         double safeRadSq = safeRad * safeRad;
+        double maxRSq = (double) maxR * maxR;
         for (int dz = -padR; dz <= padR; dz++) {
             int row = (dz + padR) * gridSpan;
             for (int dx = -padR; dx <= padR; dx++) {
                 int cx = camChunkX + dx;
                 int cz = camChunkZ + dz;
                 LevelChunk lc = chunkSource.getChunkNow(cx, cz);
-                boolean ready = isVanillaChunkRenderedAndReady(
-                        mc, level, lc, camPos, cx, cz, safeDistBlocks, safeDepthFarBlocks, useSodium);
-                if (ready && (dx * dx + dz * dz) <= (maxR * maxR)) {
+                boolean loadedReady = isVanillaChunkReady(level, lc);
+                if (loadedReady && (dx * dx + dz * dz) <= maxRSq) {
                     outCoverage.setChunkLoaded(cx, cz);
                 }
+                boolean ready = loadedReady && isVanillaChunkRenderedAndReady(
+                        mc, level, lc, camPos, cx, cz, safeDistBlocks, safeDepthFarBlocks, useSodium);
                 readyGrid[row + (dx + padR)] = ready;
             }
         }
@@ -1040,6 +1040,21 @@ public final class LodRenderer {
         return checkedInVertRange > 0;
     }
 
+    public static boolean computeCaveVerticalFallback(
+            int vanillaDistChunks,
+            double altAboveGround,
+            boolean undergroundCam,
+            double camY,
+            int groundYBelowCam
+    ) {
+        if (vanillaDistChunks < 2) {
+            return false;
+        }
+        float safeVanillaVertDist = Math.max(24.0f, (vanillaDistChunks - 1.75f) * 16.0f);
+        return altAboveGround > safeVanillaVertDist
+                || (undergroundCam && (groundYBelowCam - camY) > safeVanillaVertDist);
+    }
+
     public static boolean isSectionWithinVerticalRange(double camY, int sectionY, double maxVertDistBlocks) {
         double secMinY = sectionY << 4;
         double secMaxY = secMinY + 15.0;
@@ -1051,7 +1066,9 @@ public final class LodRenderer {
         if (chunk == null || chunk instanceof EmptyLevelChunk) {
             return false;
         }
-        return isClientChunkLightReady(chunk.isLightCorrect(), level.getLightEngine(), chunk.getPos());
+        int highestSecIdx = chunk.getHighestFilledSectionIndex();
+        int surfaceSecY = highestSecIdx >= 0 ? (level.getMinSection() + highestSecIdx) : level.getMinSection();
+        return isClientChunkLightReady(chunk.isLightCorrect(), level.getLightEngine(), chunk.getPos(), surfaceSecY);
     }
 
     /**
@@ -1065,10 +1082,20 @@ public final class LodRenderer {
             @Nullable net.minecraft.world.level.lighting.LevelLightEngine lightEngine,
             net.minecraft.world.level.ChunkPos pos
     ) {
+        return isClientChunkLightReady(serverLightCorrect, lightEngine, pos, 0);
+    }
+
+    public static boolean isClientChunkLightReady(
+            boolean serverLightCorrect,
+            @Nullable net.minecraft.world.level.lighting.LevelLightEngine lightEngine,
+            net.minecraft.world.level.ChunkPos pos,
+            int surfaceSectionY
+    ) {
         if (serverLightCorrect || lightEngine == null) {
             return true;
         }
-        return lightEngine.lightOnInSection(net.minecraft.core.SectionPos.of(pos, 0));
+        return lightEngine.lightOnInSection(net.minecraft.core.SectionPos.of(pos, surfaceSectionY))
+                || lightEngine.lightOnInSection(net.minecraft.core.SectionPos.of(pos, 0));
     }
 
     /**
