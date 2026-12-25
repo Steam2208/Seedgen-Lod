@@ -114,29 +114,53 @@ public final class LodQuadTree {
         int level;
         boolean isFocusHotspot;
         boolean inFrustum;
+        float camDistBlocks;
         float distSq;
 
-        void set(long taskKey, int level, boolean isFocusHotspot, boolean inFrustum, float distSq) {
+        void set(
+                long taskKey,
+                int level,
+                boolean isFocusHotspot,
+                boolean inFrustum,
+                float camDistBlocks,
+                float distSq
+        ) {
             this.taskKey = taskKey;
             this.level = level;
             this.isFocusHotspot = isFocusHotspot;
             this.inFrustum = inFrustum;
+            this.camDistBlocks = camDistBlocks;
             this.distSq = distSq;
         }
     }
+
+    private static final float DEMAND_RADIAL_BAND_BLOCKS = 512.0f;
 
     private static final Comparator<DemandItem> DEMAND_COMPARATOR = (a, b) -> {
         if (a.isFocusHotspot != b.isFocusHotspot) {
             return a.isFocusHotspot ? -1 : 1;
         }
-        if (a.inFrustum != b.inFrustum) {
+        int bandA = computeDemandBand(a.camDistBlocks);
+        int bandB = computeDemandBand(b.camDistBlocks);
+        if (bandA != bandB) {
+            return Integer.compare(bandA, bandB);
+        }
+        // Keep the immediate <=512m safety shell 360-degree so spawn view angle cannot starve behind camera
+        if (bandA > 0 && a.inFrustum != b.inFrustum) {
             return a.inFrustum ? -1 : 1;
         }
         if (a.level != b.level) {
-            return Integer.compare(b.level, a.level); // Coarser missing covering nodes first
+            return Integer.compare(b.level, a.level); // Coarser missing covering nodes first within same radial band
         }
         return Float.compare(a.distSq, b.distSq);
     };
+
+    private static int computeDemandBand(float camDistBlocks) {
+        if (!Float.isFinite(camDistBlocks) || camDistBlocks <= 0.0f) {
+            return 0;
+        }
+        return (int) Math.min(255.0, camDistBlocks / DEMAND_RADIAL_BAND_BLOCKS);
+    }
 
     private static final class LevelColumnMap extends Long2ObjectOpenHashMap<ColumnNode> {
         private static final long serialVersionUID = 1L;
@@ -761,7 +785,14 @@ public final class LodQuadTree {
         this.lastBudgetDeferredSplits = budgetDeferredSplits;
     }
 
-    private void addDemand(long taskKey, int level, boolean isFocusHotspot, boolean inFrustum, float distSq) {
+    private void addDemand(
+            long taskKey,
+            int level,
+            boolean isFocusHotspot,
+            boolean inFrustum,
+            float camDistBlocks,
+            float distSq
+    ) {
         DemandItem item;
         if (demandPoolCursor < demandPool.size()) {
             item = demandPool.get(demandPoolCursor++);
@@ -770,7 +801,7 @@ public final class LodQuadTree {
             demandPool.add(item);
             demandPoolCursor++;
         }
-        item.set(taskKey, level, isFocusHotspot, inFrustum, distSq);
+        item.set(taskKey, level, isFocusHotspot, inFrustum, camDistBlocks, distSq);
         demandScratch.add(item);
     }
 
@@ -897,9 +928,9 @@ public final class LodQuadTree {
             node.cutDrawSelf = false;
             node.wasSplit = wantsSplit;
             if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && !wantsSplit) {
-                addDemand(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq);
+                addDemand(node.colKey, node.level, isFocusHotspot, inFrustum, distToAabbXZ, sortDistSq);
             } else if ((inFrustum || isFocusHotspot) && distToAabbXZ <= maxLodDistBlocks && node.level <= MAX_LEVEL) {
-                addDemand(node.colKey, node.level, isFocusHotspot, inFrustum, sortDistSq);
+                addDemand(node.colKey, node.level, isFocusHotspot, inFrustum, distToAabbXZ, sortDistSq);
             }
             if (node.children != null) {
                 for (ColumnNode child : node.children) {
@@ -1002,7 +1033,18 @@ public final class LodQuadTree {
                             } else {
                                 childSortDistSq = (float) ((ccx - camX) * (ccx - camX) + (ccz - camZ) * (ccz - camZ));
                             }
-                            addDemand(childTaskKey, childLevel, childHotspot, inFrustum, childSortDistSq);
+                            float childCamDist = computeNodeDistXZ(camX, camZ, childLevel, csx, csz);
+                            float bandDist = (distToAabbXZ <= DEMAND_RADIAL_BAND_BLOCKS) ? distToAabbXZ : childCamDist;
+                            addDemand(childTaskKey, childLevel, childHotspot, inFrustum, bandDist, childSortDistSq);
+                        }
+                    }
+                }
+                if (node.level >= 4 && distToAabbXZ <= DEMAND_RADIAL_BAND_BLOCKS && node.children != null) {
+                    for (ColumnNode child : node.children) {
+                        if (child != null && child.gpuReady) {
+                            prefetchNearChildrenDemand(
+                                    child, camX, camZ, vanillaCoverage, detailQueue, inFrustum
+                            );
                         }
                     }
                 }
@@ -1043,6 +1085,57 @@ public final class LodQuadTree {
             for (ColumnNode child : node.children) {
                 if (child != null) {
                     suppressSubtree(child, syncConsumer);
+                }
+            }
+        }
+    }
+
+    /**
+     * When a huge coarse root (LOD4..7) near the camera is blocked from splitting by a far corner child,
+     * pre-queues missing LOD2..5 columns inside the near safety ring so surface detail waterfalls without delay,
+     * even when a newly ready child node has not allocated its own children array yet.
+     */
+    private void prefetchNearChildrenDemand(
+            ColumnNode readyParent,
+            double camX,
+            double camZ,
+            @Nullable VanillaChunkCoverage vanillaCoverage,
+            @Nullable DetailRequestQueue detailQueue,
+            boolean inFrustum
+    ) {
+        if (readyParent.level <= 2) {
+            return;
+        }
+        float parentDist = computeNodeDistXZ(camX, camZ, readyParent.level, readyParent.sx, readyParent.sz);
+        if (parentDist > DEMAND_RADIAL_BAND_BLOCKS) {
+            return;
+        }
+        int childLevel = readyParent.level - 1;
+        int cx0 = readyParent.sx * 2;
+        int cz0 = readyParent.sz * 2;
+        double childSize = 16.0 * (1 << childLevel);
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                int csx = cx0 + dx;
+                int csz = cz0 + dz;
+                if (vanillaCoverage != null
+                        && vanillaCoverage.classify(childLevel, csx, csz) == VanillaChunkCoverage.State.FULL) {
+                    continue;
+                }
+                ColumnNode child = (readyParent.children != null)
+                        ? readyParent.children[(dz << 1) | dx]
+                        : null;
+                if (child == null || !child.gpuReady) {
+                    long key = LodWorldPyramid.packKey(childLevel, csx, 0, csz);
+                    if (detailQueue != null) {
+                        detailQueue.request(key);
+                    }
+                    double ccx = (csx + 0.5) * childSize;
+                    double ccz = (csz + 0.5) * childSize;
+                    float distSq = (float) ((ccx - camX) * (ccx - camX) + (ccz - camZ) * (ccz - camZ));
+                    addDemand(key, childLevel, false, inFrustum, parentDist, distSq);
+                } else if (childLevel > 2) {
+                    prefetchNearChildrenDemand(child, camX, camZ, vanillaCoverage, detailQueue, inFrustum);
                 }
             }
         }

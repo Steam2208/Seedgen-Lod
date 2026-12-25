@@ -1473,4 +1473,67 @@ final class RenderMathVerificationTest {
         }
     }
 
+    @Test
+    void quadTreeDemandPrioritizesNearSpawnBandOverFarHorizonRoots() {
+        var qt = new dev.seedgenlod.lod.LodQuadTree();
+        float focal = dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS;
+        // Player at (112, 433, 0) with 512-chunk (8192m) horizon
+        qt.evaluateCut(
+                112.0, 433.0, 0.0,
+                512.0f * 16.0f, 0.0f, focal,
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.splitSseThreshold(),
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.mergeSseThreshold(),
+                null, null, Float.POSITIVE_INFINITY, null, -64, 512, null
+        );
+        long[] demand = qt.getLatestDemandKeys();
+        assertEquals(true, demand.length > 0);
+        // On an empty quadtree, the first demands must be the near LOD7 roots abutting (112, 0), NOT 6km horizon roots
+        long firstKey = demand[0];
+        int lvl = LodWorldPyramid.unpackLevel(firstKey);
+        int sx = LodWorldPyramid.unpackSx(firstKey);
+        int sz = LodWorldPyramid.unpackSz(firstKey);
+        double size = 16.0 * (1 << lvl);
+        double dx = Math.max(0.0, Math.max(sx * size - 112.0, 112.0 - (sx + 1) * size));
+        double dz = Math.max(0.0, Math.max(sz * size - 0.0, 0.0 - (sz + 1) * size));
+        double aabbDist = Math.hypot(dx, dz);
+        assertEquals(true, aabbDist <= 512.0,
+                "First quadtree demand must target <=512m near-player band, got L=" + lvl + " aabbDist=" + aabbDist);
+
+        // Once the 4 spawn LOD7 corners and local LOD6(0,0) complete (with LOD6(1,1) and 6km horizon LOD7s still missing),
+        // the near band must queue LOD6 unlockers + prefetched LOD5(0,0) ahead of every far >512m horizon LOD7 root.
+        qt.setColumnGpuReady(7, 0, 0, true);
+        qt.setColumnGpuReady(7, -1, 0, true);
+        qt.setColumnGpuReady(7, 0, -1, true);
+        qt.setColumnGpuReady(7, -1, -1, true);
+        qt.setColumnGpuReady(6, 0, 0, true);
+        qt.evaluateCut(
+                112.0, 433.0, 0.0,
+                512.0f * 16.0f, 0.0f, focal,
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.splitSseThreshold(),
+                dev.seedgenlod.lod.LodDetailPreset.MEDIUM.mergeSseThreshold(),
+                null, null, Float.POSITIVE_INFINITY, null, -64, 512, null
+        );
+        long[] waterfallDemand = qt.getLatestDemandKeys();
+        long nearLod5Key = LodWorldPyramid.packKey(5, 0, 0, 0);
+        int nearLod5Idx = -1;
+        int firstFarLod7Idx = Integer.MAX_VALUE;
+        for (int i = 0; i < waterfallDemand.length; i++) {
+            long k = waterfallDemand[i];
+            int kLvl = LodWorldPyramid.unpackLevel(k);
+            int kSx = LodWorldPyramid.unpackSx(k);
+            int kSz = LodWorldPyramid.unpackSz(k);
+            if (k == nearLod5Key && nearLod5Idx < 0) {
+                nearLod5Idx = i;
+            }
+            double kSize = 16.0 * (1 << kLvl);
+            double kDx = Math.max(0.0, Math.max(kSx * kSize - 112.0, 112.0 - (kSx + 1) * kSize));
+            double kDz = Math.max(0.0, Math.max(kSz * kSize - 0.0, 0.0 - (kSz + 1) * kSize));
+            if (kLvl == 7 && Math.hypot(kDx, kDz) > 512.0 && firstFarLod7Idx == Integer.MAX_VALUE) {
+                firstFarLod7Idx = i;
+            }
+        }
+        assertEquals(true, nearLod5Idx >= 0 && nearLod5Idx < firstFarLod7Idx,
+                "Near LOD5(0,0) (idx=" + nearLod5Idx + ") must be demanded before far LOD7 roots (idx=" + firstFarLod7Idx + ")");
+    }
+
 }
