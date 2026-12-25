@@ -3243,4 +3243,40 @@ final class LodPyramidAndQueueTest {
         assertEquals(1, sz[0], "LOD0 spiral stays canonical");
     }
 
+    @Test
+    void lod0WithDeepCaveSectionDoesNotHollowCoarseCliffBetweenCaveAndSurface() {
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+        int caveStone = (LodSection.TAG_CAVE_OPAQUE << 24) | 0x00606060;
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            // Coarse LOD4 cliff at sy=1 (world Y 256..511), e.g. mountain skirt under ground at Y=400
+            int[] c4 = new int[LodSection.VOLUME];
+            long[] u4 = new long[LodSection.VOLUME];
+            for (int y = 0; y < 12; y++) {
+                c4[LodSection.index(0, y, 0)] = stone;
+            }
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    4, 0, 0, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(1, c4, u4))
+            ));
+
+            // Authoritative LOD0 has deep cave at sy=1 (Y=16..31) AND surface at sy=25 (Y=400..415); sy=2..24 are empty.
+            int[] d1 = new int[LodSection.VOLUME];
+            int[] d25 = new int[LodSection.VOLUME];
+            long[] du = new long[LodSection.VOLUME];
+            d1[LodSection.index(0, 0, 0)] = caveStone;
+            d25[LodSection.index(0, 0, 0)] = stone;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 0, 0, List.of(
+                            new AutonomousWorldGenEngine.GeneratedSectionData(1, d1, du),
+                            new AutonomousWorldGenEngine.GeneratedSectionData(25, d25, du)
+                    )
+            ));
+
+            // Underground LOD4 cliff below sy=25 (y=0..8 in sy=1 -> Y=256..399) must NOT be wiped to air!
+            LodSection lod4 = pyramid.getSection(4, 0, 1, 0);
+            assertNotNull(lod4);
+            assertEquals(stone, lod4.get(0, 5, 0),
+                    "clearStaleParentSkyQuadrants must use maxPopulatedSy so underground caves never hollow out cliffs below surface");
+        }
+    }
+
 }

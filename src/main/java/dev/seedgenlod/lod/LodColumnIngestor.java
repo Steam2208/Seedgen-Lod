@@ -416,7 +416,7 @@ final class LodColumnIngestor {
             pendingOverhangs.remove(centerKey);
             return;
         }
-        int minPopulatedSy = Integer.MAX_VALUE;
+        int maxPopulatedSy = Integer.MIN_VALUE;
         int minTouchedSy = Integer.MAX_VALUE;
         int maxTouchedSy = Integer.MIN_VALUE;
         for (AutonomousWorldGenEngine.GeneratedSectionData secData : col.sections()) {
@@ -465,8 +465,8 @@ final class LodColumnIngestor {
                 pyramid.markDirtyDiskColumn(LodWorldPyramid.packKey(level, col.sx(), 0, col.sz()));
             }
             if (level == 0) {
-                if (!sec.isEmpty() && sy < minPopulatedSy) {
-                    minPopulatedSy = sy;
+                if (!sec.isEmpty() && sy > maxPopulatedSy) {
+                    maxPopulatedSy = sy;
                 }
                 if (!col.surfaceOnlyPass() && (!sec.isEmpty() || wasNonEmpty || sec.hasBlockLights())) {
                     propagator.propagateUpward(0, col.sx(), sy, col.sz(), sec);
@@ -479,8 +479,8 @@ final class LodColumnIngestor {
             if (minTouchedSy <= maxTouchedSy) {
                 pyramid.propagateBlockLightForColumn(0, col.sx(), col.sz(), minTouchedSy, maxTouchedSy, !col.surfaceOnlyPass());
             }
-            if (!col.surfaceOnlyPass() && minPopulatedSy != Integer.MAX_VALUE) {
-                propagator.clearStaleParentSkyQuadrants(col.sx(), col.sz(), minPopulatedSy);
+            if (!col.surfaceOnlyPass() && maxPopulatedSy != Integer.MIN_VALUE) {
+                propagator.clearStaleParentSkyQuadrants(col.sx(), col.sz(), maxPopulatedSy);
             }
             recordAndApplyOverhangs(col.sx(), col.sz(), col.neighborOverhangs());
         }
@@ -1385,16 +1385,16 @@ final class LodColumnIngestor {
             pyramid.propagateBlockLightForColumn(0, pos.x, pos.z, minTouchedSy, maxTouchedSy, propagateUp);
         }
         if (anySectionChanged && (fromRealClientChunk || !Config.SPEC.isLoaded() || !Config.FAST_SURFACE_MODE.get())) {
-            int minPopulatedSy = Integer.MAX_VALUE;
+            int maxPopulatedSy = Integer.MIN_VALUE;
             for (int secIdx = 0; secIdx < chunkSections.length; secIdx++) {
                 int sy = minSectionY + secIdx;
                 LodSection s = pyramid.getInternalSection(LodWorldPyramid.packKey(0, pos.x, sy, pos.z));
-                if (s != null && !s.isEmpty() && sy < minPopulatedSy) {
-                    minPopulatedSy = sy;
+                if (s != null && !s.isEmpty() && sy > maxPopulatedSy) {
+                    maxPopulatedSy = sy;
                 }
             }
-            if (minPopulatedSy != Integer.MAX_VALUE) {
-                propagator.clearStaleParentSkyQuadrants(pos.x, pos.z, minPopulatedSy);
+            if (maxPopulatedSy != Integer.MIN_VALUE) {
+                propagator.clearStaleParentSkyQuadrants(pos.x, pos.z, maxPopulatedSy);
             }
         }
         if (fromRealClientChunk && anyVisibleInChunk) {
