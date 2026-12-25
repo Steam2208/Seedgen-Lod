@@ -644,7 +644,13 @@ public final class LodRenderer {
             boolean activeOnGpu = arena.hasActiveColumn(colKey);
             boolean readyNow;
             if (activeOnGpu) {
-                readyNow = quadTree.isColumnGpuReady(colKey) || !pyramid.hasPendingColumnMesh(colKey);
+                if (quadTree.isColumnGpuReady(colKey) || level == 0) {
+                    readyNow = true;
+                } else {
+                    // Never lock a coarse parent as ready from a partial propagateUpward corner stub,
+                    // and never deadlock a complete GPU-uploaded parent while background propagation runs.
+                    readyNow = pyramid.hasAllFourQuadrantsContent(level, sx, sz);
+                }
             } else {
                 boolean presentInRam = (level == 0)
                         ? (pyramid.hasAnyNonEmptySection(0, sx, sz) || pyramid.isChunkAuthored(sx, sz))
