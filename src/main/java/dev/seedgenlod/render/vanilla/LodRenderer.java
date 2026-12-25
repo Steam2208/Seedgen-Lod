@@ -912,6 +912,7 @@ public final class LodRenderer {
         int padR = maxR + 1;
         int gridSpan = padR * 2 + 1;
         boolean[] readyGrid = new boolean[gridSpan * gridSpan];
+        boolean[] loadedGrid = new boolean[gridSpan * gridSpan];
         double safeRadSq = safeRad * safeRad;
         double maxRSq = (double) maxR * maxR;
         for (int dz = -padR; dz <= padR; dz++) {
@@ -924,6 +925,7 @@ public final class LodRenderer {
                 if (loadedReady && (dx * dx + dz * dz) <= maxRSq) {
                     outCoverage.setChunkLoaded(cx, cz);
                 }
+                loadedGrid[row + (dx + padR)] = loadedReady;
                 boolean ready = loadedReady && isVanillaChunkRenderedAndReady(
                         mc, level, lc, camPos, cx, cz, safeDistBlocks, safeDepthFarBlocks, useSodium);
                 readyGrid[row + (dx + padR)] = ready;
@@ -940,10 +942,10 @@ public final class LodRenderer {
                 }
                 int col = dx + padR;
                 if (readyGrid[r0 + col]
-                        && readyGrid[r0 + col - 1]
-                        && readyGrid[r0 + col + 1]
-                        && readyGrid[rN + col]
-                        && readyGrid[rS + col]) {
+                        && loadedGrid[r0 + col - 1]
+                        && loadedGrid[r0 + col + 1]
+                        && loadedGrid[rN + col]
+                        && loadedGrid[rS + col]) {
                     outCoverage.setChunkCovered(camChunkX + dx, camChunkZ + dz);
                 }
             }
