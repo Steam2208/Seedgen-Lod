@@ -219,10 +219,12 @@ public final class FrustumHiZStage {
         boolean useHiZ = allowHiZ && hiZValid && hiZTex != 0 && hiZShader != null;
         int prevActive = 0;
         int prevTex3 = 0;
+        int prevSampler3 = 0;
         if (useHiZ) {
             prevActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
             prevTex3 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+            prevSampler3 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
             GL13C.glActiveTexture(prevActive);
         }
         try {
@@ -255,6 +257,7 @@ public final class FrustumHiZStage {
                 GL20C.glUniform3f(cullShader.getUniformLocation("u_PrevCameraPos"),
                         (float) prevCamPos.x, (float) prevCamPos.y, (float) prevCamPos.z);
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
+                GL33C.glBindSampler(3, 0);
                 GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hiZTex);
                 GL20C.glUniform1i(cullShader.getUniformLocation("u_HiZTex"), 3);
                 GL20C.glUniform2i(cullShader.getUniformLocation("u_HiZSize"), hiZWidth, hiZHeight);
@@ -264,12 +267,16 @@ public final class FrustumHiZStage {
 
             int groups = (sectionCount + 63) / 64;
             GL43C.glDispatchCompute(groups, 1, 1);
-            GL42C.glMemoryBarrier(GL42C.GL_COMMAND_BARRIER_BIT | GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
+            GL42C.glMemoryBarrier(
+                    GL42C.GL_COMMAND_BARRIER_BIT
+                            | GL43C.GL_SHADER_STORAGE_BARRIER_BIT
+                            | GL42C.GL_BUFFER_UPDATE_BARRIER_BIT);
         } finally {
             LodShaderProgram.unbind();
             if (useHiZ) {
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
                 GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex3);
+                GL33C.glBindSampler(3, prevSampler3);
                 GL13C.glActiveTexture(prevActive);
             }
         }
@@ -377,6 +384,7 @@ public final class FrustumHiZStage {
             prevCamPos = camPos;
             hiZValid = true;
         } finally {
+            GL42C.glBindImageTexture(0, 0, 0, false, 0, GL15C.GL_READ_ONLY, GL30C.GL_R32F);
             LodShaderProgram.unbind();
             if (useVanillaDepth) {
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE1);

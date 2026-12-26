@@ -477,7 +477,10 @@ public final class LodRenderer {
             frustumHiZStage.invalidateHiZ();
         }
         lastOpaquePipelineMode = selection.mode();
-        boolean allowHiZ = true;
+        boolean allowHiZ = !Config.SPEC.isLoaded() || Config.ENABLE_HIZ_CULLING.get();
+        if (!allowHiZ) {
+            frustumHiZStage.invalidateHiZ();
+        }
         float hiZRenderScale = (shaderActive && selection.mode() != PipelineSelector.Mode.DH_COMPAT)
                 ? IrisCompat.getActiveTaaRenderScale()
                 : 1.0f;
@@ -524,6 +527,9 @@ public final class LodRenderer {
                 gpuProfiler,
                 shadowPipeline.getClipmap(),
                 (depthTex, w, h, customViewProj) -> {
+                    if (!allowHiZ) {
+                        return;
+                    }
                     Matrix4f vp = customViewProj != null ? customViewProj : viewProj;
                     if (selection.mode() == PipelineSelector.Mode.DH_COMPAT) {
                         frustumHiZStage.buildHiZPyramid(
