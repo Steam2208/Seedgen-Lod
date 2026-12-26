@@ -171,22 +171,28 @@ public final class ExpandedQuadArena {
             return;
         }
 
-        if (maxOpaqueNeeded > opaqueQuadCapacity && opaqueQuadCapacity < MAX_OPAQUE_QUADS_LIMIT) {
+        long availVram = LodGpuArena.queryAvailableVramBytes();
+        int effectiveOpaqueLimit = computeEffectiveQuadLimit(
+                opaqueQuadCapacity, MAX_OPAQUE_QUADS_LIMIT, availVram, vertexStrideBytes, true);
+        int effectiveWaterLimit = computeEffectiveQuadLimit(
+                waterQuadCapacity, MAX_WATER_QUADS_LIMIT, availVram, vertexStrideBytes, false);
+
+        if (maxOpaqueNeeded > opaqueQuadCapacity && opaqueQuadCapacity < effectiveOpaqueLimit) {
             opaqueOverflowStreak++;
         } else {
             opaqueOverflowStreak = 0;
         }
-        if (maxWaterNeeded > waterQuadCapacity && waterQuadCapacity < MAX_WATER_QUADS_LIMIT) {
+        if (maxWaterNeeded > waterQuadCapacity && waterQuadCapacity < effectiveWaterLimit) {
             waterOverflowStreak++;
         } else {
             waterOverflowStreak = 0;
         }
 
         int newOpaqueCap = (opaqueOverflowStreak >= OVERFLOW_STREAK_THRESHOLD)
-                ? DepthRangeMath.computeNextBufferCapacity(opaqueQuadCapacity, maxOpaqueNeeded, MAX_OPAQUE_QUADS_LIMIT)
+                ? DepthRangeMath.computeNextBufferCapacity(opaqueQuadCapacity, maxOpaqueNeeded, effectiveOpaqueLimit)
                 : opaqueQuadCapacity;
         int newWaterCap = (waterOverflowStreak >= OVERFLOW_STREAK_THRESHOLD)
-                ? DepthRangeMath.computeNextBufferCapacity(waterQuadCapacity, maxWaterNeeded, MAX_WATER_QUADS_LIMIT)
+                ? DepthRangeMath.computeNextBufferCapacity(waterQuadCapacity, maxWaterNeeded, effectiveWaterLimit)
                 : waterQuadCapacity;
         if (newOpaqueCap == opaqueQuadCapacity && newWaterCap == waterQuadCapacity) {
             return;
@@ -195,7 +201,6 @@ public final class ExpandedQuadArena {
         int neededEboCap = Math.max(newOpaqueCap, newWaterCap);
         long currentBytes = computeAllocatedBytes(opaqueQuadCapacity, waterQuadCapacity, eboQuadCapacity, vertexStrideBytes);
         long candidateBytes = computeAllocatedBytes(newOpaqueCap, newWaterCap, Math.max(eboQuadCapacity, neededEboCap), vertexStrideBytes);
-        long availVram = LodGpuArena.queryAvailableVramBytes();
         if (!canAffordExpansion(currentBytes, candidateBytes, availVram)) {
             if (!vramCapWarned) {
                 vramCapWarned = true;
@@ -327,6 +332,74 @@ public final class ExpandedQuadArena {
      * {@code candidateAllocatedBytes} preserves at least 50% of currently reported free VRAM.
      * Returns {@code true} when {@code availableVramBytes <= 0} (driver does not report VRAM).
      */
+    /**
+     * Derives the maximum safe quad capacity dynamically from currently available driver VRAM
+     * so WDDM never spills multi-gigabyte vertex/index buffers into Windows system RAM or swap.
+     */
+    public static int computeEffectiveQuadLimit(
+            int currentCapacity,
+            int hardMaxLimit,
+            long availableVramBytes,
+            int vertexStrideBytes,
+            boolean includesSharedEbo
+    ) {
+        if (availableVramBytes <= 0L) {
+            return hardMaxLimit;
+        }
+        long bytesPerQuad = Math.max(4L, vertexStrideBytes) * 4L + (includesSharedEbo ? 24L : 0L);
+        long additionalAffordableQuads = Math.max(0L, (availableVramBytes / 2L) / bytesPerQuad);
+        long capped = Math.min((long) hardMaxLimit, Math.max((long) currentCapacity, (long) currentCapacity + additionalAffordableQuads));
+        return (int) Math.max(1L, capped);
+    }
+
+    /**
+     * Shrinks oversized opaque/water VBOs and shared EBO back to initial capacities
+     * when unloading or switching worlds so large expanded GPU allocations do not linger.
+     */
+    public void shrinkToInitialCapacity() {
+        if (!initialized || !supported) {
+            return;
+        }
+        for (int i = 0; i < 2; i++) {
+            if (counterReadbackFences[i] != 0L) {
+                GL32C.glDeleteSync(counterReadbackFences[i]);
+                counterReadbackFences[i] = 0L;
+            }
+        }
+        opaqueOverflowStreak = 0;
+        waterOverflowStreak = 0;
+        vramCapWarned = false;
+
+        int targetEboCap = Math.max(INITIAL_OPAQUE_QUADS, INITIAL_WATER_QUADS);
+        boolean opaqueChanged = opaqueQuadCapacity > INITIAL_OPAQUE_QUADS;
+        boolean waterChanged = waterQuadCapacity > INITIAL_WATER_QUADS;
+        boolean eboChanged = eboQuadCapacity > targetEboCap;
+        if (!opaqueChanged && !waterChanged && !eboChanged) {
+            return;
+        }
+        if (eboChanged) {
+            if (sharedEbo != 0) GL15C.glDeleteBuffers(sharedEbo);
+            sharedEbo = createSharedQuadIndexBuffer(targetEboCap);
+            eboQuadCapacity = targetEboCap;
+        }
+        if (opaqueChanged) {
+            if (opaqueVbo != 0) GL15C.glDeleteBuffers(opaqueVbo);
+            opaqueQuadCapacity = INITIAL_OPAQUE_QUADS;
+            opaqueVbo = allocateDeviceLocalVbo((long) opaqueQuadCapacity * 4L * vertexStrideBytes);
+        }
+        if (waterChanged) {
+            if (waterVbo != 0) GL15C.glDeleteBuffers(waterVbo);
+            waterQuadCapacity = INITIAL_WATER_QUADS;
+            waterVbo = allocateDeviceLocalVbo((long) waterQuadCapacity * 4L * vertexStrideBytes);
+        }
+        if (opaqueChanged || eboChanged) {
+            opaqueLayoutVersion++;
+        }
+        if (waterChanged || eboChanged) {
+            waterLayoutVersion++;
+        }
+    }
+
     public static boolean canAffordExpansion(
             long currentAllocatedBytes,
             long candidateAllocatedBytes,

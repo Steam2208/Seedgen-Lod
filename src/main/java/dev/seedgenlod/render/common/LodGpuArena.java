@@ -267,6 +267,7 @@ public final class LodGpuArena {
             if (colSlots.isEmpty()) {
                 colToSlotIndices.remove(colKey);
                 columnCutDrawState.remove(colKey);
+                columnSuppressedQuadMask.remove(colKey);
             }
         }
         slot.reset();
@@ -757,6 +758,7 @@ public final class LodGpuArena {
         columnActiveCounts.clear();
         columnRepSlot.clear();
         columnCutDrawState.clear();
+        columnSuppressedQuadMask.clear();
         colToSlotIndices.clear();
         slots.clear();
         for (int i = 0; i < FREE_BUCKET_COUNT; i++) {
@@ -769,6 +771,44 @@ public final class LodGpuArena {
         sectionCount = 0;
         quadUsedTail = 0;
         modelQuadUsedTail = 0;
+        if (uploadStagingBuf != null && uploadStagingBuf.capacity() > 65536) {
+            MemoryUtil.memFree(uploadStagingBuf);
+            uploadStagingBuf = MemoryUtil.memAlloc(65536);
+        }
+    }
+
+    /**
+     * Reclaims oversized GPU SSBO allocations back to initial capacities after {@link #clearAll()}
+     * when switching worlds or dimensions so peak VRAM never stays pinned across sessions.
+     */
+    public void shrinkToInitialBuffersIfOversized() {
+        if (sectionCount != 0) {
+            return;
+        }
+        if (sectionCapacity > INITIAL_SECTION_CAPACITY) {
+            sectionCapacity = INITIAL_SECTION_CAPACITY;
+            resetSsboStorage(sectionMetaSsbo, (long) sectionCapacity * BYTES_PER_SECTION_META);
+            resetSsboStorage(indirectCmdSsbo, (long) sectionCapacity * BYTES_PER_INDIRECT_CMD);
+            resetSsboStorage(modelIndirectCmdSsbo, (long) sectionCapacity * BYTES_PER_INDIRECT_CMD);
+        }
+        if (quadCapacity > INITIAL_QUAD_CAPACITY) {
+            quadCapacity = INITIAL_QUAD_CAPACITY;
+            resetSsboStorage(quadSsbo, (long) quadCapacity * BYTES_PER_QUAD);
+            resetSsboStorage(subBoxSsbo, (long) quadCapacity * BYTES_PER_SUBBOX);
+        }
+        if (modelQuadCapacity > INITIAL_MODEL_QUAD_CAPACITY) {
+            modelQuadCapacity = INITIAL_MODEL_QUAD_CAPACITY;
+            resetSsboStorage(modelQuadSsbo, (long) modelQuadCapacity * BYTES_PER_MODEL_QUAD);
+        }
+        GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, 0);
+    }
+
+    private static void resetSsboStorage(int bufferId, long bytes) {
+        if (bufferId == 0) {
+            return;
+        }
+        GL15C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, bufferId);
+        GL15C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, bytes, GL15C.GL_DYNAMIC_DRAW);
     }
 
     public void destroy() {

@@ -1618,4 +1618,22 @@ final class RenderMathVerificationTest {
                 "Ready non-vanilla child (0,1) must draw immediately");
     }
 
+    @Test
+    void expandedQuadArenaComputesDynamicVramCeilingAndSafelyHandlesUninitializedShrink() {
+        long mb = 1024L * 1024L;
+        int hardMax = dev.seedgenlod.render.common.ExpandedQuadArena.MAX_OPAQUE_QUADS_LIMIT;
+        // Unknown driver VRAM preserves hard limit
+        assertEquals(hardMax, dev.seedgenlod.render.common.ExpandedQuadArena.computeEffectiveQuadLimit(
+                1_048_576, hardMax, -1L, 52, true));
+        // Tight free VRAM (256 MB) caps growth so WDDM never spills multi-GB vertex buffers to system RAM
+        int tightLimit = dev.seedgenlod.render.common.ExpandedQuadArena.computeEffectiveQuadLimit(
+                1_048_576, hardMax, 256L * mb, 52, true);
+        assertEquals(true, tightLimit >= 1_048_576 && tightLimit < 2_097_152,
+                "256 MB free VRAM must keep opaque quad ceiling below 2M quads, got " + tightLimit);
+        // Uninitialized arena shrink is a safe no-op
+        var arena = new dev.seedgenlod.render.common.ExpandedQuadArena();
+        arena.shrinkToInitialCapacity();
+        assertEquals(0L, arena.getAllocatedMemoryBytes());
+    }
+
 }
