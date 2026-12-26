@@ -2282,4 +2282,19 @@ final class WorldgenVerificationTest {
         // Reversed range returns 0 cleanly
         assertEquals(0, (int) extract.invoke(null, col, 10, -10, 1, lo, hi, ty));
     }
+
+    @Test
+    void exactSeedStructurePlacerScalesShardAndTileCacheBudgetsWithHeap() {
+        long gb = 1024L * 1024L * 1024L;
+        int smallShard = dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.computeShardCapacity(2L * gb, 16);
+        int largeShard = dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.computeShardCapacity(10L * gb, 16);
+        assertEquals(true, smallShard >= 16 && smallShard < largeShard,
+                "Shard capacity must scale dynamically with max heap (2G=" + smallShard + ", 10G=" + largeShard + ")");
+        assertEquals(true, largeShard * 16 <= 4096,
+                "10G heap must bound total cached structure start chunks safely below 16k");
+
+        int smallTiles = dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.computeMaxTileMasks(2L * gb);
+        int largeTiles = dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.computeMaxTileMasks(10L * gb);
+        assertEquals(true, smallTiles >= 1024 && smallTiles < largeTiles && largeTiles <= 8192);
+    }
 }

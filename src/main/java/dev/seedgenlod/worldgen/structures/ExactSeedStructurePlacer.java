@@ -1,6 +1,7 @@
 package dev.seedgenlod.worldgen.structures;
 
 import dev.seedgenlod.SeedgenLodMod;
+import dev.seedgenlod.bake.NoiseGraphCompiler;
 import dev.seedgenlod.worldgen.context.RegionWorldGenLevel;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -44,8 +45,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
@@ -58,10 +61,22 @@ import java.util.function.Predicate;
 public final class ExactSeedStructurePlacer {
     private static final int STRUCTURE_SCAN_RADIUS = 8; // Vanilla max structure reference radius (128 blocks)
     private static final int START_CACHE_SHARDS = 16;
-    private static final int SHARD_CAPACITY = 1024; // 16 * 1024 = 16,384 cached chunk starts with low contention
-    private static final int MAX_TILE_MASKS = 8192; // 8x8 chunk super-tiles = 524,288 chunks indexed in O(1)
     private static final int SURFACE_STRUCTURES_STEP = GenerationStep.Decoration.SURFACE_STRUCTURES.ordinal();
+    private static final CompletableFuture<List<StructureStart>> EMPTY_STARTS_FUTURE =
+            CompletableFuture.completedFuture(Collections.emptyList());
     private static final AtomicInteger LOGGED_ERRORS = new AtomicInteger(0);
+
+    public static int computeShardCapacity(long maxHeapBytes, int shardCount) {
+        long safeHeap = Math.max(256L * 1024L * 1024L, maxHeapBytes);
+        long targetTotal = Math.max(256L, Math.min(4096L, safeHeap / (4L * 1024L * 1024L)));
+        int shards = Math.max(1, shardCount);
+        return (int) Math.max(16L, targetTotal / shards);
+    }
+
+    public static int computeMaxTileMasks(long maxHeapBytes) {
+        long safeHeap = Math.max(256L * 1024L * 1024L, maxHeapBytes);
+        return (int) Math.max(1024L, Math.min(8192L, safeHeap / (1024L * 1024L)));
+    }
 
     @FunctionalInterface
     private interface ChunkVisitor {
@@ -104,14 +119,16 @@ public final class ExactSeedStructurePlacer {
 
     private static final class StartShardMap extends LinkedHashMap<Long, CompletableFuture<List<StructureStart>>> {
         private static final long serialVersionUID = 1L;
+        private final int maxEntries;
 
-        StartShardMap() {
-            super(SHARD_CAPACITY + 1, 0.75f, true);
+        StartShardMap(int maxEntries) {
+            super(Math.min(64, maxEntries + 1), 0.75f, true);
+            this.maxEntries = Math.max(16, maxEntries);
         }
 
         @Override
         protected boolean removeEldestEntry(Map.Entry<Long, CompletableFuture<List<StructureStart>>> eldest) {
-            return size() > SHARD_CAPACITY;
+            return size() > maxEntries;
         }
     }
 
@@ -121,7 +138,9 @@ public final class ExactSeedStructurePlacer {
     }
 
     private final StartShardMap[] startShards = new StartShardMap[START_CACHE_SHARDS];
-    private final ConcurrentHashMap<Long, Long> tileMaskCache = new ConcurrentHashMap<>(1024);
+    private final int maxTileMasks;
+    private final ConcurrentHashMap<Long, Long> tileMaskCache = new ConcurrentHashMap<>(512);
+    private final Queue<Long> tileMaskOrder = new ConcurrentLinkedQueue<>();
 
     public ExactSeedStructurePlacer(
             long seed,
@@ -155,8 +174,11 @@ public final class ExactSeedStructurePlacer {
             }
         }
         this.surfaceStructureSets = filtered;
+        long maxHeapBytes = Runtime.getRuntime().maxMemory();
+        int shardCapacity = computeShardCapacity(maxHeapBytes, START_CACHE_SHARDS);
+        this.maxTileMasks = computeMaxTileMasks(maxHeapBytes);
         for (int s = 0; s < START_CACHE_SHARDS; s++) {
-            this.startShards[s] = new StartShardMap();
+            this.startShards[s] = new StartShardMap(shardCapacity);
         }
         SeedgenLodMod.LOGGER.info(
                 "ExactSeedStructurePlacer indexed {}/{} surface StructureSets",
@@ -491,11 +513,20 @@ public final class ExactSeedStructurePlacer {
                 }
             }
         }
-        if (tileMaskCache.size() > MAX_TILE_MASKS) {
-            tileMaskCache.clear();
+        if (tileMaskCache.putIfAbsent(tileKey, mask) == null) {
+            NoiseGraphCompiler.recordAndTrimMap(tileMaskCache, tileMaskOrder, tileKey, maxTileMasks);
         }
-        tileMaskCache.put(tileKey, mask);
         return mask;
+    }
+
+    public void clearCache() {
+        for (StartShardMap shard : startShards) {
+            synchronized (shard) {
+                shard.clear();
+            }
+        }
+        tileMaskCache.clear();
+        tileMaskOrder.clear();
     }
 
     private boolean anyPlacementHit(int scx, int scz) {
@@ -522,12 +553,21 @@ public final class ExactSeedStructurePlacer {
             }
         }
         if (owner) {
+            List<StructureStart> computed = Collections.emptyList();
             try {
-                future.complete(generateStartsForChunk(scx, scz));
+                computed = generateStartsForChunk(scx, scz);
+                future.complete(computed);
             } catch (Throwable t) {
                 future.complete(Collections.emptyList());
                 if (LOGGED_ERRORS.incrementAndGet() <= 5) {
                     SeedgenLodMod.LOGGER.warn("Structure generation failed at ({}, {}): {}", scx, scz, t.toString());
+                }
+            }
+            if (computed.isEmpty()) {
+                synchronized (shard) {
+                    if (shard.get(key) == future) {
+                        shard.put(key, EMPTY_STARTS_FUTURE);
+                    }
                 }
             }
         }
