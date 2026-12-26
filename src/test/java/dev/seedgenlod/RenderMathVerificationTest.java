@@ -1676,4 +1676,29 @@ final class RenderMathVerificationTest {
         assertEquals(1, tracker.computeNeighborCoverRing(12));
     }
 
+    @Test
+    void renderCompatibilityTogglesDefaultEnabledAndHealStaysInsideEvictionKeepRadii() {
+        assertEquals(true, dev.seedgenlod.Config.ENABLE_HIZ_CULLING.getDefault());
+        assertEquals(true, dev.seedgenlod.Config.USE_INDIRECT_COUNT.getDefault());
+
+        float[] scales = {0.35f, 1.0f, 2.0f};
+        double[] altitudes = {0.0, 220.0, 600.0};
+        for (float scale : scales) {
+            int lod0Keep = dev.seedgenlod.worldgen.scheduling.SeedgenManager.computeLod0KeepChunks(12, scale);
+            for (double alt : altitudes) {
+                int[] keepRadii = dev.seedgenlod.lod.LodWorldPyramid.computeFineKeepRadii(
+                        lod0Keep, alt, 96.0, scale);
+                for (int level = 0; level <= 3; level++) {
+                    int s = 1 << level;
+                    int healSec = dev.seedgenlod.worldgen.scheduling.SeedgenManager.computeHealRadiusSections(
+                            level, 12, 512, alt, 96.0, scale);
+                    int maxCenterChunkDist = healSec * s + (s >> 1);
+                    assertEquals(true, maxCenterChunkDist <= keepRadii[level],
+                            "Heal radius at level=" + level + " alt=" + alt + " scale=" + scale
+                                    + " (" + maxCenterChunkDist + ") must stay inside eviction keepRadius=" + keepRadii[level]);
+                }
+            }
+        }
+    }
+
 }
