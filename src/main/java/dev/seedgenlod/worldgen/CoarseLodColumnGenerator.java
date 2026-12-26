@@ -1419,7 +1419,8 @@ final class CoarseLodColumnGenerator {
                     int hi = buf.topExclAt(i);
                     boolean isWater = (flags & ColumnSpanBuffer.FLAG_WATER) != 0;
                     for (int vy = lo; vy < hi; vy++) {
-                        if (writer.computeExposedFaceMask(buf, lx, lz, vy, flags) == 0) {
+                        int outColor = resolveSpanVoxelColor(writer, buf, lx, lz, vy, flags, color);
+                        if (outColor == 0) {
                             continue;
                         }
                         int secY = vy >> 4;
@@ -1436,8 +1437,8 @@ final class CoarseLodColumnGenerator {
                         } else {
                             uArr = uvSections.get(secY);
                         }
-                        cArr[vIdx] = color;
-                        uArr[vIdx] = uv;
+                        cArr[vIdx] = outColor;
+                        uArr[vIdx] = (outColor == LodSection.SOLID_INTERIOR_SENTINEL) ? 0L : uv;
                         if (isWater && waterSub != 0 && vy == waterSubVY) {
                             if (subSections == null) {
                                 subSections = new Int2ObjectOpenHashMap<>(4);
@@ -1465,6 +1466,24 @@ final class CoarseLodColumnGenerator {
             }
         }
         return new int[]{minVis, maxVis};
+    }
+
+    static int resolveSpanVoxelColor(
+            SpanSectionWriter writer,
+            ColumnSpanBuffer buf,
+            int lx,
+            int lz,
+            int vy,
+            byte flags,
+            int color
+    ) {
+        if ((flags & (ColumnSpanBuffer.FLAG_WATER | ColumnSpanBuffer.FLAG_LAVA)) != 0) {
+            return color;
+        }
+        if (writer.computeExposedFaceMask(buf, lx, lz, vy, flags) != 0) {
+            return color;
+        }
+        return ((flags & ColumnSpanBuffer.FLAG_SOLID) != 0) ? LodSection.SOLID_INTERIOR_SENTINEL : 0;
     }
 
     private static int sampleBorderHeight(

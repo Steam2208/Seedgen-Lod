@@ -2350,4 +2350,39 @@ final class WorldgenVerificationTest {
         assertEquals(true, cap2g >= 1024 && cap2g < cap10g && cap10g <= 16384 && cap32g == 16384,
                 "SurfaceRuleCompiler cache cap must scale smoothly with max heap");
     }
+
+    @Test
+    void coarseSpanVoxelColorPreservesInteriorWaterAndCollapsesBuriedSolidToSentinel() throws Exception {
+        var buf = new dev.seedgenlod.lod.ColumnSpanBuffer();
+        var writer = new dev.seedgenlod.lod.SpanSectionWriter();
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+        int water = (LodSection.TAG_WATER << 24) | 0x003F76E4;
+
+        buf.reset(0, 32);
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                buf.beginColumn(lx, lz);
+                buf.addSpan(0, 6, stone, 1L, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID);
+                buf.addSpan(6, 14, water, 2L, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_WATER);
+            }
+        }
+
+        Class<?> coarseCls = Class.forName("dev.seedgenlod.worldgen.CoarseLodColumnGenerator");
+        Method resolve = coarseCls.getDeclaredMethod(
+                "resolveSpanVoxelColor",
+                dev.seedgenlod.lod.SpanSectionWriter.class,
+                dev.seedgenlod.lod.ColumnSpanBuffer.class,
+                int.class, int.class, int.class, byte.class, int.class);
+        resolve.setAccessible(true);
+
+        // Interior water at (8, 9, 8) must NOT be hollowed out to air (0), preventing internal section walls
+        assertEquals(water, (int) resolve.invoke(
+                null, writer, buf, 8, 8, 9, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_WATER, water));
+        // Buried interior stone at (8, 3, 8) must become SOLID_INTERIOR_SENTINEL rather than hollow air (0)
+        assertEquals(LodSection.SOLID_INTERIOR_SENTINEL, (int) resolve.invoke(
+                null, writer, buf, 8, 8, 3, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID, stone));
+        // Exposed seabed top at (8, 5, 8) retains stone color
+        assertEquals(stone, (int) resolve.invoke(
+                null, writer, buf, 8, 8, 5, dev.seedgenlod.lod.ColumnSpanBuffer.FLAG_SOLID, stone));
+    }
 }
