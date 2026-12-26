@@ -380,23 +380,29 @@ public final class SeedgenManager {
                 if (missingHealingQueue.isEmpty() && healScanInFlight.compareAndSet(false, true)) {
                     int px = playerChunk.x;
                     int pz = playerChunk.z;
-                    int healRadius = Math.min(SpiralChunkQueue.getRingMaxChunks(0, detailScale), radius);
+                    int healRadius = computeHealRadiusSections(
+                            0, vanillaRenderDist, radius, altAboveGround, altThreshold, detailScale);
                     final long healEpoch = sessionEpoch.get();
                     executor.execute(() -> {
                         try {
                             if (healEpoch != sessionEpoch.get() || this.activeGenerator != generator) {
                                 return;
                             }
-                            for (Long mk : pyramid.findMissingNearColumns(0, px, pz, healRadius, 48)) {
-                                if (!inFlightTasks.contains(mk) && taskFailures.getOrDefault(mk, 0) <= 2) {
-                                    missingHealingQueue.offer(mk);
+                            if (healRadius > 0) {
+                                for (Long mk : pyramid.findMissingNearColumns(0, px, pz, healRadius, 48)) {
+                                    if (!inFlightTasks.contains(mk) && taskFailures.getOrDefault(mk, 0) <= 2) {
+                                        missingHealingQueue.offer(mk);
+                                    }
                                 }
                             }
                             if (Config.FAST_SURFACE_MODE.get() || Config.USE_AUTONOMOUS_ENGINE.get()) {
                                 for (int healLevel = 1; healLevel <= 6; healLevel++) {
                                     int scale = 1 << healLevel;
-                                    int maxR = Math.min(SpiralChunkQueue.getRingMaxChunks(healLevel, detailScale) / scale,
-                                            Math.max(8, radius / scale));
+                                    int maxR = computeHealRadiusSections(
+                                            healLevel, vanillaRenderDist, radius, altAboveGround, altThreshold, detailScale);
+                                    if (maxR <= 0) {
+                                        continue;
+                                    }
                                     int limit = (healLevel <= 2) ? 24 : 16;
                                     for (Long mk : pyramid.findMissingNearColumns(
                                             healLevel, Math.floorDiv(px, scale), Math.floorDiv(pz, scale), maxR, limit)) {
@@ -435,9 +441,7 @@ public final class SeedgenManager {
             if (pyramid != null && maintenanceInFlight.compareAndSet(false, true)) {
                 int px = playerChunk.x;
                 int pz = playerChunk.z;
-                int lod0Keep = Math.max(
-                        dev.seedgenlod.lod.LodDetailPreset.scaleRadiusChunks(30, detailScale, 12),
-                        mc.options.getEffectiveRenderDistance() + 12);
+                int lod0Keep = computeLod0KeepChunks(vanillaRenderDist, detailScale);
                 dev.seedgenlod.lod.LodQuadTree evictQt = this.quadTree;
                 double evictAlt = evictQt != null ? evictQt.getLastAltitudeAboveGround() : 0.0;
                 int fcx = evictQt != null ? evictQt.getPinnedFocusChunkX() : 0;
@@ -1151,6 +1155,39 @@ public final class SeedgenManager {
             return Math.max(1, availableSlots / 2);
         }
         return availableSlots;
+    }
+
+    public static int computeLod0KeepChunks(int vanillaRenderDistChunks, float detailScale) {
+        return Math.max(
+                dev.seedgenlod.lod.LodDetailPreset.scaleRadiusChunks(30, detailScale, 12),
+                Math.max(2, vanillaRenderDistChunks) + 12);
+    }
+
+    /**
+     * Bounds missing-column healing strictly inside {@link LodWorldPyramid#computeFineKeepRadii}
+     * so high-altitude eviction and background healing never ping-pong re-ingesting/evicting chunks.
+     */
+    public static int computeHealRadiusSections(
+            int level,
+            int vanillaRenderDistChunks,
+            int lodDistChunks,
+            double altitudeAboveGround,
+            double altitudeThreshold,
+            float detailScale
+    ) {
+        int ringMaxChunks = SpiralChunkQueue.getRingMaxChunks(level, detailScale);
+        int boundedChunks = Math.min(ringMaxChunks, Math.max(0, lodDistChunks));
+        int scale = 1 << Math.max(0, Math.min(LodWorldPyramid.MAX_LOD_LEVEL, level));
+        if (level <= 3) {
+            int lod0Keep = computeLod0KeepChunks(vanillaRenderDistChunks, detailScale);
+            int[] keepRadii = LodWorldPyramid.computeFineKeepRadii(
+                    lod0Keep, altitudeAboveGround, altitudeThreshold, detailScale);
+            int marginChunks = (level == 0) ? 2 : scale;
+            int safeKeepChunks = Math.max(0, keepRadii[level] - marginChunks);
+            int allowedChunks = Math.min(boundedChunks, safeKeepChunks);
+            return allowedChunks / scale;
+        }
+        return Math.min(ringMaxChunks / scale, Math.max(1, boundedChunks / scale));
     }
 
     public static int computeDynamicFlushBatch(int dirtyDiskCount) {
