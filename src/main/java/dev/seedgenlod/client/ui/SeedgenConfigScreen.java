@@ -259,6 +259,10 @@ public final class SeedgenConfigScreen extends Screen {
         OptionsTab tab = new OptionsTab(2, Component.translatable("seedgenlod.configuration.tab.debug"));
         tab.addBoolean("seedgenlod.configuration.debugHudOverlay", Config.DEBUG_HUD_OVERLAY, null, false);
         tab.addBoolean("seedgenlod.configuration.debugF3Overlay", Config.DEBUG_F3_OVERLAY, null, false);
+        tab.addBoolean("seedgenlod.configuration.enableHiZCulling", Config.ENABLE_HIZ_CULLING,
+                Component.translatable("seedgenlod.configuration.tooltip.enableHiZCulling"), false);
+        tab.addBoolean("seedgenlod.configuration.useIndirectCount", Config.USE_INDIRECT_COUNT,
+                Component.translatable("seedgenlod.configuration.tooltip.useIndirectCount"), false);
         return tab;
     }
 
