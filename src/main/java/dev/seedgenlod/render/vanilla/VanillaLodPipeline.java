@@ -97,28 +97,28 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         }
         int sectionCount = ctx.sectionCount();
 
-        int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-        int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        int prevSampler0 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-        int prevTex1 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        int prevSampler1 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-        int prevTex2 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        int prevSampler2 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
-        int prevTex3 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        int prevSampler3 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE4);
-        int prevTex4 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-        int prevSampler4 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
-        GL13C.glActiveTexture(prevActiveTex);
+        GlStateSnapshot stateSnapshot = GlStateSnapshot.capture();
+        int prevTex4;
+        int prevSampler0;
+        int prevSampler1;
+        int prevSampler2;
+        int prevSampler3;
+        int prevSampler4;
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+        prevSampler0 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
+        prevSampler1 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
+        prevSampler2 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE3);
+        prevSampler3 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+        RenderSystem.activeTexture(GL13C.GL_TEXTURE4);
+        prevTex4 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        prevSampler4 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+        RenderSystem.activeTexture(stateSnapshot.activeTex());
 
         boolean clipWithCopiedVanillaDepth = false;
         RenderTarget mainTarget = mc.getMainRenderTarget();
-        int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
-        int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
         boolean supportsGl46 = GL.getCapabilities().OpenGL46;
         boolean gl46 = supportsGl46 && (!Config.SPEC.isLoaded() || Config.USE_INDIRECT_COUNT.get());
         boolean inProfilerPass = false;
@@ -133,13 +133,13 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                 GL11C.glViewport(0, 0, mainTarget.width, mainTarget.height);
             }
 
-            GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
             RenderSystem.colorMask(true, true, true, true);
             RenderSystem.disableScissor();
             GL11C.glDisable(GL11C.GL_STENCIL_TEST);
             RenderSystem.enableDepthTest();
             RenderSystem.depthFunc(GL11C.GL_LEQUAL);
             RenderSystem.depthMask(true);
+            GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
             RenderSystem.enableCull();
             // Disable color blending for opaque terrain & cutout models to avoid redundant RMW bandwidth
             RenderSystem.disableBlend();
@@ -151,23 +151,27 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
 
             renderShader.bind();
             int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, atlasTexId);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+            RenderSystem.bindTexture(0);
+            RenderSystem.bindTexture(atlasTexId);
             GL20C.glUniform1i(renderShader.getUniformLocation("u_BlockAtlas"), 0);
 
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, clipWithCopiedVanillaDepth ? vanillaDepthTex : 0);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
+            RenderSystem.bindTexture(0);
+            RenderSystem.bindTexture(clipWithCopiedVanillaDepth ? vanillaDepthTex : 0);
             GL20C.glUniform1i(renderShader.getUniformLocation("u_VanillaDepth"), 1);
             GL20C.glUniform1i(renderShader.getUniformLocation("u_ClipVanillaDepth"), clipWithCopiedVanillaDepth ? 1 : 0);
 
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
             mc.gameRenderer.lightTexture().turnOnLightLayer();
             int lightMapTexId = RenderSystem.getShaderTexture(2);
             boolean hasLightMap = lightMapTexId > 0;
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, hasLightMap ? lightMapTexId : 0);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
+            RenderSystem.bindTexture(0);
+            RenderSystem.bindTexture(hasLightMap ? lightMapTexId : 0);
             GL20C.glUniform1i(renderShader.getUniformLocation("u_LightMap"), 2);
             GL20C.glUniform1i(renderShader.getUniformLocation("u_HasLightMap"), hasLightMap ? 1 : 0);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
 
             uploadMat4(renderShader.getUniformLocation("u_ViewProj"), viewProj);
             GL20C.glUniform3f(renderShader.getUniformLocation("u_CameraPos"), (float) camPos.x, (float) camPos.y, (float) camPos.z);
@@ -197,7 +201,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                 gpuProfiler.beginPass(LodGpuProfiler.Pass.OPAQUE);
                 inProfilerPass = true;
                 GL20C.glUniform1i(renderPassLoc, 0);
-                GL11C.glDepthMask(true);
+                RenderSystem.depthMask(true);
                 GL46C.glMultiDrawArraysIndirectCount(GL11C.GL_TRIANGLES, 0L, 0L, sectionCount, 0);
 
                 // Pass 0b: Exact BakedQuad models & Create curved track meshes (cutout alpha, depth write on)
@@ -213,15 +217,15 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                 GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, arena.getDrawCounterSsbo());
                 GL20C.glUniform1i(renderPassLoc, 1);
                 RenderSystem.enableBlend();
-                GL11C.glDepthMask(false);
-                GL11C.glDisable(GL11C.GL_CULL_FACE);
+                RenderSystem.depthMask(false);
+                RenderSystem.disableCull();
                 GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
                 GL11C.glPolygonOffset(-0.5f, -2.0f);
                 GL46C.glMultiDrawArraysIndirectCount(GL11C.GL_TRIANGLES, 0L, 0L, sectionCount, 0);
                 GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
                 GL11C.glPolygonOffset(0.0f, 0.0f);
-                GL11C.glEnable(GL11C.GL_CULL_FACE);
-                GL11C.glDepthMask(true);
+                RenderSystem.enableCull();
+                RenderSystem.depthMask(true);
                 gpuProfiler.endPass();
                 inProfilerPass = false;
             } else {
@@ -231,7 +235,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                 inProfilerPass = true;
                 if (drawCount > 0) {
                     GL20C.glUniform1i(renderPassLoc, 0);
-                    GL11C.glDepthMask(true);
+                    RenderSystem.depthMask(true);
                     GL43C.glMultiDrawArraysIndirect(GL11C.GL_TRIANGLES, 0L, drawCount, 0);
                 }
 
@@ -246,15 +250,15 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                     GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getIndirectCmdSsbo());
                     GL20C.glUniform1i(renderPassLoc, 1);
                     RenderSystem.enableBlend();
-                    GL11C.glDepthMask(false);
-                    GL11C.glDisable(GL11C.GL_CULL_FACE);
+                    RenderSystem.depthMask(false);
+                    RenderSystem.disableCull();
                     GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
                     GL11C.glPolygonOffset(-0.5f, -2.0f);
                     GL43C.glMultiDrawArraysIndirect(GL11C.GL_TRIANGLES, 0L, drawCount, 0);
                     GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
                     GL11C.glPolygonOffset(0.0f, 0.0f);
-                    GL11C.glEnable(GL11C.GL_CULL_FACE);
-                    GL11C.glDepthMask(true);
+                    RenderSystem.enableCull();
+                    RenderSystem.depthMask(true);
                     gpuProfiler.endPass();
                     inProfilerPass = false;
                 }
@@ -266,41 +270,13 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             }
             GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
             GL11C.glPolygonOffset(0.0f, 0.0f);
-            GL11C.glEnable(GL11C.GL_CULL_FACE);
-            GL11C.glDepthMask(true);
-            RenderSystem.enableBlend();
             if (gl46) {
                 GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, 0);
             }
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
-            GL30C.glBindVertexArray(0);
-            LodShaderProgram.unbind();
-
-            // Sync RenderSystem texture & state shadow cache cleanly before GUI/Spyglass overlay draws
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-            RenderSystem.bindTexture(0);
-            RenderSystem.bindTexture(prevTex0);
-            GL33C.glBindSampler(0, prevSampler0);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
-            RenderSystem.bindTexture(0);
-            RenderSystem.bindTexture(prevTex1);
-            GL33C.glBindSampler(1, prevSampler1);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
-            RenderSystem.bindTexture(0);
-            RenderSystem.bindTexture(prevTex2);
-            GL33C.glBindSampler(2, prevSampler2);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE3);
-            RenderSystem.bindTexture(0);
-            RenderSystem.bindTexture(prevTex3);
-            GL33C.glBindSampler(3, prevSampler3);
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE4);
-            RenderSystem.bindTexture(0);
-            RenderSystem.bindTexture(prevTex4);
-            GL33C.glBindSampler(4, prevSampler4);
-            RenderSystem.activeTexture(prevActiveTex);
 
             if (clipWithCopiedVanillaDepth && mainTarget != null) {
-                restoreMainDepthFromScratch(mainTarget, prevDrawFbo, prevReadFbo);
+                restoreMainDepthFromScratch(mainTarget, stateSnapshot.drawFbo(), stateSnapshot.readFbo());
             } else {
                 if (completedDraws && mainTarget != null && mainTarget.getDepthTextureId() > 0) {
                     if (ctx.hiZConsumer() != null) {
@@ -312,13 +288,28 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                         lastVanillaLodFar = ctx.farPlane();
                     }
                 }
-                // Clear depth so vanilla terrain renders on top with its native 0.05..far precision
-                GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
-                if (ctx.shaderActive()) {
-                    GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, prevReadFbo);
-                    GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+                if (mainTarget != null) {
+                    mainTarget.bindWrite(false);
                 }
+                // Clear depth so vanilla terrain renders on top with its native 0.05..far precision
+                RenderSystem.disableScissor();
+                RenderSystem.depthMask(true);
+                GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
             }
+
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
+            GL33C.glBindSampler(0, prevSampler0);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
+            GL33C.glBindSampler(1, prevSampler1);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
+            GL33C.glBindSampler(2, prevSampler2);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE3);
+            GL33C.glBindSampler(3, prevSampler3);
+            RenderSystem.activeTexture(GL13C.GL_TEXTURE4);
+            RenderSystem.bindTexture(0);
+            RenderSystem.bindTexture(prevTex4);
+            GL33C.glBindSampler(4, prevSampler4);
+            stateSnapshot.restore(ctx.vanillaProj());
         }
         return true;
     }
@@ -422,7 +413,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         GL20C.glUniform1f(modelRenderShader.getUniformLocation("u_TransitionWidth"), ctx.transitionWidth());
         FrustumHiZStage.uploadVanillaChunkMask(modelRenderShader, ctx.vanillaCoverage());
 
-        GL11C.glDepthMask(true);
+        RenderSystem.depthMask(true);
         GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, arena.getModelIndirectCmdSsbo());
         if (gl46) {
             GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, arena.getModelDrawCounterSsbo());
