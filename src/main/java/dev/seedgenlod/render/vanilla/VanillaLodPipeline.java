@@ -219,11 +219,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                 RenderSystem.enableBlend();
                 RenderSystem.depthMask(false);
                 RenderSystem.disableCull();
-                GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
-                GL11C.glPolygonOffset(-0.5f, -2.0f);
                 GL46C.glMultiDrawArraysIndirectCount(GL11C.GL_TRIANGLES, 0L, 0L, sectionCount, 0);
-                GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
-                GL11C.glPolygonOffset(0.0f, 0.0f);
                 RenderSystem.enableCull();
                 RenderSystem.depthMask(true);
                 gpuProfiler.endPass();
@@ -252,11 +248,7 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                     RenderSystem.enableBlend();
                     RenderSystem.depthMask(false);
                     RenderSystem.disableCull();
-                    GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
-                    GL11C.glPolygonOffset(-0.5f, -2.0f);
                     GL43C.glMultiDrawArraysIndirect(GL11C.GL_TRIANGLES, 0L, drawCount, 0);
-                    GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
-                    GL11C.glPolygonOffset(0.0f, 0.0f);
                     RenderSystem.enableCull();
                     RenderSystem.depthMask(true);
                     gpuProfiler.endPass();
@@ -268,8 +260,6 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             if (inProfilerPass) {
                 gpuProfiler.endPass();
             }
-            GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
-            GL11C.glPolygonOffset(0.0f, 0.0f);
             if (gl46) {
                 GL15C.glBindBuffer(GL46C.GL_PARAMETER_BUFFER, 0);
             }

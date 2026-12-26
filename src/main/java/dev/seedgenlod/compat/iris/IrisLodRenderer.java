@@ -524,10 +524,6 @@ public final class IrisLodRenderer implements LodRenderPipeline {
                 GL11C.glEnable(GL11C.GL_CULL_FACE);
                 GL11C.glCullFace(GL11C.GL_BACK);
             }
-            if (translucent) {
-                GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
-                GL11C.glPolygonOffset(-0.5f, -2.0f);
-            }
             // Respect per-buffer blend & color masks configured by shader.apply() (e.g.
             // Complementary colortex4/8 = off).
 
@@ -536,16 +532,8 @@ public final class IrisLodRenderer implements LodRenderPipeline {
             GL40C.glDrawElementsIndirect(GL11C.GL_TRIANGLES, GL11C.GL_UNSIGNED_INT, cmdByteOffset);
             GL15C.glBindBuffer(GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
             GL30C.glBindVertexArray(0);
-            if (translucent) {
-                GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
-                GL11C.glPolygonOffset(0.0f, 0.0f);
-            }
             return true;
         } finally {
-            if (translucent) {
-                GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
-                GL11C.glPolygonOffset(0.0f, 0.0f);
-            }
             if (swapped) {
                 GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D,
                         prevDepthName, 0);
