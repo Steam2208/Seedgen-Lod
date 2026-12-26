@@ -3428,4 +3428,40 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void lodSkyLightSolverScratchDoesNotLeakStateAcrossCalls() {
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+        int leaves = (LodSection.TAG_FOLIAGE_OPAQUE << 24) | 0x00228822;
+
+        // First call: thick roof casting dark shadow underneath with horizontal BFS bleed from side air
+        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<int[]> darkMap =
+                new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+        int[] roof = new int[LodSection.VOLUME];
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 14; x++) {
+                roof[LodSection.index(x, 10, z)] = stone;
+            }
+        }
+        darkMap.put(4, roof);
+        var darkSky = dev.seedgenlod.lod.LodSkyLightSolver.solveColumnSkyLight(darkMap, 4, 4);
+        byte[] darkArr = darkSky.get(4);
+        assertEquals(15, darkArr[LodSection.index(15, 10, 8)] & 0xFF);
+        assertEquals(0, darkArr[LodSection.index(5, 10, 8)] & 0xFF);
+        // Directly under solid roof gets 0 vertically, then horizontal BFS bleed from x=14
+        assertEquals(14, darkArr[LodSection.index(13, 9, 8)] & 0xFF);
+
+        // Second call on same thread with clean single-leaf column must not inherit previous colSky or queue
+        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<int[]> cleanMap =
+                new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+        int[] cleanColors = new int[LodSection.VOLUME];
+        cleanColors[LodSection.index(5, 12, 8)] = leaves;
+        cleanMap.put(0, cleanColors);
+        var cleanSky1 = dev.seedgenlod.lod.LodSkyLightSolver.solveColumnSkyLight(cleanMap, 0, 0);
+        var cleanSky2 = dev.seedgenlod.lod.LodSkyLightSolver.solveColumnSkyLight(cleanMap, 0, 0);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(cleanSky1.get(0), cleanSky2.get(0));
+        assertEquals(15, cleanSky1.get(0)[LodSection.index(0, 0, 0)] & 0xFF);
+        // Attenuation 1 through single leaf voxel at (5,12,8) leaves vertical sky=14 at (5,11,8), boosted or attenuated
+        assertEquals(14, cleanSky1.get(0)[LodSection.index(5, 12, 8)] & 0xFF);
+    }
+
 }

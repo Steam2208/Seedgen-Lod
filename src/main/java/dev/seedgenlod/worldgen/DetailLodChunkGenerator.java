@@ -49,6 +49,7 @@ final class DetailLodChunkGenerator {
         final Int2ObjectOpenHashMap<int[]> biomeSections = new Int2ObjectOpenHashMap<>(16);
         final Int2ObjectOpenHashMap<long[]> caveShellMask = new Int2ObjectOpenHashMap<>(16);
         final java.util.ArrayDeque<int[]> int4096Pool = new java.util.ArrayDeque<>(32);
+        final java.util.ArrayDeque<long[]> long4096Pool = new java.util.ArrayDeque<>(24);
         final java.util.ArrayDeque<long[]> long64Pool = new java.util.ArrayDeque<>(16);
         double[] shellDensityCorners = new double[5 * 8 * 5];
 
@@ -66,6 +67,27 @@ final class DetailLodChunkGenerator {
                 return arr;
             }
             return new int[LodSection.VOLUME];
+        }
+
+        long[] borrowSectionLongs() {
+            long[] arr = long4096Pool.pollLast();
+            if (arr != null) {
+                java.util.Arrays.fill(arr, 0L);
+                return arr;
+            }
+            return new long[LodSection.VOLUME];
+        }
+
+        void returnSectionInts(int[] arr) {
+            if (arr != null && arr.length == LodSection.VOLUME && int4096Pool.size() < MAX_POOLED_SECTION_ARRAYS) {
+                int4096Pool.addLast(arr);
+            }
+        }
+
+        void returnSectionLongs(long[] arr) {
+            if (arr != null && arr.length == LodSection.VOLUME && long4096Pool.size() < 24) {
+                long4096Pool.addLast(arr);
+            }
         }
 
         long[] borrowMaskLongs() {
@@ -632,8 +654,8 @@ final class DetailLodChunkGenerator {
             int[] bIds = biomeSections.get(secY);
             long[] caveBits = caveShellMask != null ? caveShellMask.get(secY) : null;
             byte[] secLights = lightSections != null ? lightSections.get(secY) : null;
-            int[] colors = new int[LodSection.VOLUME];
-            long[] uvs = new long[LodSection.VOLUME];
+            int[] colors = scratch.borrowSectionInts();
+            long[] uvs = scratch.borrowSectionLongs();
             int[] subBoxes = null;
             int[] blockIds = null;
             boolean anyVisible = false;
@@ -693,6 +715,9 @@ final class DetailLodChunkGenerator {
             } else if (secLights != null) {
                 resultSections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
                         secY, colors, uvs, null, null, secLights, null));
+            } else {
+                scratch.returnSectionInts(colors);
+                scratch.returnSectionLongs(uvs);
             }
         }
         if (lightSections != null) {
@@ -700,7 +725,7 @@ final class DetailLodChunkGenerator {
                 int secY = entry.getIntKey();
                 if (!blockSections.containsKey(secY)) {
                     resultSections.add(new AutonomousWorldGenEngine.GeneratedSectionData(
-                            secY, new int[LodSection.VOLUME], new long[LodSection.VOLUME],
+                            secY, scratch.borrowSectionInts(), scratch.borrowSectionLongs(),
                             null, null, entry.getValue(), null));
                 }
             }
