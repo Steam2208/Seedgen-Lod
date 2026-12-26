@@ -729,7 +729,9 @@ public final class LodRenderer {
         shadowPipeline.clearWorld();
         if (arena != null) {
             arena.clearAll();
+            arena.shrinkToInitialBuffersIfOversized();
         }
+        expandedQuadArena.shrinkToInitialCapacity();
         vanillaPipeline.resetFallbackDraws();
         cutoutSelectionThisFrame = null;
         cutoutRenderedThisFrame = false;
