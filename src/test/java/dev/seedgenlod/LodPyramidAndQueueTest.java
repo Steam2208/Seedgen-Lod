@@ -3279,4 +3279,74 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void lodColumnCodecScratchRoundTripsAllBpvsAndIsolatesRefinedBitsAcrossSections() throws Exception {
+        Class<?> codecClass = Class.forName("dev.seedgenlod.lod.LodColumnCodec");
+        Method serialize = codecClass.getDeclaredMethod("serializeColumnSections", List.class);
+        serialize.setAccessible(true);
+        Method deserialize = codecClass.getDeclaredMethod(
+                "deserializeColumnSections",
+                byte[].class, int.class, int.class, int.class, SvdagBrickPool.class, byte.class, long.class
+        );
+        deserialize.setAccessible(true);
+        Method compress = codecClass.getDeclaredMethod("compressPayload", byte[].class, boolean.class);
+        compress.setAccessible(true);
+        Method decompress = codecClass.getDeclaredMethod("decompressPayload", byte[].class, int.class, boolean.class);
+        decompress.setAccessible(true);
+        Method crc32 = codecClass.getDeclaredMethod("crc32", byte[].class);
+        crc32.setAccessible(true);
+
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+            int[] paletteCounts = {1, 8, 64, 320}; // bpv=0, 4, 8, 16
+            List<LodSection> input = new java.util.ArrayList<>();
+            for (int s = 0; s < paletteCounts.length; s++) {
+                LodSection sec = new LodSection(pool, 0, 2, s, -3);
+                int[] colors = new int[LodSection.VOLUME];
+                long[] uvs = new long[LodSection.VOLUME];
+                int[] subs = new int[LodSection.VOLUME];
+                int[] bids = new int[LodSection.VOLUME];
+                int unique = paletteCounts[s];
+                for (int i = 0; i < LodSection.VOLUME; i++) {
+                    int k = i % unique;
+                    colors[i] = (LodSection.TAG_OPAQUE << 24) | (0x100000 + k * 7919);
+                    uvs[i] = 1000L + k;
+                    if (s == 2) subs[i] = (k % 3 == 0) ? 0x80000004 : 0;
+                    if (s == 3) bids[i] = k + 1;
+                }
+                sec.fillFromArray(colors, uvs, s == 2 ? subs : null, s == 3 ? bids : null);
+                if (s == 0) {
+                    sec.markColumnRefined(3, 5);
+                }
+                input.add(sec);
+            }
+            try {
+                byte[] raw = (byte[]) serialize.invoke(null, input);
+                int rawCrc = (int) crc32.invoke(null, (Object) raw);
+                byte[] comp = (byte[]) compress.invoke(null, raw, true);
+                byte[] decomp = (byte[]) decompress.invoke(null, comp, raw.length, true);
+                assertNotNull(decomp);
+                assertEquals(rawCrc, (int) crc32.invoke(null, (Object) decomp));
+
+                @SuppressWarnings("unchecked")
+                List<LodSection> out = (List<LodSection>) deserialize.invoke(
+                        null, decomp, 0, 2, -3, pool, LodSection.ORIGIN_SEEDGEN, 7L);
+                assertNotNull(out);
+                assertEquals(4, out.size());
+                try {
+                    assertEquals(true, out.get(0).isColumnRefined(3, 5));
+                    assertEquals(false, out.get(1).isColumnRefined(3, 5),
+                            "Refined flags from section 0 must not bleed into section 1");
+                    assertEquals(input.get(3).get(15, 15, 15), out.get(3).get(15, 15, 15));
+                    assertEquals(input.get(3).getBlockId(15, 15, 15), out.get(3).getBlockId(15, 15, 15));
+                    assertEquals(input.get(2).getSubBox(0, 0, 0), out.get(2).getSubBox(0, 0, 0));
+                } finally {
+                    out.forEach(LodSection::close);
+                }
+            } finally {
+                input.forEach(LodSection::close);
+            }
+        }
+    }
+
 }

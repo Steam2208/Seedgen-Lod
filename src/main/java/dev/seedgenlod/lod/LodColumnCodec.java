@@ -2,6 +2,7 @@ package dev.seedgenlod.lod;
 
 import com.github.luben.zstd.Zstd;
 import com.github.luben.zstd.ZstdDictCompress;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 
 import javax.annotation.Nullable;
 import java.io.ByteArrayInputStream;
@@ -12,9 +13,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.zip.CRC32;
 
 /**
@@ -24,12 +23,74 @@ import java.util.zip.CRC32;
 final class LodColumnCodec {
     static final int ZSTD_LEVEL = 4;
     static final int MAX_UNCOMPRESSED_RECORD_BYTES = 16 * 1024 * 1024;
+    private static final int SCRATCH_RETAIN_BYTES_CAP = 256 * 1024;
 
     @Nullable
     private static final byte[] SHARED_DICT_BYTES = buildDeterministicDictionary();
     @Nullable
     private static final ZstdDictCompress SHARED_DICT_COMPRESS =
             SHARED_DICT_BYTES != null ? new ZstdDictCompress(SHARED_DICT_BYTES, ZSTD_LEVEL) : null;
+    private static final ThreadLocal<CodecScratch> SCRATCH = ThreadLocal.withInitial(CodecScratch::new);
+
+    private static final class CodecScratch {
+        final int[] secColors = new int[LodSection.VOLUME];
+        final long[] secUvs = new long[LodSection.VOLUME];
+        final int[] secSubBoxes = new int[LodSection.VOLUME];
+        final int[] secBlockIds = new int[LodSection.VOLUME];
+        final short[] idxGrid = new short[LodSection.VOLUME];
+        final byte[] refinedBytes = new byte[32];
+        final byte[] packed4 = new byte[LodSection.VOLUME / 2];
+        final byte[] packed8 = new byte[LodSection.VOLUME];
+        final Long2IntOpenHashMap paletteLookup = new Long2IntOpenHashMap(128);
+        final CRC32 crc32 = new CRC32();
+
+        int[] palColors = new int[256];
+        long[] palUvs = new long[256];
+        int[] palSubs = new int[256];
+        int[] palBids = new int[256];
+        byte[] compressBuf = new byte[16384];
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
+
+        CodecScratch() {
+            paletteLookup.defaultReturnValue(-1);
+        }
+
+        void ensurePaletteCapacity(int needed) {
+            if (needed <= palColors.length) {
+                return;
+            }
+            int nextCap = palColors.length;
+            while (nextCap < needed) {
+                nextCap <<= 1;
+            }
+            palColors = Arrays.copyOf(palColors, nextCap);
+            palUvs = Arrays.copyOf(palUvs, nextCap);
+            palSubs = Arrays.copyOf(palSubs, nextCap);
+            palBids = Arrays.copyOf(palBids, nextCap);
+        }
+
+        byte[] borrowCompressBuf(int needed) {
+            if (compressBuf.length < needed) {
+                compressBuf = new byte[needed];
+            }
+            return compressBuf;
+        }
+
+        void releaseOversizedCompressBuf() {
+            if (compressBuf.length > SCRATCH_RETAIN_BYTES_CAP) {
+                compressBuf = new byte[16384];
+            }
+        }
+
+        ByteArrayOutputStream borrowOutputStream(int minExpected) {
+            if (baos.size() > SCRATCH_RETAIN_BYTES_CAP) {
+                baos = new ByteArrayOutputStream(Math.max(8192, Math.min(SCRATCH_RETAIN_BYTES_CAP, minExpected)));
+            } else {
+                baos.reset();
+            }
+            return baos;
+        }
+    }
 
     private LodColumnCodec() {
     }
@@ -41,10 +102,16 @@ final class LodColumnCodec {
     static byte[] compressPayload(byte[] raw, boolean useDict) {
         if (useDict && SHARED_DICT_COMPRESS != null) {
             long bound = Zstd.compressBound(raw.length);
-            byte[] dst = new byte[(int) bound];
-            long len = Zstd.compress(dst, raw, SHARED_DICT_COMPRESS);
-            if (!Zstd.isError(len)) {
-                return Arrays.copyOf(dst, (int) len);
+            if (bound <= Integer.MAX_VALUE) {
+                CodecScratch sc = SCRATCH.get();
+                byte[] dst = sc.borrowCompressBuf((int) bound);
+                long len = Zstd.compress(dst, raw, SHARED_DICT_COMPRESS);
+                if (!Zstd.isError(len)) {
+                    byte[] result = Arrays.copyOf(dst, (int) len);
+                    sc.releaseOversizedCompressBuf();
+                    return result;
+                }
+                sc.releaseOversizedCompressBuf();
             }
         }
         return Zstd.compress(raw, ZSTD_LEVEL);
@@ -75,20 +142,18 @@ final class LodColumnCodec {
      * Typically 10-30x smaller than raw 49KB voxel arrays even before Zstd compression.
      */
     static byte[] serializeColumnSections(List<LodSection> sections) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(512, sections.size() * 1024));
+        CodecScratch sc = SCRATCH.get();
+        ByteArrayOutputStream baos = sc.borrowOutputStream(Math.max(512, sections.size() * 1024));
         DataOutputStream out = new DataOutputStream(baos);
         out.writeShort(sections.size());
 
-        int[] secColors = new int[LodSection.VOLUME];
-        long[] secUvs = new long[LodSection.VOLUME];
-        int[] secSubBoxes = new int[LodSection.VOLUME];
-        int[] secBlockIds = new int[LodSection.VOLUME];
-
-        int[] palColors = new int[256];
-        long[] palUvs = new long[256];
-        int[] palSubs = new int[256];
-        int[] palBids = new int[256];
-        short[] idxGrid = new short[LodSection.VOLUME];
+        int[] secColors = sc.secColors;
+        long[] secUvs = sc.secUvs;
+        int[] secSubBoxes = sc.secSubBoxes;
+        int[] secBlockIds = sc.secBlockIds;
+        short[] idxGrid = sc.idxGrid;
+        byte[] refinedBytes = sc.refinedBytes;
+        Long2IntOpenHashMap lookup = sc.paletteLookup;
 
         for (LodSection sec : sections) {
             boolean hasSub;
@@ -97,7 +162,6 @@ final class LodColumnCodec {
             int skyMode;
             byte[] skyPacked;
             byte[] blockLightPacked;
-            byte[] refinedBytes = new byte[32];
             synchronized (sec) {
                 hasSub = sec.hasSubBoxes();
                 hasBid = sec.hasBlockIds();
@@ -117,7 +181,7 @@ final class LodColumnCodec {
 
             // Build section-level canonical palette (entry 0 reserved for air only when present)
             int palSize = 0;
-            Map<Long, Integer> lookup = new HashMap<>(64);
+            lookup.clear();
             for (int i = 0; i < LodSection.VOLUME; i++) {
                 int c = secColors[i];
                 long uv = c != 0 ? secUvs[i] : 0L;
@@ -125,19 +189,17 @@ final class LodColumnCodec {
                 int bid = (c != 0 && hasBid) ? secBlockIds[i] : 0;
 
                 long k = mixEntryKey(c, uv, sb, bid);
-                Integer found = lookup.get(k);
+                int candidate = lookup.get(k);
                 int pIdx = -1;
-                if (found != null) {
-                    int candidate = found;
-                    if (palColors[candidate] == c && palUvs[candidate] == uv
-                            && palSubs[candidate] == sb && palBids[candidate] == bid) {
-                        pIdx = candidate;
-                    }
+                if (candidate >= 0
+                        && sc.palColors[candidate] == c && sc.palUvs[candidate] == uv
+                        && sc.palSubs[candidate] == sb && sc.palBids[candidate] == bid) {
+                    pIdx = candidate;
                 }
                 if (pIdx < 0) {
                     // Linear probe fallback on rare 64-bit hash collision
                     for (int p = 0; p < palSize; p++) {
-                        if (palColors[p] == c && palUvs[p] == uv && palSubs[p] == sb && palBids[p] == bid) {
+                        if (sc.palColors[p] == c && sc.palUvs[p] == uv && sc.palSubs[p] == sb && sc.palBids[p] == bid) {
                             pIdx = p;
                             break;
                         }
@@ -145,18 +207,14 @@ final class LodColumnCodec {
                 }
                 if (pIdx < 0) {
                     pIdx = palSize++;
-                    if (pIdx >= palColors.length) {
-                        int nextCap = palColors.length * 2;
-                        palColors = Arrays.copyOf(palColors, nextCap);
-                        palUvs = Arrays.copyOf(palUvs, nextCap);
-                        palSubs = Arrays.copyOf(palSubs, nextCap);
-                        palBids = Arrays.copyOf(palBids, nextCap);
+                    sc.ensurePaletteCapacity(palSize);
+                    sc.palColors[pIdx] = c;
+                    sc.palUvs[pIdx] = uv;
+                    sc.palSubs[pIdx] = sb;
+                    sc.palBids[pIdx] = bid;
+                    if (candidate < 0) {
+                        lookup.put(k, pIdx);
                     }
-                    palColors[pIdx] = c;
-                    palUvs[pIdx] = uv;
-                    palSubs[pIdx] = sb;
-                    palBids[pIdx] = bid;
-                    lookup.putIfAbsent(k, pIdx);
                 }
                 idxGrid[i] = (short) pIdx;
             }
@@ -174,10 +232,10 @@ final class LodColumnCodec {
             out.writeByte(secFlags);
             out.writeShort(palSize);
             for (int p = 0; p < palSize; p++) {
-                out.writeInt(palColors[p]);
-                out.writeLong(palUvs[p]);
-                if (hasSub) out.writeInt(palSubs[p]);
-                if (hasBid) out.writeInt(palBids[p]);
+                out.writeInt(sc.palColors[p]);
+                out.writeLong(sc.palUvs[p]);
+                if (hasSub) out.writeInt(sc.palSubs[p]);
+                if (hasBid) out.writeInt(sc.palBids[p]);
             }
 
             int bpv;
@@ -188,13 +246,13 @@ final class LodColumnCodec {
             out.writeByte(bpv);
 
             if (bpv == 4) {
-                byte[] packed = new byte[LodSection.VOLUME / 2];
+                byte[] packed = sc.packed4;
                 for (int i = 0; i < LodSection.VOLUME; i += 2) {
                     packed[i >>> 1] = (byte) ((idxGrid[i] & 0xF) | ((idxGrid[i + 1] & 0xF) << 4));
                 }
                 out.write(packed);
             } else if (bpv == 8) {
-                byte[] packed = new byte[LodSection.VOLUME];
+                byte[] packed = sc.packed8;
                 for (int i = 0; i < LodSection.VOLUME; i++) {
                     packed[i] = (byte) idxGrid[i];
                 }
@@ -206,6 +264,7 @@ final class LodColumnCodec {
             }
 
             // Preserve column refinement flags cleanly across reloads
+            Arrays.fill(refinedBytes, (byte) 0);
             for (int z = 0; z < LodSection.SIZE; z++) {
                 for (int x = 0; x < LodSection.SIZE; x++) {
                     if (sec.isColumnRefined(x, z)) {
@@ -232,7 +291,11 @@ final class LodColumnCodec {
             }
         }
         out.flush();
-        return baos.toByteArray();
+        byte[] result = baos.toByteArray();
+        if (baos.size() > SCRATCH_RETAIN_BYTES_CAP) {
+            sc.baos = new ByteArrayOutputStream(8192);
+        }
+        return result;
     }
 
     @Nullable
@@ -254,11 +317,12 @@ final class LodColumnCodec {
             return Collections.emptyList();
         }
 
-        int[] secColors = new int[LodSection.VOLUME];
-        long[] secUvs = new long[LodSection.VOLUME];
-        int[] secSubBoxes = new int[LodSection.VOLUME];
-        int[] secBlockIds = new int[LodSection.VOLUME];
-        byte[] refinedBytes = new byte[32];
+        CodecScratch sc = SCRATCH.get();
+        int[] secColors = sc.secColors;
+        long[] secUvs = sc.secUvs;
+        int[] secSubBoxes = sc.secSubBoxes;
+        int[] secBlockIds = sc.secBlockIds;
+        byte[] refinedBytes = sc.refinedBytes;
 
         List<LodSection> loaded = new ArrayList<>(count);
         boolean ok = false;
@@ -277,10 +341,11 @@ final class LodColumnCodec {
                 if (palSize <= 0 || palSize > LodSection.VOLUME) {
                     return null;
                 }
-                int[] palColors = new int[palSize];
-                long[] palUvs = new long[palSize];
-                int[] palSubs = hasSub ? new int[palSize] : null;
-                int[] palBids = hasBid ? new int[palSize] : null;
+                sc.ensurePaletteCapacity(palSize);
+                int[] palColors = sc.palColors;
+                long[] palUvs = sc.palUvs;
+                int[] palSubs = sc.palSubs;
+                int[] palBids = sc.palBids;
                 for (int p = 0; p < palSize; p++) {
                     palColors[p] = in.readInt();
                     palUvs[p] = in.readLong();
@@ -295,8 +360,8 @@ final class LodColumnCodec {
                     if (hasSub) Arrays.fill(secSubBoxes, palSubs[0]);
                     if (hasBid) Arrays.fill(secBlockIds, palBids[0]);
                 } else if (bpv == 4) {
-                    byte[] packed = in.readNBytes(LodSection.VOLUME / 2);
-                    if (packed.length != LodSection.VOLUME / 2) return null;
+                    byte[] packed = sc.packed4;
+                    if (in.readNBytes(packed, 0, LodSection.VOLUME / 2) != LodSection.VOLUME / 2) return null;
                     for (int j = 0; j < LodSection.VOLUME; j += 2) {
                         int b = packed[j >>> 1] & 0xFF;
                         int p0 = b & 0xF;
@@ -314,8 +379,8 @@ final class LodColumnCodec {
                         if (hasBid) secBlockIds[j + 1] = palBids[p1];
                     }
                 } else if (bpv == 8) {
-                    byte[] packed = in.readNBytes(LodSection.VOLUME);
-                    if (packed.length != LodSection.VOLUME) return null;
+                    byte[] packed = sc.packed8;
+                    if (in.readNBytes(packed, 0, LodSection.VOLUME) != LodSection.VOLUME) return null;
                     for (int j = 0; j < LodSection.VOLUME; j++) {
                         int p = packed[j] & 0xFF;
                         if (p < 0 || p >= palSize) {
@@ -416,7 +481,8 @@ final class LodColumnCodec {
     }
 
     static int crc32(byte[] data) {
-        CRC32 crc = new CRC32();
+        CRC32 crc = SCRATCH.get().crc32;
+        crc.reset();
         crc.update(data, 0, data.length);
         return (int) crc.getValue();
     }
