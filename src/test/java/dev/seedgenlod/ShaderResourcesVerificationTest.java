@@ -556,4 +556,38 @@ final class ShaderResourcesVerificationTest {
                 "LodRenderer must check visible surface/camera/lower-gap sections rather than buried rock sections");
     }
 
+    @Test
+    void waterPassesCullBackfacingSideWallsWithoutPolygonOffset() throws Exception {
+        try (var vertIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.vert");
+             var fragIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/vanilla/lod.frag");
+             var irisIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/iris/expand_iris_terrain.comp");
+             var dhIn = ShaderResourcesVerificationTest.class.getResourceAsStream("/assets/seedgenlod/shaders/dh/expand_dh_terrain.comp")) {
+            assertNotNull(vertIn);
+            assertNotNull(fragIn);
+            assertNotNull(irisIn);
+            assertNotNull(dhIn);
+
+            String vert = new String(vertIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String frag = new String(fragIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String iris = new String(irisIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String dh = new String(dhIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+
+            assertEquals(true, vert.contains("flat out uint v_IsWaterTop;")
+                    && frag.contains("flat in uint v_IsWaterTop;")
+                    && frag.contains("!gl_FrontFacing && v_IsWaterTop == 0u"),
+                    "Vanilla water shader must discard backfacing vertical water walls while keeping water surface visible from underwater");
+            assertEquals(true, iris.contains("isWater && shape == 0u && face != 2u && face != 3u"),
+                    "Iris expand shader must backface-cull vertical water side walls");
+            assertEquals(true, dh.contains("!isWater || (face != 2u && face != 3u)"),
+                    "DH expand shader must backface-cull vertical water side walls");
+        }
+
+        String vanillaPipe = Files.readString(Path.of("src/main/java/dev/seedgenlod/render/vanilla/VanillaLodPipeline.java"));
+        String irisPipe = Files.readString(Path.of("src/main/java/dev/seedgenlod/compat/iris/IrisLodRenderer.java"));
+        assertFalse(vanillaPipe.contains("glPolygonOffset"),
+                "Vanilla water pass must not apply negative polygon offset that z-fights coplanar cliffs");
+        assertFalse(irisPipe.contains("glPolygonOffset"),
+                "Iris water pass must not apply negative polygon offset that z-fights coplanar cliffs");
+    }
+
 }

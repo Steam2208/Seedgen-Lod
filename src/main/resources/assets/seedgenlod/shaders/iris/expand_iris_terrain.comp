@@ -346,6 +346,12 @@ void main() {
         float h = float(ih);
         uint face = (word0 >> 20u) & 0x7u;
         uint shape = (word0 >> 26u) & 0x3u;
+        if (isWater && shape == 0u && face != 2u && face != 3u) {
+            if (face == 0u && secOrigin.x + (qx + 1.0) * scaleXZ > u_CameraPos.x) continue;
+            if (face == 1u && secOrigin.x + qx * scaleXZ < u_CameraPos.x) continue;
+            if (face == 4u && secOrigin.z + (qz + 1.0) * scaleXZ > u_CameraPos.z) continue;
+            if (face == 5u && secOrigin.z + qz * scaleXZ < u_CameraPos.z) continue;
+        }
         float quadMinY = secOrigin.y + qy * scaleY;
         float quadSpanY = (face == 2u || face == 3u || face >= 6u || shape == 3u) ? scaleY : (h * scaleY);
         float quadMaxY = quadMinY + quadSpanY;

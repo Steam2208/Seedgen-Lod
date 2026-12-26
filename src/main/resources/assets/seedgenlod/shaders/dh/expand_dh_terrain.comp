@@ -366,7 +366,7 @@ void main() {
                 if (shDot < -0.001) {
                     isActive = false;
                 }
-            } else if (!isWater && shape == 0u) {
+            } else if (shape == 0u && (!isWater || (face != 2u && face != 3u))) {
                 float bfQx = float(word0 & 0xFu);
                 float bfQy = float((word0 >> 4u) & 0xFu);
                 float bfQz = float((word0 >> 8u) & 0xFu);
