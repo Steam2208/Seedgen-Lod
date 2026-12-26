@@ -22,3 +22,4 @@ void main() {
     float vanDepth = 1.0 - (u_VanNear * (u_VanFar - clampedDist)) / (clampedDist * (u_VanFar - u_VanNear));
     gl_FragDepth = clamp(vanDepth, 0.0, 0.999999);
 }
+
