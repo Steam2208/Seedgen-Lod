@@ -2297,4 +2297,17 @@ final class WorldgenVerificationTest {
         int largeTiles = dev.seedgenlod.worldgen.structures.ExactSeedStructurePlacer.computeMaxTileMasks(10L * gb);
         assertEquals(true, smallTiles >= 1024 && smallTiles < largeTiles && largeTiles <= 8192);
     }
+
+    @Test
+    void surfaceRuleCompilerScalesHeightCacheWithHeapBudget() throws Exception {
+        Class<?> srcCls = Class.forName("dev.seedgenlod.bake.SurfaceRuleCompiler");
+        Method m = srcCls.getDeclaredMethod("computeMaxCachedChunks", long.class);
+        m.setAccessible(true);
+        long gb = 1024L * 1024L * 1024L;
+        int cap2g = (int) m.invoke(null, 2L * gb);
+        int cap10g = (int) m.invoke(null, 10L * gb);
+        int cap32g = (int) m.invoke(null, 32L * gb);
+        assertEquals(true, cap2g >= 1024 && cap2g < cap10g && cap10g <= 16384 && cap32g == 16384,
+                "SurfaceRuleCompiler cache cap must scale smoothly with max heap");
+    }
 }

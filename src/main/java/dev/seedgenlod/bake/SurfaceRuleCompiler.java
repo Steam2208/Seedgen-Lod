@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.Beardifier;
 import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseChunk;
@@ -41,7 +42,17 @@ import java.util.function.Function;
  * {@link NoiseGraphCompiler.SurfaceRuleSession}s for chunk columns without building {@code ProtoChunk} blocks.
  */
 final class SurfaceRuleCompiler {
-    private static final int MAX_CACHED_CHUNKS = 16384;
+    private static final ThreadLocal<ExtractScratch> EXTRACT_SCRATCH = ThreadLocal.withInitial(ExtractScratch::new);
+
+    private static final class ExtractScratch {
+        final boolean[] found = new boolean[256];
+        final NoiseGraphCompiler.MutablePointContext densityCtx = new NoiseGraphCompiler.MutablePointContext();
+    }
+
+    static int computeMaxCachedChunks(long maxHeapBytes) {
+        long safeHeap = Math.max(256L * 1024L * 1024L, maxHeapBytes);
+        return (int) Math.max(1024L, Math.min(16384L, safeHeap / (1024L * 1024L)));
+    }
 
     private final RandomState randomState;
     private final SurfaceSystem surfaceSystem;
@@ -52,12 +63,14 @@ final class SurfaceRuleCompiler {
     private final LevelHeightAccessor heightAccessor;
     private final Registry<Biome> biomeRegistry;
     private final WorldGenerationContext worldGenContext;
-    private final StructureManager noOpStructureManager;
+    private final DensityFunctions.BeardifierOrMarker emptyBeardifier;
+    private final Function<BlockPos, Holder<Biome>> biomeGetter;
     private final Aquifer.FluidPicker fluidPicker;
     private final SurfaceRules.RuleSource ruleSource;
     private final DensityFunction finalDensity;
     private final BlockPalette palette;
     private final int seaLevel;
+    private final int maxCachedChunks;
     private final ConcurrentHashMap<Long, int[]> chunkHeightCache = new ConcurrentHashMap<>();
     private final Queue<Long> chunkHeightOrder = new ConcurrentLinkedQueue<>();
 
@@ -80,7 +93,14 @@ final class SurfaceRuleCompiler {
         this.heightAccessor = heightAccessor;
         this.biomeRegistry = biomeRegistry;
         this.worldGenContext = new WorldGenerationContext(generator, heightAccessor);
-        this.noOpStructureManager = new SeedTerrainGenerator.NoOpStructureManager(0L);
+        StructureManager noOpStructureManager = new SeedTerrainGenerator.NoOpStructureManager(0L);
+        this.emptyBeardifier = Beardifier.forStructuresInChunk(noOpStructureManager, ChunkPos.ZERO);
+        this.biomeGetter = p -> this.biomeSource.getNoiseBiome(
+                QuartPos.fromBlock(p.getX()),
+                QuartPos.fromBlock(p.getY()),
+                QuartPos.fromBlock(p.getZ()),
+                this.climateSampler
+        );
         int lavaLevel = Math.min(this.noiseSettings.minY() + 10, settings.seaLevel());
         Aquifer.FluidStatus lavaStatus = new Aquifer.FluidStatus(lavaLevel, Blocks.LAVA.defaultBlockState());
         Aquifer.FluidStatus seaStatus = new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
@@ -89,6 +109,7 @@ final class SurfaceRuleCompiler {
         this.finalDensity = randomState.router().finalDensity();
         this.palette = palette;
         this.seaLevel = settings.seaLevel();
+        this.maxCachedChunks = computeMaxCachedChunks(Runtime.getRuntime().maxMemory());
     }
 
     @Nullable
@@ -105,14 +126,7 @@ final class SurfaceRuleCompiler {
         ChunkPos pos = new ChunkPos(chunkX, chunkZ);
         int[] surfaceYs = new int[256];
         HeightStubChunk chunk = new HeightStubChunk(pos, heightAccessor, biomeRegistry, surfaceYs, seaLevel);
-        NoiseChunk noiseChunk = NoiseChunk.forChunk(
-                chunk,
-                randomState,
-                Beardifier.forStructuresInChunk(noOpStructureManager, pos),
-                settings,
-                fluidPicker,
-                Blender.empty()
-        );
+        NoiseChunk noiseChunk = createNoiseChunk(chunk);
         extractChunkHeights(noiseChunk, chunkX, chunkZ, surfaceYs);
         cacheHeights(key, surfaceYs);
         return surfaceYs;
@@ -124,24 +138,35 @@ final class SurfaceRuleCompiler {
         int[] cached = chunkHeightCache.get(key);
         int[] surfaceYs = cached != null ? cached : new int[256];
         HeightStubChunk chunk = new HeightStubChunk(pos, heightAccessor, biomeRegistry, surfaceYs, seaLevel);
-        NoiseChunk noiseChunk = NoiseChunk.forChunk(
-                chunk,
-                randomState,
-                Beardifier.forStructuresInChunk(noOpStructureManager, pos),
-                settings,
-                fluidPicker,
-                Blender.empty()
-        );
+        NoiseChunk noiseChunk = createNoiseChunk(chunk);
         if (cached == null) {
             extractChunkHeights(noiseChunk, chunkX, chunkZ, surfaceYs);
             cacheHeights(key, surfaceYs);
         }
-        Function<BlockPos, Holder<Biome>> biomeGetter = p -> biomeSource.getNoiseBiome(
-                QuartPos.fromBlock(p.getX()),
-                QuartPos.fromBlock(p.getY()),
-                QuartPos.fromBlock(p.getZ()),
-                climateSampler
+        return new NoiseGraphCompiler.ChunkTerrainSession(
+                surfaceYs,
+                buildSurfaceRuleSession(chunk, noiseChunk)
         );
+    }
+
+    private void cacheHeights(long key, int[] surfaceYs) {
+        if (chunkHeightCache.putIfAbsent(key, surfaceYs) == null) {
+            NoiseGraphCompiler.recordAndTrimMap(chunkHeightCache, chunkHeightOrder, key, maxCachedChunks);
+        }
+    }
+
+    private NoiseChunk createNoiseChunk(HeightStubChunk chunk) {
+        return NoiseChunk.forChunk(
+                chunk,
+                randomState,
+                emptyBeardifier,
+                settings,
+                fluidPicker,
+                Blender.empty()
+        );
+    }
+
+    private NoiseGraphCompiler.SurfaceRuleSession buildSurfaceRuleSession(HeightStubChunk chunk, NoiseChunk noiseChunk) {
         SurfaceRules.Context ctx = new SurfaceRules.Context(
                 surfaceSystem,
                 randomState,
@@ -152,16 +177,7 @@ final class SurfaceRuleCompiler {
                 worldGenContext
         );
         SurfaceRules.SurfaceRule rule = ruleSource.apply(ctx);
-        return new NoiseGraphCompiler.ChunkTerrainSession(
-                surfaceYs,
-                new NoiseGraphCompiler.SurfaceRuleSession(ctx, rule, chunk, palette)
-        );
-    }
-
-    private void cacheHeights(long key, int[] surfaceYs) {
-        if (chunkHeightCache.putIfAbsent(key, surfaceYs) == null) {
-            NoiseGraphCompiler.recordAndTrimMap(chunkHeightCache, chunkHeightOrder, key, MAX_CACHED_CHUNKS);
-        }
+        return new NoiseGraphCompiler.SurfaceRuleSession(ctx, rule, chunk, palette);
     }
 
     static boolean isBaseTerrainSurfaceHit(boolean stateIsNull, boolean defaultBlockIsSolid, boolean stateIsSolidGround, double finalDensityValue) {
@@ -188,11 +204,13 @@ final class SurfaceRuleCompiler {
         int chunkMinZ = chunkZ << 4;
         int startCellY = Math.min(cellCountY - 1, Math.max(0, Mth.floorDiv(maxY - minY, cellHeight)));
 
-        boolean[] found = new boolean[256];
+        ExtractScratch scratch = EXTRACT_SCRATCH.get();
+        boolean[] found = scratch.found;
+        Arrays.fill(found, false);
         BlockState defaultBlock = settings.defaultBlock();
         var isSolidGround = Heightmap.Types.OCEAN_FLOOR_WG.isOpaque();
         boolean defaultBlockIsSolid = isSolidGround.test(defaultBlock);
-        NoiseGraphCompiler.MutablePointContext densityCtx = new NoiseGraphCompiler.MutablePointContext();
+        NoiseGraphCompiler.MutablePointContext densityCtx = scratch.densityCtx;
 
         noiseChunk.initializeForFirstCellX();
         try {
@@ -255,31 +273,8 @@ final class SurfaceRuleCompiler {
     NoiseGraphCompiler.SurfaceRuleSession createSession(int chunkX, int chunkZ, int[] surfaceYs) {
         ChunkPos pos = new ChunkPos(chunkX, chunkZ);
         HeightStubChunk chunk = new HeightStubChunk(pos, heightAccessor, biomeRegistry, surfaceYs, seaLevel);
-        NoiseChunk noiseChunk = NoiseChunk.forChunk(
-                chunk,
-                randomState,
-                Beardifier.forStructuresInChunk(noOpStructureManager, pos),
-                settings,
-                fluidPicker,
-                Blender.empty()
-        );
-        Function<BlockPos, Holder<Biome>> biomeGetter = p -> biomeSource.getNoiseBiome(
-                QuartPos.fromBlock(p.getX()),
-                QuartPos.fromBlock(p.getY()),
-                QuartPos.fromBlock(p.getZ()),
-                climateSampler
-        );
-        SurfaceRules.Context ctx = new SurfaceRules.Context(
-                surfaceSystem,
-                randomState,
-                chunk,
-                noiseChunk,
-                biomeGetter,
-                biomeRegistry,
-                worldGenContext
-        );
-        SurfaceRules.SurfaceRule rule = ruleSource.apply(ctx);
-        return new NoiseGraphCompiler.SurfaceRuleSession(ctx, rule, chunk, palette);
+        NoiseChunk noiseChunk = createNoiseChunk(chunk);
+        return buildSurfaceRuleSession(chunk, noiseChunk);
     }
 }
 
