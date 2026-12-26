@@ -266,14 +266,20 @@ public final class SeedgenManager {
         this.waitingForExternalWorldgen = pausedForRailways;
         int maxInFlight = desiredThreads * 2;
         int availableSlots = pausedForRailways ? 0 : (maxInFlight - inFlight.get());
-        if (availableSlots > 0) {
+        int dirtyMeshCount = activePyramid != null ? activePyramid.getDirtyMeshCount() : 0;
+        int dirtyDiskCount = activePyramid != null ? activePyramid.getDirtyDiskCount() : 0;
+        boolean hasDemand = queue.hasDemandPending();
+        int bgSlots = computeBackgroundSlots(availableSlots, dirtyMeshCount, dirtyDiskCount, desiredThreads, hasDemand);
+        if (availableSlots > 0 && (bgSlots > 0 || hasDemand)) {
+            int effectiveSlots = hasDemand ? availableSlots : bgSlots;
             boolean allowBackgroundUpgrades = !undergroundMode
                     && !detailUpgradeQueue.isEmpty()
-                    && !queue.hasDemandPending();
+                    && !hasDemand
+                    && bgSlots == availableSlots;
             int upgradeReserve = allowBackgroundUpgrades
-                    ? (queue.hasImmediateWork() ? Math.max(1, availableSlots / 2) : availableSlots)
+                    ? (queue.hasImmediateWork() ? Math.max(1, effectiveSlots / 2) : effectiveSlots)
                     : 0;
-            int pass1Budget = availableSlots - upgradeReserve;
+            int pass1Budget = effectiveSlots - upgradeReserve;
             int batchLimit = Math.min(pass1Budget, Math.max(8, desiredThreads * 2));
             long[] batch = new long[batchLimit];
             int count = batchLimit > 0 ? queue.pollBatch(batch, batch.length) : 0;
@@ -284,7 +290,7 @@ public final class SeedgenManager {
                     long key = batch[i];
                     submitTrackedTask(key, () -> runTask(generator, taskEpoch, key, playerChunk.x, playerChunk.z, spyglassZoom, vanillaRenderDist, false));
                 }
-                int remainingSlots = availableSlots - count;
+                int remainingSlots = effectiveSlots - count;
                 if (remainingSlots > 0 && allowBackgroundUpgrades) {
                     int maxUpgrades = queue.hasImmediateWork()
                             ? Math.min(remainingSlots, Math.max(2, desiredThreads))
@@ -409,13 +415,16 @@ public final class SeedgenManager {
         }
 
         maintenanceTickCounter++;
-        if (maintenanceTickCounter % 25 == 0) {
-            LodWorldPyramid flushPyramid = this.lodPyramid;
+        LodWorldPyramid flushPyramid = this.lodPyramid;
+        int flushDirtyCount = flushPyramid != null ? flushPyramid.getDirtyDiskCount() : 0;
+        int flushIntervalTicks = flushDirtyCount > 512 ? 10 : 25;
+        if (maintenanceTickCounter % flushIntervalTicks == 0) {
             if (flushPyramid != null && flushPyramid.getStorage() != null) {
+                int batchSize = computeDynamicFlushBatch(flushDirtyCount);
                 final long flushEpoch = sessionEpoch.get();
                 executor.execute(() -> {
                     if (flushEpoch == sessionEpoch.get() && this.lodPyramid == flushPyramid) {
-                        flushPyramid.flushDirtyBatch(256);
+                        flushPyramid.flushDirtyBatch(batchSize);
                     }
                 });
             }
@@ -440,6 +449,12 @@ public final class SeedgenManager {
                     try {
                         if (maintEpoch != sessionEpoch.get() || this.lodPyramid != pyramid) {
                             return;
+                        }
+                        int denseCap = dev.seedgenlod.lod.LodSection.computeMaxDenseStagingSections(
+                                Runtime.getRuntime().maxMemory());
+                        int excessDense = dev.seedgenlod.lod.LodSection.getActiveDenseStagingCount() - denseCap;
+                        if (excessDense > 0) {
+                            pyramid.commitExcessDenseStaging(Math.min(1024, excessDense));
                         }
                         var evicted = pyramid.evictDistantFineLods(
                                 px, pz, lod0Keep, true,
@@ -1110,6 +1125,39 @@ public final class SeedgenManager {
     public boolean has3dDensityTerrain() {
         AutonomousWorldGenEngine engine = this.activeAutonomousEngine;
         return engine == null || engine.getTerrain().has3dDensity();
+    }
+
+    public static int computeBackgroundSlots(
+            int availableSlots,
+            int dirtyMeshCount,
+            int dirtyDiskCount,
+            int configuredThreads,
+            boolean hasDemandPending
+    ) {
+        if (availableSlots <= 0) {
+            return 0;
+        }
+        if (hasDemandPending) {
+            return availableSlots;
+        }
+        int threads = Math.max(1, configuredThreads);
+        int softMeshCap = Math.max(512, threads * 192);
+        int hardMeshCap = softMeshCap * 3;
+        int hardDiskCap = Math.max(1024, threads * 512);
+        if (dirtyMeshCount >= hardMeshCap || dirtyDiskCount >= hardDiskCap) {
+            return 0;
+        }
+        if (dirtyMeshCount >= softMeshCap || dirtyDiskCount >= (hardDiskCap / 2)) {
+            return Math.max(1, availableSlots / 2);
+        }
+        return availableSlots;
+    }
+
+    public static int computeDynamicFlushBatch(int dirtyDiskCount) {
+        if (dirtyDiskCount <= 256) {
+            return 256;
+        }
+        return Math.min(2048, Math.max(256, dirtyDiskCount / 2));
     }
 
     private int resolveThreadCount() {

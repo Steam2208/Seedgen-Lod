@@ -14,6 +14,7 @@ import dev.seedgenlod.visual.BakedQuadTemplate;
 import dev.seedgenlod.visual.BiomeColorMap;
 import dev.seedgenlod.visual.BlockVisualResolver;
 import dev.seedgenlod.worldgen.AutonomousWorldGenEngine;
+import dev.seedgenlod.worldgen.scheduling.SeedgenManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -3395,6 +3396,36 @@ final class LodPyramidAndQueueTest {
             assertEquals(stone, ingested.get(2, 2, 2));
         }
         assertEquals(baseActive, LodSection.getActiveDenseStagingCount());
+    }
+
+    @Test
+    void seedgenManagerBackpressureThrottlesBackgroundAndPyramidCommitsDenseSections() {
+        // Under normal queue depth, full slots are available
+        assertEquals(10, SeedgenManager.computeBackgroundSlots(10, 100, 100, 5, false));
+        // Soft mesh/disk backlog halves background generation
+        assertEquals(5, SeedgenManager.computeBackgroundSlots(10, 1000, 100, 5, false));
+        // Hard mesh/disk backlog pauses background generation while keeping viewport demand unblocked
+        assertEquals(0, SeedgenManager.computeBackgroundSlots(10, 3000, 100, 5, false));
+        assertEquals(0, SeedgenManager.computeBackgroundSlots(10, 100, 3000, 5, false));
+        assertEquals(10, SeedgenManager.computeBackgroundSlots(10, 5000, 5000, 5, true));
+        assertEquals(256, SeedgenManager.computeDynamicFlushBatch(100));
+        assertEquals(1500, SeedgenManager.computeDynamicFlushBatch(3000));
+        assertEquals(2048, SeedgenManager.computeDynamicFlushBatch(8000));
+
+        // commitExcessDenseStaging drains staged sections cleanly to off-heap SVDAG
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+            LodSection sec = pyramid.getOrCreateSection(0, 0, 4, 0);
+            int[] c = new int[LodSection.VOLUME];
+            long[] u = new long[LodSection.VOLUME];
+            c[0] = stone;
+            sec.fillFromArrayDeferred(c, u, null, null, false);
+            assertEquals(true, sec.hasDenseStaging());
+            int committed = pyramid.commitExcessDenseStaging(8);
+            assertEquals(1, committed);
+            assertEquals(false, sec.hasDenseStaging());
+            assertEquals(stone, sec.get(0, 0, 0));
+        }
     }
 
 }

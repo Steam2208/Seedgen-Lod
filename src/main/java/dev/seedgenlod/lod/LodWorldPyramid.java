@@ -387,6 +387,7 @@ public final class LodWorldPyramid implements AutoCloseable {
                 allRemoved = false;
             }
         }
+        dirtyDiskColumns.remove(colKey);
         Long remainingBounds = colSyBounds.compute(colKey, (k, existing) -> {
             if (existing == null) {
                 return null;
@@ -1075,6 +1076,30 @@ public final class LodWorldPyramid implements AutoCloseable {
 
     public int getDirtyMeshCount() {
         return dirtyMeshKeys.size();
+    }
+
+    public int getDirtyDiskCount() {
+        return dirtyDiskColumns.size();
+    }
+
+    /**
+     * Converts up to {@code maxToCommit} off-budget {@code DenseStaging} LOD0 sections into compact
+     * off-heap SVDAG bricks so Java heap arrays are never retained into Old Gen during mesher backlogs.
+     */
+    public int commitExcessDenseStaging(int maxToCommit) {
+        if (closed || maxToCommit <= 0) {
+            return 0;
+        }
+        int committed = 0;
+        for (LodSection sec : sections.values()) {
+            if (committed >= maxToCommit) {
+                break;
+            }
+            if (sec.hasDenseStaging() && !sec.isClosed() && sec.commitDenseToSvdag()) {
+                committed++;
+            }
+        }
+        return committed;
     }
 
     /**
