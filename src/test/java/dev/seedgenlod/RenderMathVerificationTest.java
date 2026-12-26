@@ -1619,6 +1619,49 @@ final class RenderMathVerificationTest {
     }
 
     @Test
+    void suppressSubtreeClearsActiveGrandchildrenUnderUnreadyNonSplitIntermediateNode() {
+        var qt = new dev.seedgenlod.lod.LodQuadTree();
+        float focal = dev.seedgenlod.lod.LodQuadTree.REFERENCE_FOCAL_PIXELS;
+        float splitSse = dev.seedgenlod.lod.LodDetailPreset.MEDIUM.splitSseThreshold();
+        float mergeSse = dev.seedgenlod.lod.LodDetailPreset.MEDIUM.mergeSseThreshold();
+
+        // Build LOD3(0,0) -> unready LOD2(0,0) -> 4 ready LOD1 children covering quadrant 0 of LOD3
+        qt.setColumnGpuReady(3, 0, 0, true);
+        qt.setColumnGpuReady(1, 0, 0, true);
+        qt.setColumnGpuReady(1, 1, 0, true);
+        qt.setColumnGpuReady(1, 0, 1, true);
+        qt.setColumnGpuReady(1, 1, 1, true);
+
+        java.util.Map<Long, Boolean> pushedDraw = new java.util.HashMap<>();
+        // First evaluate close enough that LOD2 wantsSplit=true (or LOD3 partial-splits into LOD2):
+        // Camera far enough that LOD2(0,0) has wantsSplit == false while LOD3 partial-splits into covered LOD2 subtree
+        qt.evaluateCut(
+                220.0, 64.0, 220.0,
+                4096.0f, 0.0f, focal, splitSse, mergeSse,
+                null, null, Float.POSITIVE_INFINITY, null, -64, 320,
+                (colKey, cutDraw) -> pushedDraw.put(colKey, cutDraw)
+        );
+        // Move camera far away so LOD3 merges to Atomic Tree Cut and calls suppressSubtree(LOD2)
+        qt.evaluateCut(
+                2000.0, 64.0, 2000.0,
+                4096.0f, 0.0f, focal, splitSse, mergeSse,
+                null, null, Float.POSITIVE_INFINITY, null, -64, 320,
+                (colKey, cutDraw) -> pushedDraw.put(colKey, cutDraw)
+        );
+
+        assertEquals(true, qt.getNode(3, 0, 0).isCutDrawSelf());
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                long childKey = LodWorldPyramid.packKey(1, dx, 0, dz);
+                assertEquals(false, qt.getNode(1, dx, dz).isCutDrawSelf(),
+                        "LOD1(" + dx + "," + dz + ") must be suppressed when LOD3 merges, even through unready LOD2");
+                assertEquals(Boolean.FALSE, pushedDraw.getOrDefault(childKey, Boolean.FALSE),
+                        "GPU cutDraw state for LOD1(" + dx + "," + dz + ") must be pushed false");
+            }
+        }
+    }
+
+    @Test
     void expandedQuadArenaComputesDynamicVramCeilingAndSafelyHandlesUninitializedShrink() {
         long mb = 1024L * 1024L;
         int hardMax = dev.seedgenlod.render.common.ExpandedQuadArena.MAX_OPAQUE_QUADS_LIMIT;

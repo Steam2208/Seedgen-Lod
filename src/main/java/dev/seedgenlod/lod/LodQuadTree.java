@@ -93,6 +93,7 @@ public final class LodQuadTree {
         boolean gpuReady;
         boolean wasSplit;
         boolean cutDrawSelf;
+        boolean subtreeActive;
         boolean lastPushedCutDraw;
         int suppressedQuadMask;
         int lastPushedSuppressedMask;
@@ -956,6 +957,7 @@ public final class LodQuadTree {
                 addDemand(node.colKey, node.level, isFocusHotspot, inFrustum, distToAabbXZ, sortDistSq);
             }
             if (node.children != null) {
+                node.subtreeActive = true;
                 for (ColumnNode child : node.children) {
                     if (child != null) {
                         evaluateSubtree(
@@ -1094,6 +1096,7 @@ public final class LodQuadTree {
                     // mask out covered quadrants on GPU so vanilla chunks never overlap and near fine LODs render immediately.
                     node.wasSplit = false;
                     node.cutDrawSelf = true;
+                    node.subtreeActive = true;
                     node.suppressedQuadMask = coveredQuadMask;
                     activeLeafCount++;
                     pushCutDraw(node, true, coveredQuadMask, syncConsumer);
@@ -1117,6 +1120,7 @@ public final class LodQuadTree {
             } else {
                 node.wasSplit = true;
                 node.cutDrawSelf = false;
+                node.subtreeActive = true;
                 node.suppressedQuadMask = 0;
                 pushCutDraw(node, false, 0, syncConsumer);
                 pendingSiblingLeaves += readyNonVanillaCount;
@@ -1140,6 +1144,7 @@ public final class LodQuadTree {
         // Strict Atomic Tree Cut: render this parent node and suppress every descendant
         node.wasSplit = false;
         node.cutDrawSelf = true;
+        node.subtreeActive = true;
         node.suppressedQuadMask = 0;
         activeLeafCount++;
         pushCutDraw(node, true, 0, syncConsumer);
@@ -1258,9 +1263,11 @@ public final class LodQuadTree {
     }
 
     private static void suppressSubtree(ColumnNode node, @Nullable CutDrawConsumer syncConsumer) {
-        if (!node.cutDrawSelf && !node.wasSplit && !node.lastPushedCutDraw && node.suppressedQuadMask == 0) {
+        if (!node.subtreeActive && !node.cutDrawSelf && !node.wasSplit
+                && !node.lastPushedCutDraw && node.suppressedQuadMask == 0) {
             return;
         }
+        node.subtreeActive = false;
         node.cutDrawSelf = false;
         node.wasSplit = false;
         node.suppressedQuadMask = 0;
