@@ -496,6 +496,8 @@ public final class LodVoxelDownsampler {
         long fallbackUv = 0L;
         boolean foliageOnly = (resolvedTag == LodSection.TAG_FOLIAGE_OPAQUE);
         boolean excludeWood = (resolvedTag >= 0 && resolvedTag != LodSection.TAG_LOG_OPAQUE);
+        boolean waterOnly = (resolvedTag == LodSection.TAG_WATER);
+        boolean excludeWater = (resolvedTag >= 0 && resolvedTag != LodSection.TAG_WATER);
         for (int dy = dyCount - 1; dy >= 0; dy--) {
             int yBase = ((by + dy) << 8) | bx;
             for (int dz = 0; dz < 2; dz++) {
@@ -513,7 +515,13 @@ public final class LodVoxelDownsampler {
                     if (foliageOnly && a != LodSection.TAG_FOLIAGE_OPAQUE) {
                         continue;
                     }
+                    if (waterOnly && a != LodSection.TAG_WATER) {
+                        continue;
+                    }
                     if (excludeWood && a == LodSection.TAG_LOG_OPAQUE) {
+                        continue;
+                    }
+                    if (excludeWater && a == LodSection.TAG_WATER) {
                         continue;
                     }
                     long uv = childUvs[idx];
@@ -531,7 +539,7 @@ public final class LodVoxelDownsampler {
             }
         }
         if (opaqueN == 0) {
-            return foliageOnly ? 0L : fallbackUv;
+            return (foliageOnly || waterOnly) ? 0L : fallbackUv;
         }
         if (opaqueN == 1) {
             return candidates[0];

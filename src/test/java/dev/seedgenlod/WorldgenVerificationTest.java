@@ -2026,6 +2026,46 @@ final class WorldgenVerificationTest {
     }
 
     @Test
+    void downsampleUvExcludesWaterTextureFromOpaqueShorelineBlocks() {
+        int[] colors = new int[LodSection.VOLUME];
+        long[] uvs = new long[LodSection.VOLUME];
+        long waterUv = 0xAAAA_BBBB_CCCC_DDDDL;
+        long sandUv = 0x1111_2222_3333_4444L;
+        int waterColor = (LodSection.TAG_WATER << 24) | 0x003F76E4;
+        int sandColor = (LodSection.TAG_OPAQUE << 24) | 0x00FFFFFF;
+
+        // 3 water voxels + 1 sand voxel on top slice (dy=1) and 4 sand voxels below (dy=0)
+        colors[LodSection.index(0, 1, 0)] = waterColor;
+        uvs[LodSection.index(0, 1, 0)] = waterUv;
+        colors[LodSection.index(1, 1, 0)] = waterColor;
+        uvs[LodSection.index(1, 1, 0)] = waterUv;
+        colors[LodSection.index(0, 1, 1)] = waterColor;
+        uvs[LodSection.index(0, 1, 1)] = waterUv;
+        colors[LodSection.index(1, 1, 1)] = sandColor;
+        uvs[LodSection.index(1, 1, 1)] = sandUv;
+        for (int z = 0; z < 2; z++) {
+            for (int x = 0; x < 2; x++) {
+                colors[LodSection.index(x, 0, z)] = sandColor;
+                uvs[LodSection.index(x, 0, z)] = sandUv;
+            }
+        }
+
+        int downsampled = dev.seedgenlod.lod.LodVoxelDownsampler.downsampleBoxArrayWithAbove(
+                colors, null, 0, 0, 0, 2);
+        int tag = (downsampled >>> 24) & 0xFF;
+        assertEquals(LodSection.TAG_OPAQUE, tag);
+        long chosenOpaqueUv = dev.seedgenlod.lod.LodVoxelDownsampler.downsampleUvBoxArrayForTag(
+                colors, uvs, 0, 0, 0, 2, tag);
+        assertEquals(sandUv, chosenOpaqueUv,
+                "Opaque shoreline voxel must never inherit greyscale water_still UV from adjacent water");
+
+        long chosenWaterUv = dev.seedgenlod.lod.LodVoxelDownsampler.downsampleUvBoxArrayForTag(
+                colors, uvs, 0, 0, 0, 2, LodSection.TAG_WATER);
+        assertEquals(waterUv, chosenWaterUv,
+                "Water voxel must only vote among TAG_WATER UVs");
+    }
+
+    @Test
     void decorationFeatureSequenceBlacklistsOnlyAfterThreeConsecutiveFailures() {
         ConcurrentHashMap<String, AtomicInteger> failureCounts = new ConcurrentHashMap<>();
         Set<String> blacklisted = ConcurrentHashMap.newKeySet();
