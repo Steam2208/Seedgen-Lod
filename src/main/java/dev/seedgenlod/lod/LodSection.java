@@ -98,6 +98,26 @@ public final class LodSection implements AutoCloseable {
 
     private static final SvdagBrickPool DEFAULT_POOL = new SvdagBrickPool();
     private static final ThreadLocal<SectionScratch> SCRATCH = ThreadLocal.withInitial(SectionScratch::new);
+    private static final AtomicInteger ACTIVE_DENSE_STAGING_COUNT = new AtomicInteger(0);
+    private static final int MAX_DENSE_STAGING_SECTIONS = computeMaxDenseStagingSections(Runtime.getRuntime().maxMemory());
+
+    public static int computeMaxDenseStagingSections(long maxHeapBytes) {
+        long safeHeap = Math.max(256L * 1024L * 1024L, maxHeapBytes);
+        return (int) Math.max(128L, Math.min(2048L, safeHeap / (4L * 1024L * 1024L)));
+    }
+
+    public static int getActiveDenseStagingCount() {
+        return ACTIVE_DENSE_STAGING_COUNT.get();
+    }
+
+    public static boolean canAcceptDenseStaging(int dirtyMeshCount) {
+        return canAcceptDenseStaging(dirtyMeshCount, MAX_DENSE_STAGING_SECTIONS);
+    }
+
+    public static boolean canAcceptDenseStaging(int dirtyMeshCount, int maxSections) {
+        int cap = Math.max(1, maxSections);
+        return dirtyMeshCount < cap && ACTIVE_DENSE_STAGING_COUNT.get() < cap;
+    }
 
     public static boolean isSolidOpaqueTag(int tag) {
         return tag >= 0xF0 && tag != TAG_WATER;
@@ -516,7 +536,7 @@ public final class LodSection implements AutoCloseable {
                 }
             }
             if (nonEmptyCount <= 0) {
-                denseStaging = null;
+                setDenseStagingLocked(null);
                 hasSubBoxes = false;
                 hasBlockIds = false;
             }
@@ -633,7 +653,7 @@ public final class LodSection implements AutoCloseable {
         }
 
         if (totalNonEmpty == 0) {
-            this.denseStaging = null;
+            setDenseStagingLocked(null);
             releaseAllNativeLocked();
             nonEmptyCount = 0;
             hasSubBoxes = false;
@@ -712,7 +732,7 @@ public final class LodSection implements AutoCloseable {
             }
         }
 
-        this.denseStaging = null;
+        setDenseStagingLocked(null);
         this.nonEmptyCount = totalNonEmpty;
         this.hasSubBoxes = anySub;
         this.hasBlockIds = anyBid;
@@ -759,7 +779,7 @@ public final class LodSection implements AutoCloseable {
 
         releaseAllNativeLocked();
         if (totalNonEmpty == 0) {
-            this.denseStaging = null;
+            setDenseStagingLocked(null);
             this.nonEmptyCount = 0;
             this.hasSubBoxes = false;
             this.hasBlockIds = false;
@@ -783,7 +803,7 @@ public final class LodSection implements AutoCloseable {
             }
         }
 
-        this.denseStaging = new DenseStaging(dstColors, dstUvs, dstSubs, dstBids);
+        setDenseStagingLocked(new DenseStaging(dstColors, dstUvs, dstSubs, dstBids));
         this.nonEmptyCount = totalNonEmpty;
         this.hasSubBoxes = anySub;
         this.hasBlockIds = anyBid;
@@ -805,10 +825,10 @@ public final class LodSection implements AutoCloseable {
             return false;
         }
         if (closed || pool.isClosed()) {
-            this.denseStaging = null;
+            setDenseStagingLocked(null);
             return false;
         }
-        this.denseStaging = null;
+        setDenseStagingLocked(null);
         fillFromArrayInternal(staged.colors, staged.uvs, staged.subBoxes, staged.blockIds, false);
         return true;
     }
@@ -939,6 +959,19 @@ public final class LodSection implements AutoCloseable {
             fillFromArrayInternal(colors, uvs, subBoxes, blockIds, false);
         }
         return changed;
+    }
+
+    private void setDenseStagingLocked(@Nullable DenseStaging next) {
+        DenseStaging prev = this.denseStaging;
+        if (prev == next) {
+            return;
+        }
+        this.denseStaging = next;
+        if (prev == null) {
+            ACTIVE_DENSE_STAGING_COUNT.incrementAndGet();
+        } else if (next == null) {
+            ACTIVE_DENSE_STAGING_COUNT.updateAndGet(c -> Math.max(0, c - 1));
+        }
     }
 
     public synchronized boolean isColumnRefined(int x, int z) {
@@ -1493,7 +1526,7 @@ public final class LodSection implements AutoCloseable {
     }
 
     public synchronized void clearVoxels() {
-        denseStaging = null;
+        setDenseStagingLocked(null);
         releaseAllNativeLocked();
         Arrays.fill(refinedCols, 0L);
         refinedColCount = 0;
@@ -1523,7 +1556,7 @@ public final class LodSection implements AutoCloseable {
         closed = true;
         contentVersion++;
         meshRevision.incrementAndGet();
-        denseStaging = null;
+        setDenseStagingLocked(null);
         blockLights = null;
         skyLightUniform = -1;
         skyLights = null;

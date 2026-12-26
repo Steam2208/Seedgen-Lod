@@ -3349,4 +3349,52 @@ final class LodPyramidAndQueueTest {
         }
     }
 
+    @Test
+    void denseStagingTracksActiveCountAndCommitsToSvdagUnderBacklog() {
+        long gb = 1024L * 1024L * 1024L;
+        int cap2g = LodSection.computeMaxDenseStagingSections(2L * gb);
+        int cap10g = LodSection.computeMaxDenseStagingSections(10L * gb);
+        assertEquals(true, cap2g >= 128 && cap2g < cap10g && cap10g <= 2048);
+
+        int baseActive = LodSection.getActiveDenseStagingCount();
+        try (OffHeapSlabArena arena = new OffHeapSlabArena(false);
+             SvdagBrickPool pool = new SvdagBrickPool(arena, false, false)) {
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+            int[] c = new int[LodSection.VOLUME];
+            long[] u = new long[LodSection.VOLUME];
+            c[0] = stone;
+            try (LodSection sec = new LodSection(pool, 0, 0, 0, 0)) {
+                sec.fillFromArrayDeferred(c, u, null, null, false);
+                assertEquals(true, sec.hasDenseStaging());
+                assertEquals(baseActive + 1, LodSection.getActiveDenseStagingCount());
+                sec.commitDenseToSvdag();
+                assertEquals(false, sec.hasDenseStaging());
+                assertEquals(baseActive, LodSection.getActiveDenseStagingCount());
+                assertEquals(stone, sec.get(0, 0, 0));
+            }
+            assertEquals(baseActive, LodSection.getActiveDenseStagingCount());
+        }
+
+        // High dirtyMeshCount backlog forces immediate off-heap SVDAG commit on ingest
+        try (LodWorldPyramid pyramid = new LodWorldPyramid()) {
+            int stone = (LodSection.TAG_OPAQUE << 24) | 0x00777777;
+            int preloadCap = LodSection.computeMaxDenseStagingSections(Runtime.getRuntime().maxMemory());
+            for (int i = 0; i < preloadCap + 4; i++) {
+                pyramid.requeueDirtyMesh(LodWorldPyramid.packKey(0, 500 + i, 0, 0));
+            }
+            int[] dColors = new int[LodSection.VOLUME];
+            long[] dUvs = new long[LodSection.VOLUME];
+            dColors[LodSection.index(2, 2, 2)] = stone;
+            pyramid.ingestAutonomousColumn(new AutonomousWorldGenEngine.GeneratedLodColumn(
+                    0, 1, 1, List.of(new AutonomousWorldGenEngine.GeneratedSectionData(4, dColors, dUvs))
+            ));
+            LodSection ingested = pyramid.getSection(0, 1, 4, 1);
+            assertNotNull(ingested);
+            assertEquals(false, ingested.hasDenseStaging(),
+                    "When dirtyMesh backlog exceeds budget, LOD0 ingest must commit straight to off-heap SVDAG");
+            assertEquals(stone, ingested.get(2, 2, 2));
+        }
+        assertEquals(baseActive, LodSection.getActiveDenseStagingCount());
+    }
+
 }

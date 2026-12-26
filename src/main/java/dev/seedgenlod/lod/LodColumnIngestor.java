@@ -435,8 +435,12 @@ final class LodColumnIngestor {
                         changed = false;
                         unchangedContent = true;
                     } else {
+                        boolean keepDense = LodSection.canAcceptDenseStaging(pyramid.getDirtyMeshCount());
                         sec.fillFromArrayDeferred(secData.colors(), secData.uvs(), secData.subBoxes(), secData.blockIds(), true);
                         sec.collapseInterior();
+                        if (!keepDense) {
+                            sec.commitDenseToSvdag();
+                        }
                         sec.setBlockLightGrid(secData.blockLights());
                         sec.setSkyLightGrid(secData.skyLights());
                         sec.setOriginFlags(LodSection.ORIGIN_SEEDGEN);
