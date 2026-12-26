@@ -1,6 +1,7 @@
 package dev.seedgenlod.render.vanilla;
 
 import dev.seedgenlod.render.common.ExpandedQuadArena;
+import dev.seedgenlod.render.common.FlightCutoffTracker;
 import dev.seedgenlod.render.common.FrameContext;
 import dev.seedgenlod.render.common.FrameState;
 import dev.seedgenlod.render.common.FrustumHiZStage;
@@ -61,6 +62,7 @@ public final class LodRenderer {
 
     private final LodGpuProfiler gpuProfiler = new LodGpuProfiler();
     private final FrustumHiZStage frustumHiZStage = new FrustumHiZStage();
+    private final FlightCutoffTracker flightCutoffTracker = new FlightCutoffTracker();
 
     private final float[] cachedFogColor = new float[] {0.72f, 0.84f, 1.0f, 1.0f};
 
@@ -93,8 +95,12 @@ public final class LodRenderer {
     private boolean sunShadowsUpdatedThisFrame = false;
     private int cachedVanillaChunkX = Integer.MIN_VALUE;
     private int cachedVanillaChunkZ = Integer.MIN_VALUE;
+    private double cachedVanillaCamX = Double.NaN;
     private double cachedVanillaCamY = Double.NaN;
+    private double cachedVanillaCamZ = Double.NaN;
     private int cachedVanillaDist = -1;
+    private double cachedVanillaSafeRad = -1.0;
+    private int cachedVanillaNeighborRing = 1;
     private int cachedVanillaRadius = 0;
     private boolean cachedVanillaLocalReady = false;
     private long cachedVanillaSampleNs = 0L;
@@ -714,9 +720,14 @@ public final class LodRenderer {
         lastBudgetMaxY = Integer.MAX_VALUE;
         lastBudgetExpanded = false;
         vanillaCoverage.clear();
+        flightCutoffTracker.reset();
         cachedVanillaChunkX = Integer.MIN_VALUE;
         cachedVanillaChunkZ = Integer.MIN_VALUE;
+        cachedVanillaCamX = Double.NaN;
         cachedVanillaCamY = Double.NaN;
+        cachedVanillaCamZ = Double.NaN;
+        cachedVanillaSafeRad = -1.0;
+        cachedVanillaNeighborRing = 1;
         cachedVanillaRadius = 0;
         cachedVanillaLocalReady = false;
         lastCutCamX = Double.NaN;
@@ -823,6 +834,7 @@ public final class LodRenderer {
     ) {
         if (vanillaDistChunks < 2) {
             vanillaCoverage.clear();
+            flightCutoffTracker.reset();
             cachedVanillaRadius = 0;
             cachedVanillaLocalReady = false;
             return 0.0f;
@@ -830,25 +842,49 @@ public final class LodRenderer {
         int camChunkX = Mth.floor(camPos.x) >> 4;
         int camChunkZ = Mth.floor(camPos.z) >> 4;
         long nowNs = System.nanoTime();
-        boolean verticalJump = Double.isNaN(cachedVanillaCamY) || Math.abs(camPos.y - cachedVanillaCamY) >= 8.0;
+        flightCutoffTracker.update(camPos.x, camPos.y, camPos.z, nowNs);
+        double moveThreshold = flightCutoffTracker.computeMovedRefreshThresholdBlocks();
+        long refreshIntervalNs = flightCutoffTracker.computeRefreshIntervalNs();
+        double effectiveSafeRad = flightCutoffTracker.computeEffectiveSafeRadiusChunks(vanillaDistChunks);
+        int neighborRing = flightCutoffTracker.computeNeighborCoverRing(vanillaDistChunks);
+        boolean movedJump = Double.isNaN(cachedVanillaCamX)
+                || Double.isNaN(cachedVanillaCamY)
+                || Double.isNaN(cachedVanillaCamZ)
+                || Math.abs(camPos.y - cachedVanillaCamY) >= moveThreshold
+                || Math.hypot(camPos.x - cachedVanillaCamX, camPos.z - cachedVanillaCamZ) >= moveThreshold;
         if (camChunkX != cachedVanillaChunkX || camChunkZ != cachedVanillaChunkZ
-                || verticalJump
+                || movedJump
                 || vanillaDistChunks != cachedVanillaDist
-                || (nowNs - cachedVanillaSampleNs) >= 50_000_000L) {
+                || Math.abs(effectiveSafeRad - cachedVanillaSafeRad) >= 0.25
+                || neighborRing != cachedVanillaNeighborRing
+                || (nowNs - cachedVanillaSampleNs) >= refreshIntervalNs) {
             CoverageSampleResult result = sampleVanillaCoverageAndRadius(
-                    mc, level, camPos, camChunkX, camChunkZ, vanillaDistChunks, vanillaCoverage);
+                    mc, level, camPos, camChunkX, camChunkZ, vanillaDistChunks,
+                    effectiveSafeRad, neighborRing, vanillaCoverage);
             cachedVanillaRadius = result.radius();
             cachedVanillaLocalReady = result.localReady();
             cachedVanillaChunkX = camChunkX;
             cachedVanillaChunkZ = camChunkZ;
+            cachedVanillaCamX = camPos.x;
             cachedVanillaCamY = camPos.y;
+            cachedVanillaCamZ = camPos.z;
             cachedVanillaDist = vanillaDistChunks;
+            cachedVanillaSafeRad = effectiveSafeRad;
+            cachedVanillaNeighborRing = neighborRing;
             cachedVanillaSampleNs = nowNs;
-            float cutoffOut = cachedVanillaRadius >= 3 ? Math.max(0.0f, (cachedVanillaRadius - 2.0f) * 16.0f) : 0.0f;
+            float cutoffOut = computeVanillaCutoffBlocks(cachedVanillaRadius, effectiveSafeRad);
             cachedVanillaCutoffBlocks = cutoffOut;
             updateVanillaCoverageCounts(camChunkX, camChunkZ, vanillaDistChunks);
         }
-        return cachedVanillaRadius >= 3 ? Math.max(0.0f, (cachedVanillaRadius - 2.0f) * 16.0f) : 0.0f;
+        return computeVanillaCutoffBlocks(cachedVanillaRadius, effectiveSafeRad);
+    }
+
+    private static float computeVanillaCutoffBlocks(int completeRadius, double effectiveSafeRad) {
+        if (completeRadius < 3) {
+            return 0.0f;
+        }
+        double effectiveRadius = Math.min(completeRadius, Math.max(2.0, effectiveSafeRad - 0.5));
+        return Math.max(0.0f, (float) (effectiveRadius - 2.0) * 16.0f);
     }
 
     public int getVanillaRadiusChunks() {
@@ -898,20 +934,22 @@ public final class LodRenderer {
             int camChunkX,
             int camChunkZ,
             int maxDistChunks,
+            double safeRad,
+            int neighborRing,
             dev.seedgenlod.lod.VanillaChunkCoverage outCoverage
     ) {
         var chunkSource = level.getChunkSource();
         int maxR = Math.max(1, maxDistChunks);
         outCoverage.resetCentered(camChunkX, camChunkZ, maxR);
 
-        double safeRad = Math.max(1.25, maxDistChunks - 1.5);
         double safeDistBlocks = safeRad * 16.0;
         double safeDepthFarBlocks = (mc.gameRenderer != null && mc.gameRenderer.getDepthFar() > 32.0f)
                 ? Math.max(24.0, mc.gameRenderer.getDepthFar() - 16.0)
                 : 0.0;
         boolean useSodium = dev.seedgenlod.compat.sodium.SodiumCompat.INSTANCE.isAvailable();
 
-        int padR = maxR + 1;
+        int ringMargin = Math.max(1, neighborRing);
+        int padR = maxR + ringMargin;
         int gridSpan = padR * 2 + 1;
         boolean[] readyGrid = new boolean[gridSpan * gridSpan];
         boolean[] loadedGrid = new boolean[gridSpan * gridSpan];
@@ -935,19 +973,37 @@ public final class LodRenderer {
         }
 
         for (int dz = -maxR; dz <= maxR; dz++) {
-            int r0 = (dz + padR) * gridSpan;
-            int rN = (dz - 1 + padR) * gridSpan;
-            int rS = (dz + 1 + padR) * gridSpan;
+            int rowIdx = dz + padR;
+            int r0 = rowIdx * gridSpan;
+            int rN = (rowIdx - 1) * gridSpan;
+            int rS = (rowIdx + 1) * gridSpan;
             for (int dx = -maxR; dx <= maxR; dx++) {
                 if (dx * dx + dz * dz > safeRadSq) {
                     continue;
                 }
                 int col = dx + padR;
-                if (readyGrid[r0 + col]
+                boolean covered = readyGrid[r0 + col]
                         && loadedGrid[r0 + col - 1]
                         && loadedGrid[r0 + col + 1]
                         && loadedGrid[rN + col]
-                        && loadedGrid[rS + col]) {
+                        && loadedGrid[rS + col];
+                if (covered && ringMargin >= 2) {
+                    int rN2 = (rowIdx - 2) * gridSpan;
+                    int rS2 = (rowIdx + 2) * gridSpan;
+                    covered = readyGrid[r0 + col - 1]
+                            && readyGrid[r0 + col + 1]
+                            && readyGrid[rN + col]
+                            && readyGrid[rS + col]
+                            && loadedGrid[rN + col - 1]
+                            && loadedGrid[rN + col + 1]
+                            && loadedGrid[rS + col - 1]
+                            && loadedGrid[rS + col + 1]
+                            && loadedGrid[r0 + col - 2]
+                            && loadedGrid[r0 + col + 2]
+                            && loadedGrid[rN2 + col]
+                            && loadedGrid[rS2 + col];
+                }
+                if (covered) {
                     outCoverage.setChunkCovered(camChunkX + dx, camChunkZ + dz);
                 }
             }
