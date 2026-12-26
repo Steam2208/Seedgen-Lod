@@ -89,6 +89,14 @@ public final class Config {
             .comment("Append [seedgenlod] diagnostic lines to the F3 debug screen.")
             .define("debugF3Overlay", true);
 
+    public static final ModConfigSpec.BooleanValue ENABLE_HIZ_CULLING = BUILDER
+            .comment("Use previous-frame Hi-Z occlusion culling in compute shader (disable to diagnose driver/occlusion flicker).")
+            .define("enableHiZCulling", true);
+
+    public static final ModConfigSpec.BooleanValue USE_INDIRECT_COUNT = BUILDER
+            .comment("Use OpenGL 4.6 glMultiDrawArraysIndirectCount in vanilla LOD pipeline (disable to use GL 4.3 glMultiDrawArraysIndirect fallback).")
+            .define("useIndirectCount", true);
+
     public static final ModConfigSpec SPEC = BUILDER.build();
 
     public static LodDetailPreset getActiveDetailPreset() {

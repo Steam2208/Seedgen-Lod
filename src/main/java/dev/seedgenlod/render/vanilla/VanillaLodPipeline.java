@@ -3,6 +3,7 @@ package dev.seedgenlod.render.vanilla;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.shaders.FogShape;
 import com.mojang.blaze3d.systems.RenderSystem;
+import dev.seedgenlod.Config;
 import dev.seedgenlod.SeedgenLodMod;
 import dev.seedgenlod.render.common.FrameContext;
 import dev.seedgenlod.render.common.FrustumHiZStage;
@@ -26,6 +27,7 @@ import org.lwjgl.opengl.GL13C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
+import org.lwjgl.opengl.GL33C;
 import org.lwjgl.opengl.GL40C;
 import org.lwjgl.opengl.GL43C;
 import org.lwjgl.opengl.GL46C;
@@ -98,21 +100,27 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
         int prevActiveTex = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
         int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        int prevSampler0 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
         int prevTex1 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        int prevSampler1 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE2);
         int prevTex2 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        int prevSampler2 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
         int prevTex3 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        int prevSampler3 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE4);
         int prevTex4 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        int prevSampler4 = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
         GL13C.glActiveTexture(prevActiveTex);
 
         boolean clipWithCopiedVanillaDepth = false;
         RenderTarget mainTarget = mc.getMainRenderTarget();
         int prevDrawFbo = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         int prevReadFbo = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
-        boolean gl46 = GL.getCapabilities().OpenGL46;
+        boolean supportsGl46 = GL.getCapabilities().OpenGL46;
+        boolean gl46 = supportsGl46 && (!Config.SPEC.isLoaded() || Config.USE_INDIRECT_COUNT.get());
         boolean inProfilerPass = false;
         boolean completedDraws = false;
         try {
@@ -120,11 +128,15 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
                 clipWithCopiedVanillaDepth = copyMainDepthToScratch(mainTarget);
             }
 
-            if (ctx.shaderActive() && mainTarget != null) {
+            if (mainTarget != null) {
                 mainTarget.bindWrite(false);
+                GL11C.glViewport(0, 0, mainTarget.width, mainTarget.height);
             }
 
             GL11C.glClear(GL11C.GL_DEPTH_BUFFER_BIT);
+            RenderSystem.colorMask(true, true, true, true);
+            RenderSystem.disableScissor();
+            GL11C.glDisable(GL11C.GL_STENCIL_TEST);
             RenderSystem.enableDepthTest();
             RenderSystem.depthFunc(GL11C.GL_LEQUAL);
             RenderSystem.depthMask(true);
@@ -132,6 +144,10 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             // Disable color blending for opaque terrain & cutout models to avoid redundant RMW bandwidth
             RenderSystem.disableBlend();
             RenderSystem.defaultBlendFunc();
+
+            for (int unit = 0; unit <= 4; unit++) {
+                GL33C.glBindSampler(unit, 0);
+            }
 
             renderShader.bind();
             int atlasTexId = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
@@ -264,18 +280,23 @@ public final class VanillaLodPipeline implements LodRenderPipeline {
             RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
             RenderSystem.bindTexture(0);
             RenderSystem.bindTexture(prevTex0);
+            GL33C.glBindSampler(0, prevSampler0);
             RenderSystem.activeTexture(GL13C.GL_TEXTURE1);
             RenderSystem.bindTexture(0);
             RenderSystem.bindTexture(prevTex1);
+            GL33C.glBindSampler(1, prevSampler1);
             RenderSystem.activeTexture(GL13C.GL_TEXTURE2);
             RenderSystem.bindTexture(0);
             RenderSystem.bindTexture(prevTex2);
+            GL33C.glBindSampler(2, prevSampler2);
             RenderSystem.activeTexture(GL13C.GL_TEXTURE3);
             RenderSystem.bindTexture(0);
             RenderSystem.bindTexture(prevTex3);
+            GL33C.glBindSampler(3, prevSampler3);
             RenderSystem.activeTexture(GL13C.GL_TEXTURE4);
             RenderSystem.bindTexture(0);
             RenderSystem.bindTexture(prevTex4);
+            GL33C.glBindSampler(4, prevSampler4);
             RenderSystem.activeTexture(prevActiveTex);
 
             if (clipWithCopiedVanillaDepth && mainTarget != null) {
