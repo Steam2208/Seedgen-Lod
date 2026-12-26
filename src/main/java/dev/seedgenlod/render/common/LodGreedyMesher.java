@@ -35,6 +35,7 @@ public final class LodGreedyMesher {
         final int[] secBlockIds = new int[LodSection.VOLUME];
         final int[][] planeStorage = new int[6][SIZE * SIZE];
         final int[][] activePlanes = new int[6][];
+        final int[] unrefinedBorderMasks = new int[6];
         final byte[][] blPlaneStorage = new byte[6][SIZE * SIZE];
         final byte[][] activeBlPlanes = new byte[6][];
         final byte[][] slPlaneStorage = new byte[6][SIZE * SIZE];
@@ -50,6 +51,7 @@ public final class LodGreedyMesher {
             out.reset();
             modelOut.reset();
             Arrays.fill(activePlanes, null);
+            Arrays.fill(unrefinedBorderMasks, 0);
             Arrays.fill(activeBlPlanes, null);
             Arrays.fill(activeSlPlanes, null);
         }
@@ -194,20 +196,20 @@ public final class LodGreedyMesher {
         }
 
         // Pass 1: Standard full cubes (solid opaque >= 0xF0 except water)
-        meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, 0, 0,
+        meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, scratch.unrefinedBorderMasks, 0, 0,
                 sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
                 sectionSkyLight, neighborSkyLightPlanes,
                 sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, maskSubBox, out);
 
         // Pass 2: Thin layers (0.125), half slabs (0.5), and 1/16th partial / exact BakedQuad models in lod0
         if (hasThin) {
-            meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, LodSection.TAG_THIN, 1,
+            meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, scratch.unrefinedBorderMasks, LodSection.TAG_THIN, 1,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
                     sectionSkyLight, neighborSkyLightPlanes,
                     sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, maskSubBox, out);
         }
         if (hasSlab) {
-            meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, LodSection.TAG_SLAB, 2,
+            meshBoxPass(lodLevel, secColors, secUvs, null, neighborPlanes, scratch.unrefinedBorderMasks, LodSection.TAG_SLAB, 2,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
                     sectionSkyLight, neighborSkyLightPlanes,
                     sectionBlockLight, neighborBlockLightPlanes, maskColor, maskUv, maskAtten, maskSubBox, out);
@@ -229,7 +231,8 @@ public final class LodGreedyMesher {
 
         // Pass 4: Translucent water surface LAST so riverbed below renders first inside each section
         if (hasWater) {
-            meshBoxPass(lodLevel, secColors, secUvs, hasSubBoxes ? secSubBoxes : null, neighborPlanes, LodSection.TAG_WATER, 0,
+            meshBoxPass(lodLevel, secColors, secUvs, hasSubBoxes ? secSubBoxes : null, neighborPlanes,
+                    scratch.unrefinedBorderMasks, LodSection.TAG_WATER, 0,
                     sectionHasCaveOpaque, caveCoveredMask, neighborBorderCaveMask,
                     sectionSkyLight, neighborSkyLightPlanes,
                     null, null, maskColor, maskUv, maskAtten, maskSubBox, out);
@@ -248,15 +251,33 @@ public final class LodGreedyMesher {
             return null;
         }
         int[][] planes = scratch.activePlanes;
+        int[] unrefinedMasks = scratch.unrefinedBorderMasks;
         for (int face = 0; face < 6; face++) {
             LodSection adj = face < neighbors.length ? neighbors[face] : null;
             if (adj == null || adj.isEmpty()) {
                 planes[face] = null;
+                unrefinedMasks[face] = 0;
                 continue;
             }
             int[] plane = scratch.planeStorage[face];
             adj.extractBoundarySlice(face, plane);
             planes[face] = plane;
+            int uMask = 0;
+            if (adj.lodLevel >= 1 && face != FACE_POS_Y && face != FACE_NEG_Y) {
+                int rc = adj.getRefinedColCount();
+                if (rc > 0 && rc < 256) {
+                    synchronized (adj) {
+                        for (int u = 0; u < SIZE; u++) {
+                            int ax = (face == FACE_POS_X) ? 0 : (face == FACE_NEG_X ? SIZE - 1 : u);
+                            int az = (face == FACE_POS_Z) ? 0 : (face == FACE_NEG_Z ? SIZE - 1 : u);
+                            if (!adj.isColumnRefined(ax, az)) {
+                                uMask |= (1 << u);
+                            }
+                        }
+                    }
+                }
+            }
+            unrefinedMasks[face] = uMask;
         }
         return planes;
     }
@@ -318,6 +339,7 @@ public final class LodGreedyMesher {
             long[] secUvs,
             @Nullable int[] secSubBoxes,
             int[][] neighborPlanes,
+            int[] unrefinedBorderMasks,
             int targetTag,
             int shapeId,
             boolean sectionHasCaveOpaque,
@@ -342,6 +364,7 @@ public final class LodGreedyMesher {
             }
             boolean capVerticalMerge = shapeId != 0 && face != FACE_POS_Y && face != FACE_NEG_Y;
             int[] adjPlane = neighborPlanes != null ? neighborPlanes[face] : null;
+            int unrefinedMask = (neighborPlanes != null && unrefinedBorderMasks != null) ? unrefinedBorderMasks[face] : 0;
             int boundarySlice = (face == FACE_POS_X || face == FACE_POS_Y || face == FACE_POS_Z) ? (SIZE - 1) : 0;
             for (int slice = 0; slice < SIZE; slice++) {
                 if (slice == boundarySlice && adjPlane == null
@@ -392,6 +415,13 @@ public final class LodGreedyMesher {
                         if (slice == boundarySlice) {
                             if (adjPlane != null) {
                                 int adjColor = adjPlane[v * SIZE + u];
+                                if (adjColor == 0
+                                        && targetTag == LodSection.TAG_WATER
+                                        && face != FACE_POS_Y
+                                        && (unrefinedMask & (1 << u)) != 0) {
+                                    // Unrefined coarse neighbor column across LOD boundary: suppress false water curtain
+                                    continue;
+                                }
                                 int effTag = (rawColor == LodSection.SOLID_INTERIOR_SENTINEL)
                                         ? (sectionHasCaveOpaque ? LodSection.TAG_CAVE_OPAQUE : LodSection.TAG_OPAQUE)
                                         : tag;

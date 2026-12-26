@@ -782,4 +782,44 @@ final class LodMesherVerificationTest {
         }
     }
 
+    @Test
+    void waterBorderSuppressesSideCurtainsIntoUnrefinedNeighborColumns() {
+        int water = (LodSection.TAG_WATER << 24) | 0x003F76E4;
+        int stone = (LodSection.TAG_OPAQUE << 24) | 0x00808080;
+        try (LodSection sec = new LodSection(1, 0, 3, 0);
+             LodSection adjPartial = new LodSection(1, 1, 3, 0)) {
+            for (int z = 0; z < 16; z++) {
+                sec.set(15, 4, z, water, 20L);
+            }
+            // Neighbor section is only partially propagated in far quadrant (x=8, z=8), leaving (x=0, z=0..7) unrefined
+            adjPartial.set(8, 4, 8, stone, 10L);
+            adjPartial.markColumnRefined(8, 8);
+            // Explicitly refine (0, 12) with air so refined side-air still emits a wall while unrefined (0, 0..7) does not
+            adjPartial.markColumnRefined(0, 12);
+
+            LodSection[] neighbors = new LodSection[6];
+            neighbors[LodGreedyMesher.FACE_POS_X] = adjPartial;
+            LodGreedyMesher.SectionMeshData mesh = LodGreedyMesher.mesh(sec, neighbors);
+
+            int[] q = mesh.packedQuads();
+            boolean sawRefinedAirCurtain = false;
+            boolean sawUnrefinedCurtain = false;
+            for (int i = 0; i < mesh.quadCount(); i++) {
+                int w0 = q[i * 4];
+                int color = q[i * 4 + 1];
+                int qx = w0 & 0xF;
+                int qz = (w0 >>> 8) & 0xF;
+                int w = ((w0 >>> 12) & 0xF) + 1;
+                int face = (w0 >>> 20) & 0x7;
+                int tag = (color >>> 24) & 0xFF;
+                if (tag == LodSection.TAG_WATER && face == LodGreedyMesher.FACE_POS_X && qx == 15) {
+                    if (qz < 8) sawUnrefinedCurtain = true;
+                    if (qz <= 12 && qz + w > 12) sawRefinedAirCurtain = true;
+                }
+            }
+            assertFalse(sawUnrefinedCurtain, "Unrefined coarse neighbor quadrant must not trigger boundary water curtains");
+            assertEquals(true, sawRefinedAirCurtain, "Refined empty neighbor column must still emit water side wall");
+        }
+    }
+
 }
