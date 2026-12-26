@@ -1636,4 +1636,44 @@ final class RenderMathVerificationTest {
         assertEquals(0L, arena.getAllocatedMemoryBytes());
     }
 
+    @Test
+    void flightCutoffTrackerExpandsOverlapMarginAndSpeedsRefreshUnderFastFlight() {
+        // Walking / stationary speeds keep base 1.5-chunk margin and 50 ms refresh
+        assertEquals(0.0f, dev.seedgenlod.render.common.FlightCutoffTracker.computeFlightMarginChunks(5.5, 12), 1e-6f);
+        assertEquals(10.5, dev.seedgenlod.render.common.FlightCutoffTracker.computeEffectiveSafeRadiusChunks(5.5, 12), 1e-6);
+        assertEquals(50_000_000L, dev.seedgenlod.render.common.FlightCutoffTracker.computeRefreshIntervalNs(5.5));
+        assertEquals(8.0, dev.seedgenlod.render.common.FlightCutoffTracker.computeMovedRefreshThresholdBlocks(5.5), 1e-6);
+
+        // Fast elytra flight pulls safe radius inward dynamically, scales with renderDistance, and drops refresh latency
+        float margin12 = dev.seedgenlod.render.common.FlightCutoffTracker.computeFlightMarginChunks(45.0, 12);
+        float margin32 = dev.seedgenlod.render.common.FlightCutoffTracker.computeFlightMarginChunks(90.0, 32);
+        assertEquals(true, margin12 > 1.0f && margin12 <= 4.875f,
+                "Fast flight at RD=12 must add >1 chunk overlap without starving local vanilla chunk: " + margin12);
+        assertEquals(true, margin32 > margin12,
+                "Higher render distance and speed must scale dynamic margin without fixed cap: " + margin32);
+        assertEquals(true,
+                dev.seedgenlod.render.common.FlightCutoffTracker.computeEffectiveSafeRadiusChunks(45.0, 12) >= 1.25);
+        assertEquals(true,
+                dev.seedgenlod.render.common.FlightCutoffTracker.computeRefreshIntervalNs(45.0) < 20_000_000L);
+        assertEquals(true,
+                dev.seedgenlod.render.common.FlightCutoffTracker.computeMovedRefreshThresholdBlocks(45.0) <= 4.0);
+
+        // Tracker EMA ramps up smoothly during flight, widens neighbor ring, and resets on teleport
+        var tracker = new dev.seedgenlod.render.common.FlightCutoffTracker();
+        long t = 1_000_000_000L;
+        tracker.update(0.0, 120.0, 0.0, t);
+        for (int i = 1; i <= 15; i++) {
+            t += 50_000_000L; // 20 Hz, 40 blocks/s
+            tracker.update(i * 2.0, 120.0, 0.0, t);
+        }
+        assertEquals(true, tracker.getSmoothedHorizontalSpeedBps() > 30.0);
+        assertEquals(2, tracker.computeNeighborCoverRing(12));
+
+        // Teleport > 512 blocks resets smoothed flight velocity
+        t += 50_000_000L;
+        tracker.update(10_000.0, 120.0, 10_000.0, t);
+        assertEquals(0.0, tracker.getSmoothedHorizontalSpeedBps(), 1e-6);
+        assertEquals(1, tracker.computeNeighborCoverRing(12));
+    }
+
 }
