@@ -15,7 +15,7 @@
 
 ## Шаги исправлений
 
-- [ ] **1.1. Устранить по-колонковые аллокации в `LodColumnCodec`**
+- [x] (914c73d) **1.1. Устранить по-колонковые аллокации в `LodColumnCodec`**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodColumnCodec.java`, `src/test/java/dev/seedgenlod/LodPyramidAndQueueTest.java`
   - **Проблема:** `serializeColumnSections` и `deserializeColumnSections` на каждую сохраняемую/загружаемую колонку заново выделяют массивы `int[4096]`, `long[4096]`, `short[4096]`, `byte[2048/4096]`, `HashMap`, `ByteArrayOutputStream` и `byte[]` под Zstd.
   - **Что сделать:**
@@ -23,7 +23,7 @@
     - Сохранить потокобезопасность и корректность байтового формата/CRC32 без изменения дискового формата `FORMAT_VERSION`.
   - **Тест:** Проверить сериализацию/десериализацию (в т.ч. `bpv = 0, 4, 8, 16`, `subBoxes`, `blockIds`, `skyLights`, `blockLights`, `curveQuads`) в `LodPyramidAndQueueTest`.
 
-- [ ] **1.2. Устранить утечку `columnSuppressedQuadMask` в `LodGpuArena` и сжимать GPU-буферы при смене мира**
+- [x] (49632ed) **1.2. Устранить утечку `columnSuppressedQuadMask` в `LodGpuArena` и сжимать GPU-буферы при смене мира**
   - **Файлы:** `src/main/java/dev/seedgenlod/render/common/LodGpuArena.java`, `src/main/java/dev/seedgenlod/render/common/ExpandedQuadArena.java`, `src/test/java/dev/seedgenlod/RenderMathVerificationTest.java`
   - **Проблема:**
     - В `LodGpuArena.releaseSlotBuffers` удаляется `columnCutDrawState`, но не удаляется `columnSuppressedQuadMask`, и в `clearAll()` он тоже не чистится.
@@ -33,7 +33,7 @@
     - Добавить `resetToInitialCapacity()` (или сжатие при `clearWorld` через `LodRenderer.clearWorld()` — на следующем шаге или через `clearAll` / `destroy`-подобный реаллок в `ExpandedQuadArena`), а также динамически ограничивать верхний потолок расширения `ExpandedQuadArena` по `LodGpuArena.queryAvailableVramBytes()`, когда драйвер его сообщает.
   - **Тест:** Юнит-тест на вычисление динамического потолка квадов по доступной VRAM и чистку трекинговых структур.
 
-- [ ] **1.3. Динамически ограничить память `ExactSeedStructurePlacer` и убрать лишние `CompletableFuture` / `ProtoChunk`**
+- [x] (6cb8843) **1.3. Динамически ограничить память `ExactSeedStructurePlacer` и убрать лишние `CompletableFuture` / `ProtoChunk`**
   - **Файлы:** `src/main/java/dev/seedgenlod/worldgen/structures/ExactSeedStructurePlacer.java`, `src/test/java/dev/seedgenlod/WorldgenVerificationTest.java`
   - **Проблема:**
     - `16 * 1024 = 16,384` записей `CompletableFuture<List<StructureStart>>` удерживают гигантские графы модпаковых структур (CTOV/Structurify/Lithostitched) в Old Gen; на пустых чанках (где `placement` сработал, но биом/условия отсекли старт) всё равно хранятся отдельные `CompletableFuture`.
@@ -44,7 +44,7 @@
     - В `tileMaskCache` делать частичную подрезку старых записей вместо полного `clear()`.
   - **Тест:** Юнит-тест на динамический расчёт вместимости кэша структур по бюджету heap.
 
-- [ ] **1.4. Снизить давление `SurfaceRuleCompiler` на кучу и Young Gen**
+- [x] (0ac79bd) **1.4. Снизить давление `SurfaceRuleCompiler` на кучу и Young Gen**
   - **Файлы:** `src/main/java/dev/seedgenlod/bake/SurfaceRuleCompiler.java`, `src/test/java/dev/seedgenlod/WorldgenVerificationTest.java`
   - **Проблема:**
     - `chunkHeightCache` фиксирован на `16,384` записей без учёта доступного heap.
@@ -54,7 +54,7 @@
     - В `openChunkSession` и `getOrComputeChunkHeights` снизить повторные аллокации: переиспользовать `biomeGetter` лямбду (вынести на уровень экземпляра, без захвата новой на каждый чанк) и при наличии кэша высот не создавать лишний `HeightStubChunk`/`NoiseChunk` сверх необходимого для `SurfaceRules.Context`.
   - **Тест:** Юнит-тест на динамический расчёт размера `chunkHeightCache`.
 
-- [ ] **1.5. Убрать накопление `DenseStaging` на Java Heap (уводить в off-heap SVDAG при заторах мешинга)**
+- [x] (56eedf7) **1.5. Убрать накопление `DenseStaging` на Java Heap (уводить в off-heap SVDAG при заторах мешинга)**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodSection.java`, `src/main/java/dev/seedgenlod/lod/LodColumnIngestor.java`, `src/test/java/dev/seedgenlod/LodPyramidAndQueueTest.java`
   - **Проблема:** `ingestAutonomousColumnLocked` всегда вызывает `fillFromArrayDeferred(..., takeOwnership=true)`, оставляя ~52–88 КБ массивов на каждую секцию `LOD0` в Heap до завершения мешинга. При росте очереди `dirty` до нескольких тысяч секций сотни мегабайт попадают в Old Gen.
   - **Что сделать:**
@@ -62,7 +62,7 @@
     - Вести лёгкий счётчик секций в `DenseStaging` для O(1) проверки без сканирования карты секций.
   - **Тест:** Юнит-тест в `LodPyramidAndQueueTest`, проверяющий, что при превышении порога отложенного стейджинга секции сразу коммитятся в off-heap SVDAG (`!hasDenseStaging()`).
 
-- [ ] **1.6. Разблокировать эвикцию `LodWorldPyramid`, добавить backpressure генерации и сброс `LodRenderer` при смене мира**
+- [x] (44553b9) **1.6. Разблокировать эвикцию `LodWorldPyramid`, добавить backpressure генерации и сброс `LodRenderer` при смене мира**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodWorldPyramid.java`, `src/main/java/dev/seedgenlod/worldgen/scheduling/SeedgenManager.java`, `src/test/java/dev/seedgenlod/LodPyramidAndQueueTest.java`
   - **Проблема:**
     - При активной генерации `dirtyMesh` и `dirtyDisk` блокируют `evictDistantFineLods`, а `flushDirtyBatch(256)` раз в 25 тиков не успевает за генератором (`Sec` растёт бесконечно, `dirty` доходит до `7,532`).
@@ -72,7 +72,7 @@
     - В `LodWorldPyramid`: разрешить принудительный `commitDenseToSvdag()` и эвикцию далёких `LOD1..LOD3` при высоком давлении по секциям/памяти, как только их родитель покрыт на GPU (с корректным сбросом на диск перед удалением из RAM), и чистить пустые записи `colPendingMeshKeys`.
   - **Тест:** Юнит-тест на backpressure и освобождение далёких секций при заполненной очереди.
 
-- [ ] **1.7. Снизить аллокации `LodSkyLightSolver` и `DetailLodChunkGenerator` на горячем пути**
+- [x] (a424ea0) **1.7. Снизить аллокации `LodSkyLightSolver` и `DetailLodChunkGenerator` на горячем пути**
   - **Файлы:** `src/main/java/dev/seedgenlod/lod/LodSkyLightSolver.java`, `src/main/java/dev/seedgenlod/worldgen/DetailLodChunkGenerator.java`, `src/test/java/dev/seedgenlod/LodPyramidAndQueueTest.java`
   - **Проблема:**
     - `LodSkyLightSolver.solveColumnSkyLight` на каждую секцию выделяет `new byte[4096]` и для каждой колонки `new int[256]`, `new IntArrayList(256)`.
@@ -82,7 +82,7 @@
     - В `DetailLodChunkGenerator` сократить лишние временные аллокации при формировании `resultSections` / `colorSections`.
   - **Тест:** Юнит-тест в `LodPyramidAndQueueTest` на корректность расчёта `LodSkyLightSolver` при повторных вызовах (отсутствие протекания состояния `ThreadLocal`).
 
-- [ ] **1.8. Подключить сброс GPU-арен в `LodRenderer.clearWorld()`, обновить `ARCHITECTURE_REFERENCE.md`, поднять версию и задеплоить**
+- [x] (4dd7b7c) **1.8. Подключить сброс GPU-арен в `LodRenderer.clearWorld()`, обновить `ARCHITECTURE_REFERENCE.md`, поднять версию и задеплоить**
   - **Файлы:** `src/main/java/dev/seedgenlod/render/vanilla/LodRenderer.java`, `gradle.properties`, `ARCHITECTURE_REFERENCE.md`, `FIX_PLAN.md`
   - **Что сделать:**
     - В `LodRenderer.clearWorld()` вызывать сброс/сжатие `ExpandedQuadArena` / `LodGpuArena` к начальной ёмкости при смене мира.
