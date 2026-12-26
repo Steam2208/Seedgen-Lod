@@ -34,6 +34,7 @@ out float v_SkyLightCoord;
 out float v_BlockLightCoord;
 out vec3 v_WorldPos;
 flat out float v_LodLevel;
+flat out uint v_IsWaterTop;
 
 const int CORNER_INDICES_POS[6] = int[6](0, 1, 2, 2, 3, 0);
 const int CORNER_INDICES_NEG[6] = int[6](0, 3, 2, 2, 1, 0);
@@ -83,6 +84,7 @@ void main() {
         v_BlockLightCoord = 0.5 / 16.0;
         v_WorldPos = vec3(0.0);
         v_LodLevel = 0.0;
+        v_IsWaterTop = 0u;
         return;
     }
 
@@ -102,6 +104,7 @@ void main() {
         v_BlockLightCoord = 0.5 / 16.0;
         v_WorldPos = vec3(0.0);
         v_LodLevel = 0.0;
+        v_IsWaterTop = 0u;
         return;
     }
     float scaleXZ = float(sec.originAndScale.w & 0xFF);
@@ -128,6 +131,7 @@ void main() {
     v_CrispTex = (shape != 0u || face >= 6u) ? 1u : 0u;
     v_ScaleXZ = scaleXZ;
     v_LodLevel = float(lodLevel);
+    v_IsWaterTop = (isWater && face == 2u) ? 1u : 0u;
 
     vec3 localPos;
     float shade;

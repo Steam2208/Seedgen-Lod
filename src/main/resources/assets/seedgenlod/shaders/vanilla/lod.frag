@@ -11,6 +11,7 @@ in float v_SkyLightCoord;
 in float v_BlockLightCoord;
 in vec3 v_WorldPos;
 flat in float v_LodLevel;
+flat in uint v_IsWaterTop;
 
 uniform sampler2D u_BlockAtlas;
 uniform sampler2D u_VanillaDepth;
@@ -147,6 +148,9 @@ void main() {
 
     vec4 baseColor = v_Color;
     bool isTranslucentWater = v_Color.a < 0.85;
+    if (isTranslucentWater && !gl_FrontFacing && v_IsWaterTop == 0u) {
+        discard;
+    }
     bool isOpaqueCube = !isTranslucentWater && (v_CrispTex == 0u);
     float pxPerTexel = 2.0;
     if (v_AtlasSize.x > 0.0 && v_AtlasSize.y > 0.0) {
